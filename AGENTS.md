@@ -140,7 +140,7 @@ job against jj's main branch builds `jj-next` rebased onto `main`.
 - Comments and Markdown wrap at 98 columns; rustfmt formats code at 100.
 - A commit's subject says what it does in plain words, as an imperative sentence with no
   trailing period: "Refuse bytes after the end of a frame or a message". Its body, if it
-  needs one, says why.
+  needs one, says why. Hard-wrap commit-message bodies at 76 columns.
 
 ## Documentation
 

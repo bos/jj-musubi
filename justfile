@@ -60,6 +60,11 @@ lint:
 test *args: _test-oracle
     just _test-ready "$@"
 
+# Test changed crates and their dependents.
+[positional-arguments]
+test-changed *args:
+    @python3 contrib/test-changed.py "$@"
+
 # A supplied oracle may be an assurance relay; its caller already prepared the real one.
 [private]
 _test-oracle:

@@ -51,6 +51,17 @@ cargo-machete, typos and the fuzz runner's unit tests;
 [testing-philosophy.md, "Beyond `just check`"](testing-philosophy.md#beyond-just-check) says when
 to run the rest.
 
+Run `just test-changed` during an edit to test the crates touched by the working-copy change and
+every workspace crate that depends on them, directly or indirectly. It uses Cargo's declared
+dependencies and passes the selected packages to `just test`, which also limits the build.
+Run `just test-changed --from main` to include a stack of changes, or `just test-changed --dry-run`
+to see the selection before building. To narrow the cases further, pass nextest arguments
+after `--`, for example `just test-changed -- -E 'test(/^join::/)'`.
+
+The command skips root and `docs/` Markdown files. Shared inputs such as `Cargo.lock`, the Lean
+oracle, and files outside the current crates select the full workspace. Use `just check` before
+review as usual.
+
 The tests need `jj` and `git` on `PATH`. They don't read your own git config:
 `.cargo/config.toml` hides the global and system config from the git they start, and the `jj`
 and `git` they run as commands get a home directory of their own.

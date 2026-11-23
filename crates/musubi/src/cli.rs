@@ -56,18 +56,29 @@ pub struct Cli {
 #[derive(Subcommand)]
 pub enum Command {
     /// Run a hub, which stores hives and orders their updates. Serves every hive in its
-    /// directory, to other machines over ssh.
+    /// directory, to other machines over ssh or authenticated TLS.
     ///
     /// Runs until stopped, logging what it does. The first time, it creates the directory.
-    /// If this machine has no default hub yet, it becomes it. With --dir, other machines
-    /// need an ssh key configured to run `musubi hub connect --dir <directory>`. Without
-    /// --dir, it prints the commands other machines run to share a repository through it.
+    /// If this machine has no default hub yet, it becomes it. Use --listen to accept TLS
+    /// connections and `musubi hub invite` to enroll other machines. For ssh access with --dir,
+    /// set the key's command to `musubi hub connect --dir <directory>`.
     #[command(args_conflicts_with_subcommands = true)]
     Hub {
         #[command(subcommand)]
         action: Option<HubAction>,
         #[command(flatten)]
         args: HubArgs,
+    },
+    /// Enroll this machine with a TLS hub, or replace its saved TLS credentials.
+    ///
+    /// Paste the invitation made by `musubi hub invite` when asked. The invitation pins the
+    /// hub's identity and authorizes enrollment; this machine generates and keeps its own
+    /// private key. Later connections need no input. For a script, supply the invitation on
+    /// stdin.
+    Enroll {
+        /// The TLS hub's address, as musubi://host:port.
+        #[arg(long)]
+        hub: String,
     },
     /// Start a hive on the hub from the repository in the current directory, for other
     /// copies of it to join.
@@ -418,7 +429,8 @@ pub struct Member {
 /// Commands in recovery hints must be able to name an ssh destination unambiguously.
 #[derive(clap::Args)]
 pub struct HubTarget {
-    /// The hub's host name or directory [default: this machine's default hub].
+    /// The hub's host name, musubi://host:port TLS address or directory
+    /// [default: this machine's default hub].
     /// On the hub's machine, its name or `localhost` reaches the hub served without --dir.
     #[arg(long, add = ArgValueCandidates::new(completion::hubs))]
     pub hub: Option<String>,
@@ -428,7 +440,7 @@ pub struct HubTarget {
 }
 
 fn ssh_destination(value: &str) -> Result<String, String> {
-    if value.is_empty() || crate::hub::is_local(value) {
+    if value.is_empty() || crate::hub::is_local(value) || crate::tls::is_tls(value) {
         return Err("expected an ssh destination".to_owned());
     }
     Ok(value.to_owned())
@@ -449,10 +461,17 @@ pub struct HubArgs {
     /// ~/.local/share/musubi/hub].
     #[arg(short, long, value_hint = ValueHint::DirPath)]
     pub dir: Option<PathBuf>,
-    /// The host name in the commands printed by `hub` without --dir and by `hub install`
-    /// [default: this machine's host name]. Once given, the hub keeps it (in hub.toml).
+    /// The ssh host name, or musubi://host:port TLS address, other machines use
+    /// [default: this machine's host name, with the listener port for TLS].
+    /// Once given, the hub keeps it in hub.toml.
     #[arg(long)]
     pub advertise: Option<String>,
+    /// Also listen for authenticated TLS connections on this IP address and port.
+    /// With no value, uses 0.0.0.0:49655. Kept in hub.toml for subsequent starts and services.
+    /// Use --advertise musubi://host:port for the address other machines can reach.
+    #[arg(long, value_name = "IP:PORT", num_args = 0..=1,
+          default_missing_value = "0.0.0.0:49655")]
+    pub listen: Option<std::net::SocketAddr>,
 }
 
 #[derive(Subcommand)]
@@ -466,6 +485,45 @@ pub enum Debug {
 
 #[derive(Subcommand)]
 pub enum HubAction {
+    /// Make an invitation for enrolling machines with this TLS hub.
+    ///
+    /// Run this on the hub's machine and share its output privately. Invitations are reusable
+    /// by default. Revoking one prevents new enrollment without revoking enrolled machines.
+    Invite {
+        /// The hub's directory [default: the directory `musubi hub` would serve].
+        #[arg(short, long, value_hint = ValueHint::DirPath)]
+        dir: Option<PathBuf>,
+        /// Permit one successful enrollment with this invitation.
+        #[arg(long)]
+        single_use: bool,
+    },
+    /// List this TLS hub's invitation ids, without their secrets.
+    Invitations {
+        #[arg(short, long, value_hint = ValueHint::DirPath)]
+        dir: Option<PathBuf>,
+    },
+    /// Prevent new enrollments with an invitation. Existing clients stay authorized.
+    RevokeInvite {
+        /// An id from `musubi hub invitations`.
+        id: String,
+        #[arg(short, long, value_hint = ValueHint::DirPath)]
+        dir: Option<PathBuf>,
+    },
+    /// List this TLS hub's authorized client certificate ids and descriptive machine names.
+    Clients {
+        #[arg(short, long, value_hint = ValueHint::DirPath)]
+        dir: Option<PathBuf>,
+    },
+    /// Revoke a TLS client certificate, ending its connections to every hive on this hub.
+    ///
+    /// This does not revoke an invitation. To prevent the machine enrolling again with an
+    /// invitation it knows, revoke that invitation too.
+    RevokeClient {
+        /// An id from `musubi hub clients`; names are descriptive, not authorization identities.
+        id: String,
+        #[arg(short, long, value_hint = ValueHint::DirPath)]
+        dir: Option<PathBuf>,
+    },
     /// Remove a hive from the hub. Each machine's copy stops syncing with it as it hears,
     /// keeping everything it has.
     ///
@@ -550,6 +608,12 @@ mod tests {
 
     use super::Cli;
     use super::Command;
+
+    #[test]
+    fn tls_addresses_are_not_ssh_destinations() {
+        let address = "musubi://localhost:49655";
+        assert!(Cli::try_parse_from(["musubi", "join", "--ssh-hub", address]).is_err());
+    }
 
     #[test]
     fn cleanup_dry_run_requires_prune_and_replaces_apply() {

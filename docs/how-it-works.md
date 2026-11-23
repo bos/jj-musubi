@@ -45,9 +45,10 @@ flowchart TB
 ```
 
 Each cylinder is a jj repo for the same project, `app`. The devbox hosts the hub and a working
-copy. Other machines connect over ssh and reconnect after sleep or a network change.
+copy. Other machines connect over ssh or [TLS](guides/setup.md#connect-over-tls) and reconnect
+after sleep or a network change.
 
-jj-musubi is intended for single-person use. Anyone who can reach a hub can read and write every
+jj-musubi is intended for single-person use. Anyone authorized by a hub can read and write every
 hive it serves, so connect only machines and accounts you trust with those repos.
 
 ## What moves between machines

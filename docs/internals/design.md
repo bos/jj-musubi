@@ -1109,8 +1109,8 @@ content hashes on receipt.
 
 The hub's in-memory network and stream connections carry the same subjects and messages. Tests
 can interrupt or reorder delivery on the in-memory network. Streams connect through a local
-socket or the standard input and output of `musubi hub connect` over ssh. An incomplete frame
-is never delivered.
+socket, the standard input and output of `musubi hub connect` over ssh, or a mutually
+authenticated TLS connection. An incomplete frame is never delivered.
 
 A disconnected stream fails its in-flight requests and reconnects with its subscriptions
 restored. Calls have bounded waits, and a peer that cannot keep up with queued frames is
@@ -1153,6 +1153,30 @@ reflects the hives at the time of the request. The command sorts the completed l
 A rename or removal confirms the change with the hive's previous name, omitting even that
 if it won't fit. For a single hive's listing or another reply too large to send, the hub
 returns an error so the caller needn't wait for a timeout.
+
+### Reaching a hub over TLS
+
+A [TLS invitation](../guides/setup.md#connect-over-tls) pins the hub certificate and supplies
+a secret for enrolling a client key. Only enrollment accepts a connection without a client
+certificate. Sync requires a certificate signed by this hub and listed in its authorization
+file. The listener reloads that file before each handshake, on file notifications and once
+a second with active sessions. Revocation closes matching sessions. A failed read closes all
+TLS sessions until authorization can be read again. TCP keepalives detect dead idle peers.
+
+Enrollment changes no hive state. After authentication, both endpoints use the same
+stream framing, greeting and sync messages as ssh. A break during a frame discards that
+frame. A break after a push can lose the reply even when the hub accepted the push. Both
+cases fit [the network model](protocol.md#network-and-failures). The
+[convergence theorem](../../formal/README.md#asynchronous-progress-and-work) still needs
+successful polls and decisions after edits and rollbacks stop. It cannot establish that
+a machine reconnects, or that a revoked machine makes progress.
+
+The TLS tests check negotiation, enrollment and reconnects against real peers. Single-use
+enrollment relies on the hub's file lock. Two clients may both pass the initial check and
+obtain signatures internally, but each must check the invitation again under that lock.
+The winner removes it in the same file replacement that authorizes its certificate, before
+replying. A lost reply can consume the invitation. A later contender reads the updated file
+and gets no certificate. This argument assumes the file hasn't been rolled back.
 
 ### Reaching a hub over ssh
 

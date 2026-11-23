@@ -1,8 +1,8 @@
 # Setup: hub and daemons
 
-The **hub** stores shared history and passes updates over ssh. A background **daemon** on each
-machine syncs its repositories with the hub. Copies of one repo form a **hive**; a hub can serve
-several hives.
+The **hub** stores shared history and passes updates over ssh or authenticated TLS. A background
+**daemon** on each machine syncs its repositories with the hub. Copies of one repo form a
+**hive**; a hub can serve several hives.
 
 We'll walk you through choosing what machine the hub will run on, sharing a repo, and
 adding other machines. These examples use `devbox` for the hub's ssh name and `app` for the
@@ -14,7 +14,7 @@ You need a few prerequisites on every machine:
 
 - jj-musubi, which provides the `musubi` command. See [Install jj-musubi](#install-jj-musubi).
 - `jj` and `git`.
-- [ssh access](#connect-over-ssh) from every machine to the hub machine.
+- [ssh access](#connect-over-ssh) or [a TLS connection](#connect-over-tls) to the hub machine.
 
 Use a jj repo with at least one commit and complete history (shallow and partial clones are not
 supported). To try things out, I recommend you use a disposable clone of some project.
@@ -43,7 +43,7 @@ On macOS, downloads via browser will not run by default because `musubi` isn't n
 
 ## Choose the hub machine
 
-Choose a machine that's usually available and reachable over ssh, such as a devbox or home
+Choose a machine that's usually available and reachable over ssh or TLS, such as a devbox or home
 server. When it's unavailable (e.g. sleeping, shut down), other machines can't sync.
 
 The hub can coexist on a machine alongside the daemons.
@@ -131,6 +131,79 @@ use the usual key setup. Two aliases for the same account use the same key.
 If a machine with a jj-musubi key needs only the additional hub on that account, set its
 [ssh key command](../reference/configuration.md#ssh) before sharing. Changing this command
 redirects **every repo** using that key on that account.
+
+## Connect over TLS
+
+Use TLS if the hub's machine can't run an ssh server. Pick an address other machines can reach
+directly over TCP and allow the port through your firewall. An HTTP proxy won't work.
+
+On the hub's machine, stop any foreground hub with Ctrl-C. For example, if its Tailscale
+address is `100.114.177.64`, run this and leave the terminal open.
+
+```sh
+musubi hub --listen 100.114.177.64:49655 --advertise musubi://100.114.177.64:49655
+```
+
+For an installed hub, repeat your original `musubi hub install` command, including any
+`--dir` and `--at-boot` flags, and add the two TLS flags. This restarts the service.
+`--listen` without an address listens on **all IPv4 interfaces** at port 49655. The hub saves
+both settings for subsequent starts. Local and ssh access keep working. If switching
+interfaces on the same port would conflict with the installed listener, choose another
+port or run `musubi hub uninstall` first. That stops the hub until you reinstall it.
+
+In another terminal on the hub's machine, run the invitation command the hub printed.
+For the default hub, you can use
+
+```sh
+musubi hub invite --single-use
+```
+
+Keep all 48 words private. Anyone with the invitation can enroll a machine that can read and
+write **every hive on this hub**. Make a new invitation for each machine. Without
+`--single-use`, an invitation works until you revoke it.
+
+In a repo on another machine, use the TLS address in place of the ssh name:
+
+```sh
+musubi create --hub musubi://100.114.177.64:49655
+```
+
+Or, if the hive already exists, run `musubi join --hub musubi://100.114.177.64:49655` in
+another copy, or `musubi clone <hive> --hub musubi://100.114.177.64:49655` to make a copy.
+When prompted, paste the whole invitation and press Enter after its last line. The machine
+checks the hub's identity before sending the secret and keeps its own key and certificate
+for later connections. If a connection breaks after the hub accepts a single-use invitation,
+you may need a new one.
+
+Follow [Your first sync](#your-first-sync) to check that recorded work reaches the other copy.
+
+To enroll before running a command, or replace revoked credentials with a new invitation:
+
+```sh
+musubi enroll --hub musubi://100.114.177.64:49655
+```
+
+For scripts, feed the invitation on standard input. Each hub address needs its own enrollment.
+A running daemon reads replaced credentials when it next connects.
+
+### Revoke access
+
+Run these commands on the hub's machine. For a hub started with `--dir PATH`, add
+`--dir PATH` to each command, including `musubi hub invite`.
+
+When issuing an invitation or enrolling a machine, compare the lists below before and after
+and keep a private record of the new ids. A machine supplies its own name. If you can't tell
+which ids belong to it, revoke all the possible matches and enroll trusted machines again.
+
+1. Run `musubi hub invitations` to see invitation ids. Use `musubi hub revoke-invite <id>`
+   for each invitation the machine knows. This prevents new enrollments. Machines already
+   enrolled keep their access.
+2. Run `musubi hub clients` to see certificate ids and the jj `operation.hostname` each machine
+   supplied at enrollment. Names can repeat. Use `musubi hub revoke-client <id>` for each of
+   that machine's certificates to close its connections and prevent it reconnecting.
+
+To stop serving TLS, stop the hub, remove `listen` and the TLS `advertise` address from
+`hub.toml`, and restart the hub. This keeps the invitations and certificates for later use.
 
 ## Share a repo
 
@@ -318,9 +391,10 @@ the daemon can keep its hub key and remember which repos it syncs. This path is 
 project checkout. If you configure SSH aliases or trust your hub's host key in the container,
 restore that SSH configuration and host key verification after a rebuild.
 
-Create or rebuild the container, then [connect to your hub over ssh](#connect-over-ssh) from
-inside the container. If Codespaces cloned your project with Git, run `jj git init --colocate`
-in that checkout before you [join the hive](#add-other-machines).
+Create or rebuild the container. If Codespaces cloned your project with Git, run
+`jj git init --colocate` in that checkout first. From inside the container,
+[connect over TLS](#connect-over-tls) or [set up ssh](#connect-over-ssh) and
+[join the hive](#add-other-machines).
 
 ## Optional clone defaults
 

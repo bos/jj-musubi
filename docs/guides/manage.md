@@ -184,8 +184,9 @@ To stop using jj-musubi on a machine:
 5. Unset its settings: `jj config list --user musubi` lists them, and
    `jj config unset --user <key>` unsets each. In each of those repos, do the same
    with `--repo`, for `musubi.forget-after`.
-6. On the hub's machine, if that is another, remove this machine's line from
-   `~/.ssh/authorized_keys`: the one ending in `musubi@<host>`.
+6. On the hub's machine, [revoke this machine's TLS access](setup.md#revoke-access) if it
+   enrolled. For ssh access, remove its line ending in `musubi@<host>` from
+   `~/.ssh/authorized_keys`.
 
 ## Move, copy or restore a repo
 
@@ -226,8 +227,12 @@ Start a new hub at the address machines used before, as in
 [Set up a hub and machines](setup.md#start-the-hub). The new hub knows none of the hives, so
 syncs say it has no record of the repo's hive.
 
-If you replaced the whole hub machine, compare its SSH host key through your normal trusted
-channel before updating your known-host entry. The new machine also needs the
+For TLS, [start the replacement listener](setup.md#connect-over-tls). If its identity
+changed, verify the new address and run `musubi enroll --hub musubi://host:port` with a
+fresh invitation on each client before rejoining.
+
+For ssh, verify the replacement machine's host key through a trusted channel before
+updating your known-host entry. The new machine also needs the
 clients' restricted jj-musubi keys in `~/.ssh/authorized_keys`. Restore those entries from a
 trusted backup, or run `musubi join --hub <hub-host>` interactively in each client's copy to
 authorize its key again. An unattended daemon cannot answer an SSH password or host-key
@@ -239,7 +244,7 @@ In one surviving copy of each hive, run:
 musubi join
 ```
 
-This recreates the hive with its old id and name. With ssh access working, other daemons find
+This recreates the hive with its old id and name. Once access works, other daemons find
 it within a minute, or at once with `musubi sync`, and send retained work. Check each copy's
 `musubi status`. Resolve any divergent changes left by rollback with jj, as for concurrent
 rewrites.

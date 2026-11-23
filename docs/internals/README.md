@@ -56,7 +56,7 @@ The crates, from the bottom up:
   [node.rs](../../crates/musubi-core/src/node.rs), which correspond to the Lean model. It
   knows nothing of jj, storage, or networks.
 - [musubi-transport](../../crates/musubi-transport/src/lib.rs) carries messages: in memory,
-  for the hub and tests, or over a byte stream, for local sockets and ssh.
+  for the hub and tests, or over a byte stream, for local sockets, ssh and TLS.
   [stream.rs](../../crates/musubi-transport/src/stream.rs) manages client connections and pending
   requests; its submodules own the [frames](../../crates/musubi-transport/src/stream/frame.rs),
   [greeting](../../crates/musubi-transport/src/stream/greeting.rs), and
@@ -96,7 +96,8 @@ The crates, from the bottom up:
   [top.rs](../../crates/musubi/src/top.rs) handles terminal interaction, with separate
   [sampling](../../crates/musubi/src/top/sample.rs) and
   [rendering](../../crates/musubi/src/top/view.rs) modules.
-  [ssh.rs](../../crates/musubi/src/ssh.rs) reaches hubs over ssh and sets up keys, and
+  [ssh.rs](../../crates/musubi/src/ssh.rs) reaches hubs over ssh and sets up keys,
+  [tls.rs](../../crates/musubi/src/tls.rs) enrolls machines and serves TLS connections, and
   [login.rs](../../crates/musubi/src/login.rs) starts the daemon at login.
 - [musubi-testutil](../../crates/musubi-testutil/src/lib.rs) makes hermetic jj repositories
   for tests.

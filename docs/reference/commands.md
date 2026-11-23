@@ -47,6 +47,11 @@ keep the copy's configured [`musubi.forget-after`](configuration.md#settings), o
 when none is configured.
 Agent-run commands have the same default. See [Set up a hub and machines](../guides/setup.md).
 
+A `musubi://host:port` hub uses authenticated TLS. The first `create`, `join` or `clone`
+asks for an invitation; later connections use saved client credentials. `enroll --hub <address>`
+enrolls explicitly or replaces credentials, taking the invitation on stdin for scripts. See
+[Connect over TLS](../guides/setup.md#connect-over-tls).
+
 ## See how syncing goes
 
 | Command | Use it to |
@@ -176,7 +181,12 @@ the command, and the repo goes on syncing.
 
 | Command | Use it to |
 | --- | --- |
-| `hub` | Run a hub in the foreground. `--advertise` sets the host name in the commands it prints. With `--dir`, it prints the [ssh key command](configuration.md#ssh) for that directory instead. |
+| `hub` | Run a hub in the foreground. `--advertise` sets the host name in the commands it prints. With `--dir` alone, it prints the [ssh key command](configuration.md#ssh) for that directory instead. With `--listen [IP:PORT]`, it prints the TLS address and invitation command. |
+| `hub invite` | Create and print a secret 48-word English invitation. Reusable by default; `--single-use` allows one successful enrollment, which consumes and removes the invitation. The hub consumes it when it issues the certificate, even if the reply is lost. Run locally on the hub's machine, and run it again to make another single-use invitation. |
+| `hub invitations` | List invitation ids and whether they are reusable or single-use, without secrets. |
+| `hub revoke-invite <id>` | Prevent new enrollments with this invitation, keeping existing clients authorized. |
+| `hub clients` | List authorized TLS client certificate ids and descriptive machine names captured at enrollment. Names can repeat; revoke by id. |
+| `hub revoke-client <id>` | End this client's connections and refuse reconnects, across all hives on the hub. Revoke its invitations separately. |
 | `hub install` | Start the hub now and at login, or at boot with `--at-boot`, as your user. Boot installation uses sudo; run the command without sudo. On illumos it starts at boot either way; installing it uses pfexec and the Service Management rights profile (see [illumos](../guides/setup.md#illumos)). Accepts the same flags as `hub`. Here `--dir` replaces any earlier installation and directs ordinary ssh connections to this directory. The local default for `--hub` can differ. macOS, Linux and illumos only. |
 | `hub uninstall` | Stop the hub and remove its login or boot service. Removing a boot service uses sudo; on illumos, removing the hub's SMF service uses pfexec. |
 | `hub rename <hive> <new-name>` | Rename a hive. |

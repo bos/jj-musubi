@@ -27,7 +27,7 @@ with `--user`.
 
 | Key | Effect |
 | --- | --- |
-| `musubi.hub` | The hub to use without `--hub`, overriding the first hub used. A saved ssh destination keeps using ssh even if a hub served here later advertises that name. Takes an ssh host name or, on the hub's machine, its directory (which may start with `~/`). That machine's own name or `localhost` reaches the hub served by `musubi hub` without `--dir`, without ssh. |
+| `musubi.hub` | The hub to use without `--hub`, overriding the first hub used. A saved ssh destination keeps using ssh even if a hub served here later advertises that name. Takes `musubi://host:port` for authenticated TLS, an ssh host name or, on the hub's machine, its directory (which may start with `~/`). That machine's own name or `localhost` reaches the hub served by `musubi hub` without `--dir`, without ssh. |
 | `musubi.hub-dir` | The data directory for `musubi hub` and `musubi hub install` on the hub's machine. Takes an absolute path or one starting with `~/`. `--dir` takes precedence, followed by the current directory if it already contains a hub, then this setting, then `~/musubi-hub` if an earlier release made a hub there, then [the default](#on-the-hubs-machine). |
 | `musubi.daemon.log` | What the daemon logs, unless `--log` or `RUST_LOG` says. See [Logging](#logging). |
 | `musubi.daemon.socket` | Override the daemon's control socket with an absolute path or one starting with `~/`. See [Files and directories](#files-and-directories). |
@@ -118,6 +118,27 @@ using that account. For a new machine that needs both hubs, see
 If `hub_key.pub` is missing or empty, jj-musubi recreates it from the private key with
 `ssh-keygen`. If that fails, check the reported permissions or passphrase error. For a
 passphrase-protected key, restore `hub_key.pub` and retry. Keep the private key.
+
+## TLS
+
+A `musubi://host:port` address requires TLS 1.3 with hybrid `X25519MLKEM768` key exchange.
+The invitation pins the hub's identity and the hub authorizes each client certificate.
+`create`, `join` and `clone` ask for an invitation on first use.
+`musubi enroll --hub <address>` enrolls explicitly or replaces credentials. Invitations go on
+stdin, not in command-line arguments. Each address has separate private credentials in the
+[state directory](#on-every-machine), shared by commands and the daemon. They are not jj config
+and do not replicate. A running daemon reads replaced credentials when it next connects; it
+does not need restarting.
+
+The hub saves `--listen` and any explicit `--advertise` in `hub.toml` for later starts and
+`hub install`. By default it advertises this machine's host name and the current listener
+port. The hub stores its identity and signing key in `tls/identity.json`.
+It uses `tls/authorization.json` for invitation secret tags and authorized
+client certificate fingerprints. Invitation secrets are not stored, and `musubi status` never
+shows them. Each machine keeps the hub pin, client certificate and private key in
+`tls/<endpoint-hash>.json` in its state directory. These files are private to their user.
+No system trust-store changes are needed.
+See [TLS setup and revocation](../guides/setup.md#connect-over-tls).
 
 ## Logging
 
@@ -222,7 +243,7 @@ release notes will announce the change. To keep serving it there, set `musubi.hu
 
 | Path | Holds |
 | --- | --- |
-| `hub.toml` | The hub's settings: the name `--advertise` gave it. |
+| `hub.toml` | The hub's settings: the address `--advertise` gave it and, if enabled, the TLS listener from `--listen`. |
 | `<hive id>/` | One directory per hive: its name, in `hive.toml`, and its operations and objects. |
 | `removed/` | Hives removed by `musubi hub remove`, emptied after about a day or at once with `--immediately`. The empty directories prevent recreation. Also holds corrupt stores for about a day after the hub replaces them. |
 | `run/hub.sock` | The socket the hub listens on, which only you can reach. |

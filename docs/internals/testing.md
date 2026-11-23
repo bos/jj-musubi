@@ -27,7 +27,7 @@ on the next run. *The search* is the generated end-to-end tests below, run with 
 | Unit tests | `#[cfg(test)]` modules | Pure logic: URL normalization and hive names across forges, matching joining repositories to hives | Microseconds |
 | Example tests | each crate's `tests/` | jj integration details: translation, git refs, objects, joins, transports, the hub's hives, the CLI | ~0.2–0.5 s per test |
 | Fault tests | `crates/musubi-sync/tests/it/faults.rs`, `crates/musubi-sync/tests/it/lies.rs` | Malformed requests reaching the hub's decoders, malformed replies reaching a node's, well-formed but wrong replies reaching its protocol core and repository, and links that die or stall partway through a sync | ~0.2–1.5 s per test |
-| Fuzz targets | `fuzz/` | Bytes no honest peer sends reaching the decoders of frames, messages, bundles, and imported operations and views | Minutes to hours a run; opt-in |
+| Fuzz targets | `fuzz/` | Bytes no honest peer sends reaching the decoders of frames, enrollment requests and replies, messages, bundles, and imported operations and views | Minutes to hours a run; opt-in |
 | Kani proofs | `#[cfg(kani)]` modules | Arithmetic on sizes and offsets, and bounded hub pushes across storage failures and retries | Arithmetic under a second each; storage solver ~11 s on macOS arm64; nightly and on demand |
 | Generated end-to-end tests | `crates/musubi-sync/tests/e2e_search` | Everything interacting: real `jj` commands, real repositories, faults | Seconds per case; opt-in |
 
@@ -425,6 +425,29 @@ checks [partial updates and recovery](conformance.md#snapshot-publication).
 `snapshot_bytes_are_unique_and_intentional_commits_are_exempt` checks that two paths to
 one object each show its size while the operation and report count its bytes once.
 
+`tls_setup_enrolls_once_and_reconnects_without_the_invitation` runs real hub and daemon
+processes. After a disconnect, each machine records an edit offline. On reconnect each
+must see the other's edit in its repo. Create and join each consume a single-use invitation.
+Terminal, redirected and JSON status output keep invitations private. The test also checks
+multiline input, rejected reuse, invitation and client listing,
+revocation, listener settings across restart, local service while TLS authorization is invalid,
+TLS recovery and re-enrollment after the hub's identity changes. The existing daemon must
+sync with the replacement credentials.
+
+`enrollment_and_sync_require_hybrid_key_exchange` checks the negotiated group with and
+without a client certificate and pairs each endpoint with a classical-only peer to check
+that both refuse the connection.
+
+`tls::tests` covers pin verification before enrollment-secret disclosure, handshake signatures,
+CSR proof of possession, rejected anonymous sync and unauthorized certificates, invitation and
+client revocation, and single-use races over both network requests and independently opened hub
+handles. Invalid secrets and malformed or forged CSRs do not consume an invitation; successful
+single-use enrollment removes it without a successor. Compatibility coverage reads the earlier
+state form that retained a raw single-use secret, while newly written state stores no invitation
+secret. The tests also cover bounded admission pools, one authentication deadline, accept retries,
+nonblocking authorization reload, watcher events, TCP keepalives, enrollment without a
+listener restart and reconnect refusal after client revocation. They use in-process TLS peers.
+
 The existing `hub_join_sync_clone_and_list` fixture also checks `debug op-id` in both
 directions, with odd-length prefixes, invalid hex, and an absent operation, and in a
 repository in no hive, where it makes no machine key. Its snapshots
@@ -768,6 +791,8 @@ each decoder of what a peer sends, and each checks more than that nothing panics
   since a frame has only one encoding.
 - `greeting`: what the hub's machine prints before the hub greets. The greeting is found only
   at the end of a line, within the noise allowed before it.
+- `enrollment`: bounded invitation phrases, enrollment requests, certificate replies and CSRs.
+  Each production decoder accepts or refuses the input without unbounded allocation or I/O.
 - `envelope`: messages of each kind, most behind this release's versions, which the fuzzer
   would otherwise have to find first. A message that decodes re-encodes to one that decodes
   the same, and that encoding with a byte after it is refused. (postcard accepts varints

@@ -1,7 +1,7 @@
 # Get started
 
 Connect two machines so that work recorded by jj on one arrives on the other. One machine
-runs a **hub**, which stores shared history and passes updates over ssh. A background **daemon**
+runs a **hub**, which stores shared history and passes updates. A background **daemon**
 on each working machine syncs its repositories with the hub. Copies of one repo form a **hive**.
 
 ## Install
@@ -20,8 +20,9 @@ To try out jj-musubi, you'll need two machines (or VMs, or containers) and a jj 
 least one commit and complete history (shallow and partial clones are not supported). You can
 use a disposable clone of a project for experimenting.
 
-Choose one machine as the hub. From the other machine, check that ssh can find `musubi` on the
-hub's `$PATH`:
+Choose one machine as the hub. If it can't run an ssh server,
+[connect over TLS](guides/setup.md#connect-over-tls). For ssh, check from the other machine
+that ssh can find `musubi` on the hub's `$PATH`:
 
 ```sh
 ssh my_hub_machine musubi --version

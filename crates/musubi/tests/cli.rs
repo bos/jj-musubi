@@ -2508,6 +2508,8 @@ fn background_snapshots_from_secondary_workspaces_reach_other_copies() {
     let env = TestEnv::with_real_op_times();
     let mut logs = Logs::default();
     let mut hub = Hub::start(&env, &mut logs);
+    let hub_settings = hub.dir.join("hub.toml");
+    let settings_modified = fs::metadata(&hub_settings).unwrap().modified().unwrap();
     let mut daemons = Daemons::default();
     let (alpha, beta) = two_machines(&env, &mut logs, &mut daemons, &hub);
     musubi_in(&env, &logs, &alpha, &["daemon", "stop"]);
@@ -2555,6 +2557,11 @@ fn background_snapshots_from_secondary_workspaces_reach_other_copies() {
     );
 
     let _hub = Hub::start(&env, &mut logs);
+    assert_eq!(
+        fs::metadata(&hub_settings).unwrap().modified().unwrap(),
+        settings_modified,
+        "restarting with the same advertised host rewrote hub.toml",
+    );
     musubi_in(&env, &logs, &alpha, &["sync"]);
     musubi_in(&env, &logs, &beta, &["sync"]);
     assert!(

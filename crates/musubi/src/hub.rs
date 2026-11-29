@@ -175,7 +175,6 @@ pub fn serve(ui: &Ui, args: ServeArgs) -> anyhow::Result<()> {
     } else {
         None
     };
-    let created = !dir.join(HUB_FILE).exists();
     fs::create_dir_all(&dir).with_context(|| format!("creating {dir:?}"))?;
     // As commands keep it, which is not canonical: on Windows that is a `\\?\` path, which
     // git can't use.
@@ -199,16 +198,20 @@ pub fn serve(ui: &Ui, args: ServeArgs) -> anyhow::Result<()> {
             crate::daemon::trim_log(&log);
         }
     }
+    let created = !dir.join(HUB_FILE).exists();
     let mut settings = if created {
         HubSettings::default()
     } else {
         HubSettings::load(&dir)?
     };
-    if args.advertise.is_some() {
+    let advertise_changed = args.advertise.is_some() && args.advertise != settings.advertise;
+    if advertise_changed {
         settings.advertise = args.advertise;
     }
     let socket = socket_for(&dir)?;
-    settings.save(&dir)?;
+    if created || advertise_changed {
+        settings.save(&dir)?;
+    }
     let server = HubServer::open(&dir)?;
     let greeting = match (created, server.hive_count()) {
         (true, _) => format!("Created a new hub in {}", dir.display()),

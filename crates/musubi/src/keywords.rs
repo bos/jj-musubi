@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use jj_cli::template_builder;
 use jj_cli::template_builder::TemplateLanguage;
@@ -19,7 +20,7 @@ use jj_lib::template_parser::TemplateParseResult;
 pub struct KeywordLanguage<C> {
     settings: UserSettings,
     current_dir: PathBuf,
-    type_registry: TemplateTypeRegistry,
+    type_registry: Rc<TemplateTypeRegistry>,
     symbol_table: TemplateSymbolTable<'static, Self>,
 }
 
@@ -34,7 +35,7 @@ impl<C: OpaqueTemplateValue + serde::Serialize> KeywordLanguage<C> {
         Self {
             settings: settings.clone(),
             current_dir: current_dir.to_owned(),
-            type_registry,
+            type_registry: Rc::new(type_registry),
             symbol_table,
         }
     }
@@ -66,7 +67,7 @@ impl<C: OpaqueTemplateValue + serde::Serialize> TemplateLanguage<'static> for Ke
         &self.current_dir
     }
 
-    fn type_registry(&self) -> &TemplateTypeRegistry {
+    fn type_registry(&self) -> &Rc<TemplateTypeRegistry> {
         &self.type_registry
     }
 

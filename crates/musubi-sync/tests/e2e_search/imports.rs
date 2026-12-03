@@ -14,7 +14,7 @@
 //! same operation, and musubi writes `.git` only through jj's export, or with
 //! `export_conflicted_remote_bookmarks`.
 //!
-//! jj 0.47 selects refs to import by comparing their physical values with `git_refs`.
+//! jj selects refs to import by comparing their physical values with `git_refs`.
 //! A conflicted remote bookmark or an undo that changes only a remote bookmark does not
 //! cause an import. A git move explains a change when `git_refs` matched `.git` before it.
 //! With no git move, the only allowed explanation is jj's merge of concurrent op heads
@@ -47,9 +47,8 @@
 //! HEAD only as it records it, in the same operation (`reset_head` in jj-lib's `git.rs`),
 //! unborn, and recorded absent, where the working copy's parent is the root commit, so
 //! the record matches `.git` but where jj's merge of two op heads that both changed it made it
-//! something else, with `.git` retaining one head's value. The pinned jj 0.47.1 can write HEAD
-//! from an older operation (`--at-op`) before merging it with newer operations. On jj's main
-//! branch, an explicit operation id or `--ignore-working-copy` suppresses automatic export.
+//! something else, with `.git` retaining one head's value. Since jj 0.48, a command at an
+//! explicit operation id (`--at-op`) or with `--ignore-working-copy` doesn't export.
 //! An import that finds HEAD unborn, as a command at an older operation can leave it, checks
 //! nothing out, and the command's finish resets HEAD to the working copy's parent, writing
 //! `.git` and recording that: it is judged as taking the unborn HEAD
@@ -2397,9 +2396,8 @@ impl World {
                 git(&["update-ref", "-d", name]);
             }
         }
-        // jj's main branch exports after a head command only: `--ignore-working-copy` stops
-        // the automatic export that the pinned jj makes, so export explicitly, which changes
-        // nothing where jj already has.
+        // jj exports automatically only after a head command, and `--ignore-working-copy`
+        // makes this one not, so export explicitly.
         for verb in ["import", "export"] {
             let output = repo.checker_jj(&root, &["--ignore-working-copy", "git", verb]);
             if !output.status.success() {

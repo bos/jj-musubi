@@ -640,11 +640,11 @@ struct Exposure {
     left_behind: bool,
 }
 
-/// Whether a `jj` command failed with jj 0.47.1's duplicate-commit bug: snapshotting edits at
-/// an operation left behind, then merging that with the op head, recreated in the same
-/// second a commit the snapshot wrote, so the command failed as it loaded the repository,
-/// before doing its work. Both the situation and the message are required, so that no other
-/// failure is excused, such as a musubi defect that made jj rebase twice in one command: an
+/// Whether a `jj` command failed with jj's duplicate-commit bug (in 0.47.1 and 0.48.0):
+/// snapshotting edits at an operation left behind, then merging that with the op head, recreated
+/// in the same second a commit the snapshot wrote, so the command failed as it loaded the
+/// repository, before doing its work. Both the situation and the message are required, so that no
+/// other failure is excused, such as a musubi defect that made jj rebase twice in one command: an
 /// internal error, and these as the last lines.
 fn is_jj_duplicate_commit_bug(exposed: Exposure, code: Option<i32>, stderr: &[u8]) -> bool {
     if !(exposed.edited && exposed.left_behind) || code != Some(255) {

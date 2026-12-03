@@ -199,7 +199,7 @@ Translation keeps per-machine fields per-machine:
     holds jj's `git_import_export.lock` from the export until it has published the op head, so a
     concurrent `jj` command never sees the operation before `.git` matches it.
   - Before publishing it, musubi merges it with this machine's own concurrent operations as jj
-    will, in jj's order and the reverse, since the result can depend on the order. jj 0.47 can't
+    will, in jj's order and the reverse, since the result can depend on the order. jj can't
     merge some concurrent operations ([races.md, "Known jj
     limitations"](races.md#known-jj-limitations)), and publishing them would leave every `jj`
     command here failing. So if the merge fails, musubi publishes nothing, and the sync fails,
@@ -1226,7 +1226,7 @@ never verifies them on read. Two consequences:
 
 - An older jj-lib decoding an operation written by a newer `jj` silently drops the fields it
   doesn't know, and canonicalizing it would lose them. So before canonicalizing a local operation
-  or view, musubi walks its protobuf encoding and refuses any field number that jj-lib 0.47
+  or view, musubi walks its protobuf encoding and refuses any field number that the pinned jj-lib
   doesn't define. A newer `jj` CLI writing to the repository is therefore a clear error, not
   silent data loss.
 - Canonical operations are always written by musubi's pinned jj-lib, so a receiver can verify each

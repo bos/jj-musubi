@@ -650,18 +650,18 @@ walk and independent native replay. The model does not order independently cache
 by commit or observation timestamps, or assume an entire failed fetch had no effects.
 
 In a colocated repository, each view records what jj last saw in this machine's `.git` (`git_refs`
-and the `git` remote, such as `x@git`). With jj 0.47, an ordinary command imports a ref
-only when its physical Git value differs from `git_refs`; an unchanged ref is an identity step,
-including a conflicted remote bookmark. An explicit fetch still imports its returned target even
-when the physical ref has not moved. The conformance harness uses the executable model's import
-for those actual imports and checks every resulting slot and invariant, including identity steps.
-musubi keeps the record per-machine ([design.md, "Per-machine state in a replicated
+and the `git` remote, such as `x@git`). An ordinary jj command imports a ref only when its
+physical Git value differs from `git_refs`; an unchanged ref is an identity step, including a
+conflicted remote bookmark. An explicit fetch still imports its returned target even when the
+physical ref has not moved. The conformance harness uses the executable model's import for those
+actual imports and checks every resulting slot and invariant, including identity steps. musubi
+keeps the record per-machine ([design.md, "Per-machine state in a replicated
 view"](design.md#per-machine-state-in-a-replicated-view)).
 
 `formal/Musubi/Refs.lean` proves properties of the import and export functions, assuming jj's ref
 merge obeys three laws (`RefAlg`). Its result that importing a conflicted remote bookmark's
 expected value resolves the conflict applies when that import runs; an ordinary command on
-jj 0.47 leaves an unchanged physical ref alone. The restore and realization checks still use the
+jj leaves an unchanged physical ref alone. The restore and realization checks still use the
 model's slot functions ([formal/README.md, "Per-machine refs
 (`Refs.lean`)"](../../formal/README.md#per-machine-refs-refslean) lists the theorems).
 
@@ -713,12 +713,12 @@ links:
    even when importing changed nothing. This completes pending exports after native op-head
    merges, and exports that failed earlier, as where git's lock on a ref was held; the
    command's own transaction still exports only if it changes the view.
-   `an_unchanged_import_exports_a_bookmark_selected_by_a_merge` pins this jj 0.47 behavior
+   `an_unchanged_import_exports_a_bookmark_selected_by_a_merge` pins this jj behavior
    with concurrent fetches followed by a bookmark command at an older operation, and
    `a_restore_first_exports_what_a_lock_held_back` with a realization whose export git's lock
    refused, followed by `jj op restore`.
 
-   On jj's main branch, an explicit operation id passed to `--at-op` suppresses automatic
+   Since jj 0.48, an explicit operation id passed to `--at-op` suppresses automatic
    Git import and export. `--ignore-working-copy` also suppresses automatic export. See upstream
    [ef15b128](https://github.com/jj-vcs/jj/commit/ef15b1280235ae81f0c75f6e44c017affc4c3b38).
    `non_head_commands_leave_git_refs_unexported` pins the two-command counterexample:

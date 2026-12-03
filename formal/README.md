@@ -364,7 +364,7 @@ The model covers one git ref of a colocated repository: jj's import and export, 
 adversary that can move the ref at any time, and jj's ref merge an abstract three-way merge
 obeying three laws (`RefAlg`), which the test `ref_laws` checks against jj-lib.
 
-The model's import is the update of a selected ref. jj 0.47 selects it for an ordinary
+The model's import is the update of a selected ref. jj selects it for an ordinary
 command only when the physical ref differs from `git_refs`; otherwise it is an identity
 step. An explicit fetch selects its returned target even when the physical ref is unchanged.
 Thus the theorems about resolving a conflicted remote bookmark or `restore_reverts` describe
@@ -380,8 +380,8 @@ the oracle, not claims that every fetch succeeds, that a failed call has no comp
 or that cached observations have a total order. The CLI and generated join regressions listed
 in [conformance](../docs/internals/conformance.md#per-machine-refs) check the command boundary.
 
-Against jj's main branch, the conformance driver maps a command at an explicit operation id
-to its bookmark change without Git import or export. The following head command merges and
+Since jj 0.48, the conformance driver maps a command at an explicit operation id to its
+bookmark change without Git import or export. The following head command merges and
 imports/exports normally. `non_head_commands_leave_git_refs_unexported` checks this native
 contract. The slot functions and their theorems are unchanged.
 

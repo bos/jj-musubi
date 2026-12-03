@@ -2,11 +2,11 @@
 # Builds musubi against a checkout of jj instead of the release it pins, such as jj's main
 # branch, so that changes to jj-lib that will break musubi show up before a release brings
 # them. It rewrites the jj-lib, jj-cli and jj-frontend dependencies, the gix and prost
-# requirements, which follow jj's, and the jj version the tests and the wire expect. The next
-# build updates Cargo.lock to match. Run it from the workspace root, and `jj restore` those
-# files afterwards. It also copies the simple-store protobuf definitions to an ignored
-# directory. The checkout must lie outside this workspace, or cargo takes its crates
-# for members of this one.
+# requirements, which follow jj's, and the jj version the tests and the wire expect. It also
+# replaces musubi's copy of jj's simple-store protobuf definitions with the checkout's, and the
+# version that copy is of. The next build updates Cargo.lock to match. Run it from the
+# workspace root, and `jj restore` those files afterwards. The checkout must lie outside this
+# workspace, or cargo takes its crates for members of this one.
 #
 # Usage: use-jj-checkout.sh <jj checkout>
 set -euo pipefail
@@ -58,10 +58,11 @@ rewrite crates/musubi-testutil/src/lib.rs \
 rewrite crates/musubi-sync/src/wire.rs \
     "s|^pub const JJ_LIB_VERSION: &str = \"[^\"]*\";|pub const JJ_LIB_VERSION: &str = \"$version\";|"
 
-# jj's simple-store protobuf modules are private. Compile the same generated definitions
-# alongside musubi's wire checks, without changing the upstream checkout.
+# jj's simple-store protobuf modules are private, so musubi keeps a copy of the pinned
+# release's. Replace it with the checkout's, without changing the upstream checkout.
 proto_dir=crates/musubi-jj/src/jj_store_protos
-mkdir -p "$proto_dir"
 cp "$proto_source/"{simple_op_store,simple_store}.rs "$proto_dir/"
+rewrite crates/musubi-jj/src/protobuf.rs \
+    "s|^const JJ_STORE_PROTOS_VERSION: &str = \"[^\"]*\";|const JJ_STORE_PROTOS_VERSION: &str = \"$version\";|"
 
 echo "Using jj $version from $jj (gix $gix, prost $prost)"

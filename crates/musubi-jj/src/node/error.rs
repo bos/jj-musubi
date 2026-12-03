@@ -197,7 +197,7 @@ pub enum NodeError {
     )]
     RemoteBindings(String),
     /// jj cannot merge this machine's concurrent operations with the hive's, as when two
-    /// machines' rebases form a loop: jj 0.47 then panics ("graph has cycle").
+    /// machines' rebases form a loop: jj then panics ("graph has cycle").
     #[error(
         "jj cannot merge this machine's operations with the hive's ({reason}). musubi has not \
          applied the hive's latest operations here, so jj keeps working. {advice}"
@@ -215,7 +215,7 @@ pub enum NodeError {
     },
     /// jj cannot merge this machine's op heads, as when a `jj` command that loaded the
     /// repository before musubi realized the hive's operations commits a rebase that loops
-    /// with one of them: jj 0.47 then panics ("graph has cycle") on every load.
+    /// with one of them: jj then panics ("graph has cycle") on every load.
     #[error(
         "jj cannot merge this machine's operation heads ({reason}), so every `jj` command here \
          fails, `jj op log` and a plain `jj op revert` included. {advice}"

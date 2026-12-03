@@ -251,8 +251,9 @@ workspace with the appropriate `jj-next` changes:
 2. From this workspace, build the matching jj with `cargo build -p jj-cli --bin jj`, which the
    script has pointed at the checkout, and put `target/debug` on `PATH`.
 3. Run `cargo nextest run --workspace --profile ci`.
-4. Afterwards, remove the disposable workspace or discard the script's edits and its
-   `Cargo.lock` changes and remove the generated `crates/musubi-jj/src/jj_store_protos/` directory.
+4. Afterwards, remove the disposable workspace or discard the script's edits, including the
+   protobuf definitions it copies into `crates/musubi-jj/src/jj_store_protos/`, and its
+   `Cargo.lock` changes.
 
 ## Protocol property tests
 
@@ -1062,7 +1063,7 @@ there, and what `.git` had before. Each operation that imports (jj's "import git
 change a bookmark, remote bookmark or tag only through a ref git moved in that time, from the
 value `git_refs` had, or where jj's merge of two op heads that both changed `git_refs`
 left the record different from the physical ref (`concurrent_records_revert`). A conflicted
-remote bookmark or a restored bookmark alone is not an explanation: jj 0.47 imports only
+remote bookmark or a restored bookmark alone is not an explanation: jj imports only
 physical refs that differ from `git_refs`. That rule is the fast path, not all jj does: jj's
 import of a moved ref also rewrites, by change id, the commits only the old target reaches,
 moving other bookmarks on them, which the command then exports. So an import the rule can't
@@ -1086,10 +1087,9 @@ it is still a symbolic ref to the branch git moves, as in a new repository until
 HEAD, and jj writes HEAD only as it records it, so such an import may change the record only
 after such a move, or where jj's merge of two op heads that both changed the record left it
 differing from `.git` ([races.md, "Known jj limitations"](races.md#known-jj-limitations)).
-On the pinned jj 0.47.1, a command at an older operation (`--at-op`) can still write HEAD.
-Against jj's main branch, commands at an explicit operation id passed to `--at-op`, or with
-`--ignore-working-copy`, no longer export HEAD or refs automatically.
-`--at-op=@` remains a head command.
+Since jj 0.48, commands at an explicit operation id passed to `--at-op`, or with
+`--ignore-working-copy`, don't export HEAD or refs automatically; `--at-op=@` remains a head
+command.
 jj writes HEAD unborn, and records it absent, where a command leaves the working copy's parent the
 root commit, so such a command is a physical writer of the absent HEAD; one that drops the
 workspace, or an undo, redo, restore or revert, is not

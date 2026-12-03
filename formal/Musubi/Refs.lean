@@ -13,7 +13,7 @@ only its old target reaches, and moves the bookmarks on them with no move of the
 That is jj's behavior, with or without musubi; the search's import check adjudicates it with
 plain jj (`e2e_search/imports.rs`).
 
-The import functions below update one selected ref. jj 0.47 selects a ref for an ordinary
+The import functions below update one selected ref. jj selects a ref for an ordinary
 command only if its physical value differs from `git_refs`, and otherwise performs an
 identity step. An explicit fetch selects its returned target even if that ref did not move.
 The conformance harness applies this selection. Statements about unconditional imports,

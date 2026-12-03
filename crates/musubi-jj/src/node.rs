@@ -591,7 +591,7 @@ thread_local! {
     static CATCHING_JJ_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Runs `f`, turning a panic in jj-lib into an error with the panic's message. jj 0.47
+/// Runs `f`, turning a panic in jj-lib into an error with the panic's message. jj
 /// panics, rather than failing, when it merges concurrent operations whose rebases form a
 /// loop ("graph has cycle"). The panic isn't printed: the error carries its message, and a
 /// sync stuck there would otherwise print several at every retry.

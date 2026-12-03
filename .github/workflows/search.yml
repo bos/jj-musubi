@@ -46,9 +46,9 @@ jobs:
           tool: cargo-nextest
       - name: Install jj
         run: |
-          .github/scripts/install-release.sh jj-vcs/jj v0.47.1 \
-            jj-v0.47.1-x86_64-unknown-linux-musl.tar.gz \
-            d4b657f622ee50929c8916466dfa3d6a6c17a0a32b50e7b2c793707ec9ebcad7 jj
+          .github/scripts/install-release.sh jj-vcs/jj v0.48.0 \
+            jj-v0.48.0-x86_64-unknown-linux-musl.tar.gz \
+            8b9f6a597d9c06a6e12cc4462438ce0b19c8bf493344423f8d66a099601ffd2e jj
       - name: Search
         run: |
           echo "MUSUBI_SEARCH_SEED=$MUSUBI_SEARCH_SEED"

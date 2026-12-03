@@ -123,6 +123,13 @@
   hadn't sent, or was taking records, keeps `records.json` and stops syncing, until a release
   after 2027-02-21, which no longer looks for the file.
 
+- musubi now works with jj 0.48.0. Install jj 0.48.0 on every machine as you upgrade musubi
+  there, as the next entry says: a hub and a machine whose musubi was built for different
+  releases of jj refuse each other, saying so. jj 0.48 has changes of its own ([its
+  changelog](https://github.com/jj-vcs/jj/releases/tag/v0.48.0)). One affects the workspaces
+  you give agents: `jj workspace add` now starts the new working copy on the closest immutable
+  ancestor of `@`, not on `@`'s parents. Pass `-r @-` for the old placement.
+
 - Upgrade the hub and every machine together: machines and hubs from before and after this
   release refuse each other ([Upgrade jj-musubi](docs/guides/upgrading.md)). Run `musubi sync`
   on every machine first, so that its work reaches the hub. A copy that ran `jj op abandon`

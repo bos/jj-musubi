@@ -42,7 +42,7 @@ use jj_lib::settings::UserSettings;
 use tempfile::TempDir;
 
 /// The jj version musubi's jj-lib is pinned to.
-pub const JJ_VERSION: &str = "0.47.1";
+pub const JJ_VERSION: &str = "0.48.0";
 
 /// A stand-in for `svcs -H -o state <fmri>` (or `<service>:*`) as musubi runs it on illumos. It
 /// notes each call in `~/service-calls`, refuses any other arguments, answers from the files
@@ -481,7 +481,7 @@ fn check_jj_version() {
             .output()
             .expect("`jj` is not on PATH");
         let version = String::from_utf8_lossy(&output.stdout);
-        // Release builds append the commit they were built from: `jj 0.47.1-7d382314...`.
+        // Release builds append the commit they were built from: `jj 0.48.0-7c41378f...`.
         let number = version
             .split_whitespace()
             .nth(1)

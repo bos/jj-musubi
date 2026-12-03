@@ -1,7 +1,13 @@
 //! Protobuf's wire format read directly, for what decoding with prost hides: an encoding's
 //! exact bytes, and fields its schema doesn't know.
 
-// The upstream checkout script copies the definitions used by jj's simple stores here.
+// jj-simple-stores keeps its generated protobuf definitions private, so they are copied here,
+// unchanged, from the release musubi pins (`jj-simple-stores/src/protos`). The nightly run
+// against jj's main branch copies in its own (`.github/scripts/use-jj-checkout.sh`).
+/// The jj release the definitions in `jj_store_protos` are copied from.
+#[cfg(test)]
+const JJ_STORE_PROTOS_VERSION: &str = "0.48.0";
+
 #[allow(dead_code)]
 pub(crate) mod simple_op_store {
     include!("jj_store_protos/simple_op_store.rs");
@@ -45,4 +51,18 @@ pub(crate) fn next_field<'a>(bytes: &mut &'a [u8]) -> Option<(u64, &'a [u8])> {
     let (payload, rest) = bytes.split_at_checked(len)?;
     *bytes = rest;
     Some((key, payload))
+}
+
+#[cfg(test)]
+mod tests {
+    /// Bumping the pinned jj means copying in its simple-store protobuf definitions again.
+    #[test]
+    fn store_protos_are_the_pinned_jjs() {
+        assert_eq!(
+            super::JJ_STORE_PROTOS_VERSION,
+            musubi_testutil::JJ_VERSION,
+            "copy jj-simple-stores/src/protos/{{simple_op_store,simple_store}}.rs from the pinned \
+             jj into crates/musubi-jj/src/jj_store_protos, then update JJ_STORE_PROTOS_VERSION"
+        );
+    }
 }

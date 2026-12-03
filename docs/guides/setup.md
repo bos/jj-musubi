@@ -309,7 +309,7 @@ container starts. Make sure the container also has `jj` and `git`.
 ```
 
 The Feature installs the latest jj-musubi release by default. Set the Feature's `version`
-option to select a specific release. For Codespaces, use a release newer than 0.47.1 so OpenSSH
+option to select a specific release. For Codespaces, use 0.48.0 or a later release so OpenSSH
 can use the private key generated on the workspace mount.
 
 In GitHub Codespaces, add `"remoteEnv": {"MUSUBI_STATE_DIR": "/workspaces/.musubi"}` to the

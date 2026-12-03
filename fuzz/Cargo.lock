@@ -1897,7 +1897,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "musubi-core"
-version = "0.47.1"
+version = "0.48.0"
 dependencies = [
  "serde",
 ]
@@ -1920,7 +1920,7 @@ dependencies = [
 
 [[package]]
 name = "musubi-hub"
-version = "0.47.1"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "jj-lib",
@@ -1935,7 +1935,7 @@ dependencies = [
 
 [[package]]
 name = "musubi-jj"
-version = "0.47.1"
+version = "0.48.0"
 dependencies = [
  "async-trait",
  "blake3",
@@ -1956,7 +1956,7 @@ dependencies = [
 
 [[package]]
 name = "musubi-sync"
-version = "0.47.1"
+version = "0.48.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1977,7 +1977,7 @@ dependencies = [
 
 [[package]]
 name = "musubi-transport"
-version = "0.47.1"
+version = "0.48.0"
 dependencies = [
  "async-trait",
  "bytes",

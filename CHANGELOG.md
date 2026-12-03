@@ -1,317 +1,139 @@
 # Changelog
 
-## Unreleased
+## 0.48.0
 
-- If pruning finishes but a workspace's metadata can't be updated, musubi now warns you
-  to back up edits there before running jj. Its recovery can check out an older version.
-  See [recovering after cleanup](docs/troubleshooting.md#accidental-files-and-cleanup).
+With automatic snapshots turned on, saving a file in your editor is enough for musubi to
+send the edit to your other machines. You can also rename a machine across all its repos and
+start a new hive without sharing your old undo history.
 
-- If `jj workspace add` stops after recording the directory of a workspace with a `/` in
-  its name, the daemon now checks for it again before syncing. Rename the workspace in
-  its directory before syncing, as for a completed add.
+### Upgrading from 0.47.1
 
-- Abandoning the jj operation current at join time before the first sync could send
-  earlier operations after a restart. musubi now keeps that history local and refuses
-  a sync if it cannot tell which history to share. See
-  [rescuing work](docs/troubleshooting.md#rescue-work-in-a-new-copy). Restart an older
-  daemon with `musubi daemon restart` after upgrading. The first sync rebuilds cached
-  operation mappings as needed. Upgrading cannot recall operations already shared.
+**Upgrade jj-musubi on the hub and every machine together.** The two releases can't sync with
+each other. You can keep using **jj 0.47.1**. We run the full test suite with jj 0.48.0.
 
-- When two operations end in the same millisecond, musubi now uses jj's order to merge
-  them. This can change which of two moves of the same workspace wins. Sync also skips
-  redundant history walks and snapshot scans.
+1. **Before upgrading**, run `musubi sync` in each joined repo on every machine. This matters
+   especially if you've used `jj op abandon`. See [Abandoning operations](#abandoning-operations).
+2. [Upgrade the hub and daemons](docs/guides/upgrading.md). Keep the hub's directory where it
+   is. If you replace the executables by hand, stop the daemons first with `musubi daemon stop`
+   and run `musubi daemon restart` after upgrading. Machines set up for automatic upgrades
+   follow the hub.
+3. Run `musubi sync` again. Check `musubi top` to see which machines have upgraded. If sending
+   is held, run `musubi sync --outgoing` and review the files before approving them. Old
+   approvals no longer apply.
 
-- A saved ssh destination keeps using ssh when a local hub later advertises the same name.
-  Set `musubi.hub` to the local directory to make that hub the default.
+### If sync stops because a workspace name contains a slash
 
-- A hub started with `--dir` prints the ssh command for its directory. The usual ssh
-  command connects to the default hub.
+musubi reserves names like `laptop/default` for other machines' workspaces.
 
-- Recovery commands after an interrupted first sync or an accidental history upload name
-  the original hub. Previously, following the hint could remove a hive with the same name
-  on a different hub. `--ssh-hub devbox` selects ssh even beside a local hub named `devbox`.
+- If you named your own workspace `feat/x`, run `jj workspace rename feat-x` in its directory.
+- If other machines show a spurious `desk/laptop/default` after an old `jj op restore` and
+  `jj op abandon`, run `jj workspace forget laptop/default` on `desk` to remove the duplicate.
+- If you already forgot the workspace or its disk is offline,
+  [check the recovery steps](docs/troubleshooting.md#start-with-this-copy) before renaming it.
 
-- The hub releases the verification records for expired transfers when it removes their
-  files.
+### Working across machines
 
-- `musubi top`, `status` and `list` ask the daemon only for the details they display.
-  After upgrading, restart a running daemon with `musubi daemon restart`.
+- **Sync saves automatically.** In a joined repo, run
+  `jj config set --repo musubi.auto-snapshot true`. The daemon will
+  [record edits](docs/guides/working-across-machines.md#record-saves-automatically) even if
+  your editor or agent never runs jj. Check your ignore rules first.
+- **Rename a machine.** Run `jj config set --user musubi.machine-name work-laptop`. Each repo
+  takes the name at its next sync. Update revsets and aliases that use the old name. The first
+  `--machine` sets this same [machine-wide name](docs/guides/setup.md#naming-machines).
+  If two machines share a name, forgetting one lets the other use the plain name again.
+- **Start fresh in a different hive.** Use `musubi create --fresh` or `musubi join --fresh`
+  to share current commits and bookmarks while keeping the old operation log local. Without
+  `--fresh`, musubi warns as it sends the previous hive's history, including files you may
+  have deleted. Rejoining the same hive after `musubi leave` keeps your machine's identity
+  and brings along work done while away (#178).
+- **Cancel a new copy's first sync.** Press Ctrl-C during `musubi create`, `musubi join` or
+  `musubi clone` to cancel before musubi starts applying the hive's history. Once that step
+  begins, the sync continues. Interrupting `musubi join` in a repo that still belongs to a
+  hive only ends the command.
+- **Recover from a force-push.** If copies disagree about a remote bookmark like `main@origin`,
+  `musubi create` and `musubi join` try fetching it again, with a 30-second limit per remote.
+  If a remote is unreachable, the conflict remains. Ordinary sync leaves Git remotes alone.
 
-- `musubi top` and shell completion find a moved copy's hub once jj has run at the new path.
-  A different repo at the old path no longer supplies a hub or hive name.
+### Abandoning operations
 
-- The hub sends smaller replies to `musubi top`. Upgrade the hub and every machine
-  together so they use the same protocol version.
+**Don't run `jj op abandon` on shared operations.** Other machines keep those operations,
+and your copy stops syncing without them. If this happens,
+[rescue your work in a new copy](docs/troubleshooting.md#rescue-work-in-a-new-copy).
+To remove snapshots held back by the limits, follow the
+[pruning steps](docs/guides/snapshots.md#inspecting-and-dropping-unwanted-files).
 
-- The hub catches up after an interruption between accepting work and recording which repos
-  and machines belong to the hive. A rebuilt index excludes work the hub refused.
+Keep the operation that was current when you first joined or last used `--fresh`, even
+before the first sync. Losing it could previously send history from before you joined.
+Now musubi stops if it can't tell what to share. Upgrading can't recall history already sent.
 
-- `musubi list` can show more hives than fit in one reply. Upgrade the hub and every machine
-  together. Earlier builds cannot sync with this protocol.
+If an older release already passed an abandon to other machines, the upgraded hub rebuilds
+that hive from its copies. A machine that missed the abandon while offline can bring the
+operations back. To remove sensitive data, follow [Purge shared
+history](docs/troubleshooting.md#purge-shared-history). The new
+`musubi hub remove --immediately <hive>` deletes the hub's copy before returning. Other
+copies still have the data.
 
-- Killing a command just as the daemon starts its first sync now cancels that sync too.
-  If the repo can't leave the hive, the daemon keeps syncing it.
+### Snapshots and cleanup
 
-- A daemon that runs out of filesystem watches still syncs. It checks for local work every
-  30 seconds and skips redundant checks after a long sync.
+- [Snapshot limits](docs/guides/snapshots.md#what-counts) now count what each snapshot adds.
+  Moving a file adds a path and zero bytes. Restoring a file by hand counts even if it was
+  in the repo before. If you hit a limit during `musubi create` or `musubi join`, the repo
+  still joins and musubi tells you that sending is held (#184).
+- Checking limits skips most history. On a copy of rust-lang/rust, `musubi sync --outgoing`
+  fell from three minutes to 0.05 seconds and `musubi create` from 280 to 90 seconds (#184).
+- Repos made with `jj git init` in an existing Git clone no longer hit the limits just
+  because some commits are reachable only through remote branches or tags. If you joined
+  with `--full-history`, review any remaining hold with `musubi sync --outgoing`.
+- If pruning stops partway through or can't update a workspace, **back up your edits before
+  running jj**. Even `jj status` can check out an older version during recovery.
+  Follow [Recovering after cleanup](docs/troubleshooting.md#accidental-files-and-cleanup).
 
-- `musubi join` and `musubi sync` now explain what to do about a failed sync even if the
-  daemon has already tried again. Restart a running daemon with `musubi daemon restart`
-  after upgrading.
+### Other changes
 
-- Rename a machine with `jj config set --user musubi.machine-name <name>`: every repo on it
-  takes the new name at its next sync, and the other machines and `musubi list` show it after
-  theirs. Leaving and joining again is no longer the way to rename a copy. `--machine` on
-  `create`, `join` or `clone` sets `musubi.machine-name` if nothing sets it yet, which names the
-  machine in all its repos, renaming those it has joined already, and is refused, with that
-  command, where it differs from the setting, as is `musubi join --machine` with another name
-  in a repo that has one. Revsets and aliases that name a renamed machine's working copies, as
-  `laptop/default@`, need the new name. Unset, each copy keeps the name it has;
-  `operation.hostname` names only new copies, as before, and changing it renames none.
+- When two operations finish in the same millisecond, musubi follows jj's merge order. This
+  can change which of two moves of the same workspace wins. Sync errors now identify the
+  operation you can revert, even when concurrent rebases form a cycle.
+- A saved ssh destination keeps using ssh if a local hub takes the same name. Recovery
+  commands now name the original hub. Use `--ssh-hub devbox` to select ssh explicitly.
+- The daemon retries after a panic, such as when the disk fills up (#192). If it runs out of
+  filesystem watches, it checks for work every 30 seconds. A hub short on memory defers
+  repacking large repos so sync can continue (#184).
+- In a colocated repo, `musubi leave` no longer causes the next jj command to create a
+  second working-copy commit. If leaving was interrupted, run `musubi leave` again (#190).
+  If you already have a duplicate, check which commit holds your work before abandoning one.
+- On Windows, `musubi clone` checks for conflicting Git remotes even with short paths like
+  `PROGRA~1`. You can now paste most paths printed by musubi directly into `cmd`.
+- On [illumos](docs/guides/setup.md#illumos), `musubi daemon install` and `musubi hub install`
+  set up SMF services. If you copied `contrib/upgrade-from-source`, refresh your copy for the
+  illumos fix.
+- The [Dev Container Feature](docs/guides/setup.md#use-musubi-in-a-dev-container) installs
+  and starts musubi in Codespaces and other dev containers.
 
-- Machines in a hive that share a name are all shown with part of their ids, as
-  `laptop-1a2b/default@`, as before; give each its own `musubi.machine-name` to avoid it. One
-  that is forgotten stops counting, so a copy deleted without `musubi leave` no longer makes
-  its machine's new copy show as `laptop-1a2b` for good. `musubi forget laptop` says so where
-  `laptop` could mean more than one machine. `jj op log` shows older operations of a renamed
-  machine under its old name.
+### If you use jj 0.47.1
 
-- Every machine and hub must upgrade together: a machine and a hub of releases either side of
-  this one refuse each other, saying so, since they disagree on what machines are named. A
-  daemon with [`musubi.upgrade-command`](docs/reference/configuration.md#this-machines) set
-  upgrades to match its hub. The hub rebuilds its index of each hive once, on starting.
+In a colocated repo, a jj 0.47.1 command run at an older operation with `--at-op` can still
+update Git refs. jj 0.48.0 leaves them alone when you specify an operation ID. It also changes
+the default base for `jj workspace add` to the closest immutable ancestors of `@`. Pass
+`-r @-` to start at the parents of `@` as before.
 
-- `musubi create --fresh` and `musubi join --fresh` leave out the operation history a repo
-  shared with a hive before, which, after `musubi leave` or `musubi hub remove`, they
-  otherwise send to the next hive, with everything it holds, even work deleted since. The repo
-  sends its commits and bookmarks as they are now, and keeps its own operation log. `create`
-  and `join` now warn when they send that history, with the number of operations. Deleting
-  `.jj/repo/musubi` is no longer the only way to start over (#178). Nothing to do on
-  upgrading.
+### Before the next upgrade
 
-- After `musubi create --fresh` or `musubi join --fresh`, `jj undo` or `jj op restore` back to
-  a view from the hive the repo left no longer leaves that hive's workspaces, as
-  `laptop/default`, in the repo for good, nor shows a machine of the new hive named `laptop` as
-  `laptop-1a2b`: the next sync drops them. musubi now takes a workspace whose name has a `/` for
-  yours only if jj knows its directory, as it does for every workspace you add, and drops any
-  other as another machine's.
+If any of these apply to you, take care of them while running 0.48.0. A later release can
+drop each migration after the date shown.
 
-- A workspace with a `/` in its name that an older jj added, before jj kept track of
-  workspaces' directories, now stops the first sync after upgrading, or `musubi join` in a repo
-  that has never been part of a hive, with a hint: run `jj workspace rename <new name>` in its
-  directory, with no `/` in the new name, or `jj workspace forget <name>` if you didn't make it
-  or no longer need it. After the first sync that finds none, musubi doesn't check again.
-  Nothing to do if no workspace of yours has a `/` in its name. The check goes after
-  2027-02-25: a repo that hasn't synced by then forgets such a workspace on its next sync, with
-  no hint, leaving its directory and files on disk.
-
-- Interrupting `musubi create`, `musubi join` or `musubi clone` with Ctrl-C while it waits for
-  the first sync now stops the sync, and the repo leaves the hive with none of the hive's
-  history in it. The command exits with status 130 and says so, with the `musubi join --hive
-  <name>` that joins the repo again. Closing its terminal or killing it stops the sync too.
-  If the hive's history is already going into the repo, the sync goes on, and the command
-  says that instead. Before, the command ended and the daemon carried on, fetching everything
-  and merging the hive's history into the repo. A repo that was part of a hive already, as
-  one whose hive was removed or one `musubi join --original` joins again, goes on syncing as
-  before. A sync that takes long now logs what it is doing every 30 seconds. Commands and the
-  daemon now speak a new version of their local protocol: after upgrading, run `musubi daemon
-  restart`, as commands say when they find the old daemon.
-
-- `musubi leave` keeps the repo's machine: `musubi join` in it later, in the same hive or
-  another, brings it back under the name it had, with the work done while it was out, even
-  after `musubi leave --force` with the hub out of reach. `musubi create --fresh` and `musubi
-  join --fresh` make it a new machine, with the history they leave out. Nothing to do on
-  upgrading.
-
-- `musubi hub remove --immediately <hive>` deletes the hive's stored history from the hub
-  before reporting success. See [Purge shared history](docs/troubleshooting.md#purge-shared-history)
-  for replacing the hive and its copies. Upgrade the hub and its machines together.
-
-- A repo with a workspace of yours whose name has a `/`, such as `feat/x`, doesn't sync until
-  you rename it, since other machines show each other's workspaces by names like
-  `laptop/default`. Before, other machines showed it as `laptop/feat/x`. `musubi sync`,
-  `musubi status`, `musubi create`, `musubi join` and `musubi leave` say which
-  workspace it is and what to run: `jj workspace rename <new name>` in its directory, with no
-  `/` in the new name. If instead it is a workspace you ran `jj workspace forget` on earlier,
-  whose name another machine's workspace now uses, don't rename it: move out any ignored files
-  you want to keep, then run `jj workspace remove <name>`, which saves the rest in a commit and
-  deletes the directory. If the directory is missing, as on a disk not mounted, mount the disk
-  and rename the workspace there, or run `jj workspace forget <name>` from another workspace of
-  the repo. Syncing then picks up again, with what you did meanwhile. After upgrading, run `musubi daemon restart` on every machine: a
-  daemon already running keeps the old behaviour until it restarts.
-
-- On Windows, the paths musubi prints for a copy, as in `musubi list`, in the daemon's log and
-  in hints that name a directory, no longer start with `\\?\`, the form cmd can't `cd` to:
-  `C:\Users\me\app`, not `\\?\C:\Users\me\app`. A path that needs the prefix keeps it: one
-  on a network share (`\\?\UNC\...`), one too long without it, or one with a name Windows
-  reserves. A copy joined by an earlier release needs nothing done: the first musubi command
-  to read `state.toml` rewrites its path. That conversion goes after 2027-02-23. On a machine
-  that hasn't run musubi before then, `state.toml` keeps the old spelling, which no longer
-  equals the path musubi finds the copy at: `musubi leave <path>` doesn't find the copy, and
-  joining it again adds a second entry for it. Running any musubi command there before it
-  upgrades past that date avoids this.
-
-- `jj op abandon` of operations the hive already has no longer reaches other machines. The
-  copy where you ran it stops syncing, with "this repository lost history the hive has (was
-  `jj op abandon` run?)", and the other machines keep the operations; [Rescue work in a new
-  copy](docs/troubleshooting.md#rescue-work-in-a-new-copy) says how to carry on there. Passing
-  an abandon on never removed the abandoned data from the hub, or from other machines' disks.
-  Abandoning operations from before a copy joined, or ones it hasn't sent yet, works as before.
-
-- When a temp cleaner deletes the daemon's socket, the daemon now notices at once where the
-  system reports the deletion, and listens there again, rather than at its next check a few
-  seconds later; otherwise it still notices within a few seconds. So a `musubi` command run
-  just after no longer waits for the daemon, or says it isn't listening. A daemon already
-  running keeps checking only every few seconds until it restarts: run `musubi daemon
-  restart` after upgrading.
-
-- A copy that was away before its first sync finished, or that the hive forgot, no longer
-  stops syncing because other machines abandoned operations meanwhile.
-
-- When `jj op abandon` leaves a copy unable to tell which of the hive's operations it dropped,
-  `musubi sync` no longer asks you to run `jj op integrate`. Such a copy now stops syncing
-  with "this repository lost history the hive has", as any copy that lost history the hive
-  has does. If you restore what you abandoned with `jj op integrate` before syncing again,
-  the copy syncs on.
-
-- musubi removes the files that earlier releases kept in a copy's `musubi` directory to pass
-  `jj op abandon` on (`records.json`, `superseded`, `hub-renamings` and `originals`) the
-  first time it opens the copy: nothing needs doing on upgrading. A copy that held drops it
-  hadn't sent, or was taking records, keeps `records.json` and stops syncing, until a release
-  after 2027-02-21, which no longer looks for the file.
-
-- musubi now works with jj 0.48.0. Install jj 0.48.0 on every machine as you upgrade musubi
-  there, as the next entry says: a hub and a machine whose musubi was built for different
-  releases of jj refuse each other, saying so. jj 0.48 has changes of its own ([its
-  changelog](https://github.com/jj-vcs/jj/releases/tag/v0.48.0)). One affects the workspaces
-  you give agents: `jj workspace add` now starts the new working copy on the closest immutable
-  ancestor of `@`, not on `@`'s parents. Pass `-r @-` for the old placement.
-
-- Upgrade the hub and every machine together: machines and hubs from before and after this
-  release refuse each other ([Upgrade jj-musubi](docs/guides/upgrading.md)). Run `musubi sync`
-  on every machine first, so that its work reaches the hub. A copy that ran `jj op abandon`
-  and hadn't passed it on before upgrading stops with "this repository lost history the hive
-  has". A hive where an earlier release passed `jj op abandon` on is made again, empty, the
-  first time the upgraded hub opens it, and its machines fill it at their next sync, as after
-  the hub loses its state. Nothing needs doing, but a machine that was offline when an earlier
-  release passed on a `jj op abandon`, and so never took it, brings the abandoned operations
-  back. A hub from a release after 2027-02-21 still makes such a hive again, but takes it for
-  one whose files are damaged.
-
-- `musubi hub` makes a new hub in `~/.local/share/musubi/hub` (`$XDG_DATA_HOME/musubi/hub`,
-  or `%LOCALAPPDATA%\musubi\hub` on Windows) instead of `~/musubi-hub`. A hub already in
-  `~/musubi-hub` stays there, and musubi keeps serving it, but a release after 2027-02-21
-  will stop looking for it there. To keep it there for good, run
-  `jj config set --user musubi.hub-dir '~/musubi-hub'` on the hub's machine. Don't move the
-  directory: repositories on the hub's machine, and any service that runs the hub, name it by
-  its path. A hub you run with `--dir`, that `musubi.hub-dir` names, or that
-  `musubi hub install` set up isn't affected.
-
-- `jj op restore` to an operation from before a second machine named `laptop` joined, or
-  before you ran `musubi forget` on the laptop, brings back `laptop/default`. If you then ran a
-  `jj` command and `jj op abandon` of the restore before the next sync, every machine showed the
-  laptop's workspace as this machine's too, as `desk/laptop/default` on a machine named `desk`.
-  It now stays the laptop's. Upgrading doesn't remove such a workspace: run
-  `jj workspace forget laptop/default` on `desk`.
-
-- Use the [jj-musubi Dev Container Feature](docs/guides/setup.md#use-musubi-in-a-dev-container)
-  to install `musubi` and start its daemon in GitHub Codespaces or other dev containers.
-
-- Set `musubi.hub-dir` in jj's user config to choose the default hub's data directory on
-  the hub's machine. See [Configuration](docs/reference/configuration.md#this-machines).
-
-- `musubi join` and `musubi create` try fetching conflicted Git remote bookmarks after their
-  first sync, with a 30-second limit per remote, then sync the result. Forward moves still
-  come from either copy. A fresh fetch can resolve conflicts from rewritten upstream history
-  while preserving local work and checkout files. An unavailable remote leaves a warning and
-  the conflict. Ordinary sync does not fetch Git remotes. No action is needed on upgrading.
-
-- Set `musubi.auto-snapshot = true` in jj's config to record edits in local workspaces while
-  the daemon runs, even when an editor or agent never runs `jj`. Run `musubi daemon restart`
-  after replacing the executable by hand so the command and daemon use the same build. See
-  [Record saves automatically](docs/guides/working-across-machines.md#record-saves-automatically).
-
-- On illumos, `musubi daemon install` and `musubi hub install` set up an SMF service,
-  `svc:/site/musubi/daemon:<you>` (or `hub`), that starts at boot and runs as you. Setting it
-  up, and starting and stopping it, needs the Service Management rights profile, which amounts
-  to root on that machine ([illumos](docs/guides/setup.md#illumos)). Before, both refused on
-  illumos. Nothing needs doing on upgrading; to use it, run `musubi daemon install`,
-  and `musubi hub install` on the hub's machine.
-
-- `contrib/upgrade-from-source` works on illumos, whose `tar` it used to fail with. If you
-  copied it into your dotfiles, copy it again.
-
-- A `jj` command that runs while musubi applies another machine's rebase can commit a rebase
-  that loops with it. jj then panics ("graph has cycle") on every command. The sync error
-  used to say jj kept working, and named operations whose revert panicked too. It now says
-  that jj fails, and names this machine's operation to revert, with the command that works:
-  `jj --at-op <id> op revert <id>`. That undoes only that operation; the other machine's
-  rebase stays.
-
-### Changed
-
-- When snapshots hold more than the [snapshot limits](docs/guides/snapshots.md) allow,
-  `musubi create` and `musubi join` no longer fail: the repo has joined, and they warn that
-  sending is held, with a hint to run `musubi sync --outgoing` (#184).
-
-- The [snapshot limits](docs/guides/snapshots.md#what-counts) now count what each snapshot
-  adds, as `jj diff` shows it, not every file version waiting to be sent. A moved file adds a
-  path but no bytes, and a file you put back by hand counts, even if history once had it. An
-  approval made before upgrading no longer applies: if sending is still held, run
-  `musubi sync --outgoing` and approve again (#184).
-
-### Fixed
-
-- Checking the [snapshot limits](docs/guides/snapshots.md#what-counts) no longer reads the
-  whole history. In a copy of rust-lang/rust, `musubi sync --outgoing` takes 0.05 seconds, not
-  three minutes and 1.5 GB of memory; the daemon's first check after starting takes seconds,
-  not three minutes; and `musubi create` takes 90 seconds, not 280 (#184).
-- A copy the hive has forgotten no longer brings itself back by recording a changed
-  `musubi.forget-after`; it records it once its own work brings it back (#67).
-- When jj can't merge this machine's operations with another machine's, after `jj workspace
-  forget` of that machine's workspace, the sync error could tell you to revert musubi's own
-  "show other machines' workspaces" operation, which musubi wrote again on the next sync, so
-  reverting it never helped. It now names your own operation, such as the conflicting rebase,
-  and never one of musubi's.
-- A copy no longer stops syncing for good when the daemon panics while syncing it, as it did
-  when the disk was full (#192). The daemon logs the panic, shows it in `musubi status` like
-  any failed sync, and tries again. A log line that can't be written is dropped, instead of
-  panicking. Run `musubi daemon restart` to get the fix in a daemon that is running.
-- After `musubi leave` in a colocated repo, the next `jj` command no longer makes a second
-  working-copy commit beside yours, with `import git head` in `jj op log` (#190), even if
-  `musubi leave` stopped partway, as in a crash; running it again now puts your working
-  copies back. A repo this happened to keeps both commits; `jj abandon` the one that isn't
-  `@`.
-
-- A sync whose request to the hub timed out said only "request timed out". It now says the hub
-  didn't answer in time and may still be busy, as with a large first sync, and that the daemon
-  keeps trying ([A busy hub](docs/troubleshooting.md#a-busy-hub), #184).
-
-- `musubi sync --approve` with a token that a jj command has made stale, as one a shell prompt
-  or an editor runs, now says what changed and prints the command to approve the work as it is
-  now (#184).
-
-- When `musubi sync --outgoing` says cleanup is unavailable, it now names the operation that
-  jj recorded too little of, and says to approve the work instead (#184).
-
-- A hub without the memory to repack a large repo's history skips the repack, logs "not
-  repacking" and tries again later, instead of pushing the machine into swap, where syncs timed
-  out (#184). Clones of that history are slower until the machine has the memory: about 350
-  bytes available for each object ([Choose the hub
-  machine](docs/guides/setup.md#choose-the-hub-machine)). Nothing to do on upgrading.
-
-- `musubi create` and `musubi join` in a repo made with `jj git init` in a Git clone no longer
-  say "Sending held: snapshots retain ... files beyond intentional history" because of commits
-  that only remote branches or tags reach: those are now intentional history. Cleanup is no
-  longer unavailable because of jj's `import git refs` operation, either. Repos made with
-  `jj git clone` weren't affected. A repo held for this lifts the hold by itself once its
-  daemon runs the fix: run `musubi daemon restart`. One created or joined with
-  `--full-history` stays held; approve it as `musubi sync --outgoing` says (#184).
-
-- On Windows, `musubi clone` could miss a remote that a `gitdir:` include in your Git config
-  gives the new clone when the path, or the current directory, was spelled with a short name
-  such as `PROGRA~1`, and so not refuse one that conflicts with the hive's. Nothing to do on
-  upgrading.
+- **February 21, 2027.** New hubs use `musubi/hub` in your data directory. If your hub still
+  starts in `~/musubi-hub` by default, run `jj config set --user musubi.hub-dir '~/musubi-hub'`
+  on that machine now. Later releases will stop looking there. Keep the directory in place
+  because repos and services refer to it by path.
+- **February 21, 2027.** If an older release hadn't finished syncing a `jj op abandon`,
+  musubi detects this in `records.json` and stops that copy. Later releases will ignore the
+  file and treat hives that recorded abandons as damaged when rebuilding them.
+- **February 23, 2027.** On Windows, run `musubi list` once with this release to update
+  stored paths. Without that conversion, `musubi leave <path>` may miss a copy and joining
+  again may register it twice.
+- **February 25, 2027.** Sync each repo once so musubi can warn about workspaces with a
+  slash that an older jj added without recording their directories. Later releases will
+  forget those workspaces silently. Their files stay on disk.
 
 ## 0.47.1
 

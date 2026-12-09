@@ -20,7 +20,7 @@ use jj_lib::op_store::Operation;
 use jj_lib::op_store::OperationId;
 use jj_lib::op_store::View;
 use jj_lib::op_store::ViewId;
-use jj_lib::protos::simple_op_store as proto;
+use musubi_jj::protobuf::simple_op_store as proto;
 use libfuzzer_sys::fuzz_target;
 use musubi_fuzz::refusing_jj_lib_panics;
 use musubi_fuzz::scratch;

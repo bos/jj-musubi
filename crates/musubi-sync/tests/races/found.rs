@@ -32,13 +32,13 @@ fn bookmark_moved_by_a_node_merge_is_exported() {
 }
 
 /// Two machines rebase concurrently so that their rebases form a loop: alpha moves X, and
-/// Y on it, onto Z, while beta moves Z onto Y. jj panics merging such operations
-/// ("graph has cycle"), and again on every load, which would leave every `jj` command on
-/// alpha panicking. So musubi doesn't apply beta's operation on alpha: alpha's sync fails,
-/// naming alpha's rebase as the operation to revert, and jj keeps working there. Here alpha
-/// makes a second such loop with P, Q and R, and goes on working on top of both rebases, so
-/// the advice must pick each rebase out of later operations, and the second only once the
-/// first is reverted. Following it, alpha catches up.
+/// Y on it, onto Z, while beta moves Z onto Y. jj fails merging such operations, and again
+/// on every load, which would leave every `jj` command on alpha failing. So musubi doesn't
+/// apply beta's operation on alpha: alpha's sync fails, naming alpha's rebase as the
+/// operation to revert, and jj keeps working there. Here alpha makes a second such loop with
+/// P, Q and R, and goes on working on top of both rebases, so the advice must pick each
+/// rebase out of later operations, and the second only once the first is reverted.
+/// Following it, alpha catches up.
 #[test]
 fn rebases_that_form_a_loop_pause_instead_of_breaking_jj() {
     let mut hive = Fixture::new(&["alpha", "beta"]);
@@ -132,11 +132,11 @@ fn a_loop_through_unshared_work_names_the_rebase() {
 
 /// Found by Antithesis (#172): a `jj` command loads the repository, musubi realizes beta's
 /// rebase meanwhile, and the command then commits its own rebase on the operation it loaded,
-/// beside the realization: the two loop, and jj panics merging them ("graph has cycle") on
-/// every load, `jj op log` and a plain `jj op revert` included. `check_mergeable` can't see
-/// the command coming. Here alpha's rebase runs at the old operation (`--at-op`), which
-/// commits on it as the command in flight did. The sync must say that jj fails, not that it
-/// keeps working, and name alpha's rebase, not beta's, with a revert that works: at itself.
+/// beside the realization: the two loop, and jj fails merging them on every load, `jj op
+/// log` and a plain `jj op revert` included. `check_mergeable` can't see the command coming.
+/// Here alpha's rebase runs at the old operation (`--at-op`), which commits on it as the
+/// command in flight did. The sync must say that jj fails, not that it keeps working, and
+/// name alpha's rebase, not beta's, with a revert that works: at itself.
 #[test]
 fn a_loop_committed_by_a_command_in_flight_names_a_revert_that_works() {
     let mut hive = Fixture::new(&["alpha", "beta"]);

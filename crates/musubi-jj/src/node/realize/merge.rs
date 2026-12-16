@@ -20,6 +20,7 @@ use pollster::FutureExt as _;
 use super::super::NodeError;
 use super::super::NodeRepo;
 use super::super::catch_jj_panic;
+use super::super::is_jj_loop;
 use super::super::is_musubi_operation;
 use super::super::view::PerMachine;
 use crate::op_attrs::OpAttrs;
@@ -492,14 +493,15 @@ impl NodeRepo {
     }
 
     /// Of this machine's operations the hive doesn't have, `ours` (newest first), the oldest
-    /// whose own change jj panics merging with the hive's operation `realized`: one to revert
-    /// first where no single revert will do. Each operation's change, from its parent, is
-    /// merged with `realized` alone, both ways round, since the result can depend on which
-    /// side the merge starts from, in a transaction never committed (though the rebased
-    /// commits are written). Merged whole instead, every operation after the one to revert
-    /// would fail too, carrying its change, though reverting them wouldn't help. Skips
-    /// merges, which `jj op revert` refuses, and operations already reverted. `None` if no
-    /// change panics alone, as when the loop needs several of them.
+    /// whose own change, merged with the hive's operation `realized`, jj fails on as a loop
+    /// ([`is_jj_loop`]) or panics on: one to revert first where no single revert will do.
+    /// Each operation's change, from its parent, is merged with `realized` alone, both ways
+    /// round, since the result can depend on which side the merge starts from, in a
+    /// transaction never committed (though the rebased commits are written). Merged whole
+    /// instead, every operation after the one to revert would fail too, carrying its change,
+    /// though reverting them wouldn't help. Skips merges, which `jj op revert` refuses, and
+    /// operations already reverted. `None` if no change loops alone, as when the loop needs
+    /// several of them.
     fn first_unmergeable(
         &self,
         ours: &[LocalOp],
@@ -517,11 +519,11 @@ impl NodeRepo {
             }
             let parent = op.parents().block_on()?.remove(0);
             let at_op = self.loader.load_at(op).block_on()?;
-            // A panic is jj failing on a loop. An error doesn't say which operation to
-            // revert: from the parent, this machine's earlier work looks abandoned on the
-            // hive's side, which can itself fail, as for a merge commit on the root. `None`
-            // for an error, which passes over the operation: only a loop panics.
-            let panics = |repo: &Arc<ReadonlyRepo>, other: &Operation| {
+            // Any other error doesn't say which operation to revert: from the parent, this
+            // machine's earlier work looks abandoned on the hive's side, which can itself
+            // fail, as for a merge commit on the root. `None` for such an error, which
+            // passes over the operation.
+            let loops = |repo: &Arc<ReadonlyRepo>, other: &Operation| {
                 let merged = catch_jj_panic(|| {
                     let mut tx = repo.start_transaction();
                     Ok(async {
@@ -533,15 +535,16 @@ impl NodeRepo {
                 });
                 match merged {
                     Ok(Ok(())) => Some(false),
+                    Ok(Err(err)) if is_jj_loop(&err) => Some(true),
                     Ok(Err(_)) => None,
                     Err(_) => Some(true),
                 }
             };
-            let panicked = match panics(&at_op, realized) {
-                Some(false) => panics(&at_realized, op),
+            let looped = match loops(&at_op, realized) {
+                Some(false) => loops(&at_realized, op),
                 other => other,
             };
-            if panicked == Some(true) {
+            if looped == Some(true) {
                 return Ok(Some(LocalOp(op.id().clone())));
             }
         }
@@ -659,9 +662,14 @@ fn merge_base(
         _ => {}
     }
     let first = bases[0].clone();
-    // jj's merge rebases descendants, which can panic, as in `merge_heads`; jj's own merge
-    // of these operations would too. Then the first base, as musubi had before.
-    match catch_jj_panic(|| Ok(loader.merge_operations(bases, None, None, []).block_on())) {
+    // jj's merge rebases descendants, which can loop or panic, as in `merge_heads`; jj's own
+    // merge of these operations would too. Then the first base, as musubi had before.
+    let merged = catch_jj_panic(|| Ok(loader.merge_operations(bases, None, None, []).block_on()));
+    let merged = match merged {
+        Ok(Err(err)) if is_jj_loop(&err) => Err(format!("{err:#}")),
+        other => other,
+    };
+    match merged {
         Ok(merged) => Ok(merged?.0.operation().clone()),
         Err(reason) => {
             tracing::warn!("merging the bases of a criss-cross merge: {reason}");

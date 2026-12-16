@@ -99,11 +99,14 @@ fn work_a_forget_didnt_see_keeps_the_copy() {
 /// `musubi leave` forgets its own copy after all its work, and that sticks however the
 /// forget is merged: here another machine pushed first, so the leaving copy merges. Its
 /// working-copy commit, which has changes, stays as an ordinary commit, and it keeps its
-/// working copy.
+/// working copy, with its git HEAD, so that the next `jj` command imports no move of HEAD,
+/// which would check out a new working-copy commit beside it (#190).
 #[test]
 fn leaving_sticks_through_a_merge() {
     let mut hive = Fixture::new(&["alpha", "beta"]);
     let beta = hive.machine_key(1);
+    // Git's HEAD is on this commit, which the next `jj` command checks against.
+    hive.commit(1, "b", "from beta");
     hive.repo(1).write_file("wip", "unfinished");
     hive.repo(1).jj(&["util", "snapshot"]);
     let wip = hive.workspaces(1)["beta"].clone();
@@ -117,6 +120,7 @@ fn leaving_sticks_through_a_merge() {
     assert!(!hive.shown_machines().contains(&beta));
     assert!(!hive.workspace_names(0).contains("beta/beta"));
     assert!(hive.visible(0).iter().any(|c| c.starts_with(&wip)));
+    // Read with `jj`, which would import a move of HEAD first.
     assert_eq!(hive.workspaces(1)["beta"], wip);
     // Already gone, it has nothing more to forget.
     assert!(hive.node(1).forget_self().unwrap().is_none());

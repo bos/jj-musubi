@@ -9,6 +9,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use jj_cli::formatter::FormatterExt as _;
 use musubi_jj::node::NodeRepo;
+use musubi_jj::node::RemovedWorkspace;
 use musubi_sync::progress::Progress;
 use musubi_sync::remote::HiveGone;
 
@@ -243,7 +244,7 @@ const LEAVE_ATTEMPTS: usize = 3;
 /// Forgets this machine's copy and syncs, so that the hive has this copy's last work and
 /// knows it left, and puts this copy's working copies back here, whether or not it could.
 fn tell_the_hive(ui: &Ui, located: &Located, hive: &HiveConfig) -> anyhow::Result<()> {
-    let mut removed: BTreeMap<jj_lib::ref_name::WorkspaceNameBuf, jj_lib::backend::CommitId> =
+    let mut removed: BTreeMap<jj_lib::ref_name::WorkspaceNameBuf, RemovedWorkspace> =
         BTreeMap::new();
     let mut told = Err(anyhow::anyhow!("never tried"));
     for _ in 0..LEAVE_ATTEMPTS {
@@ -290,7 +291,7 @@ fn tell_the_hive(ui: &Ui, located: &Located, hive: &HiveConfig) -> anyhow::Resul
 fn leave_once(
     located: &Located,
     hive: &HiveConfig,
-    removed: &mut BTreeMap<jj_lib::ref_name::WorkspaceNameBuf, jj_lib::backend::CommitId>,
+    removed: &mut BTreeMap<jj_lib::ref_name::WorkspaceNameBuf, RemovedWorkspace>,
 ) -> anyhow::Result<bool> {
     let mut node = located.open()?;
     // A change to this copy's name or `musubi.forget-after` the daemon hasn't recorded yet
@@ -299,8 +300,8 @@ fn leave_once(
     node.record_name()?;
     node.record_forget_after()?;
     // Gone already, as after a leave that couldn't tell the hive, it syncs what it has.
-    for (name, commit) in node.forget_self()?.unwrap_or_default() {
-        removed.entry(name).or_insert(commit);
+    for (name, workspace) in node.forget_self()?.unwrap_or_default() {
+        removed.entry(name).or_insert(workspace);
     }
     drop(node);
     match block_on(daemon::sync_once(located, hive, &Progress::default())) {

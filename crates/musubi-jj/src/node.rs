@@ -69,6 +69,7 @@ use join::Joins;
 pub use join::SharedHistory;
 pub use naming::MACHINE_NAME_KEY;
 pub use naming::configured_machine_name;
+pub use presence::RemovedWorkspace;
 pub use publication::APPROVAL_FILE;
 pub use publication::CHECKPOINT_ATTRIBUTE;
 pub(crate) use publication::INTENT_ATTRIBUTE;

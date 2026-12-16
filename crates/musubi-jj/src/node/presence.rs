@@ -8,6 +8,7 @@ use std::sync::PoisonError;
 
 use jj_lib::backend::CommitId;
 use jj_lib::object_id::ObjectId as _;
+use jj_lib::op_store::RefTarget;
 use jj_lib::op_store::View;
 use jj_lib::ref_name::WorkspaceNameBuf;
 use jj_lib::repo::ReadonlyRepo;
@@ -24,6 +25,18 @@ use crate::op_id::LocalOp;
 use crate::presence::FORGET_ATTRIBUTE;
 use crate::presence::Presence;
 use crate::workspaces;
+
+/// A workspace of this machine's that [`NodeRepo::forget_self`] removed, for
+/// [`NodeRepo::restore_workspaces`] to put back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemovedWorkspace {
+    /// Its working-copy commit.
+    pub commit: CommitId,
+    /// Its git HEAD as jj last saw it, which jj removes with the workspace. Put back without
+    /// it, the next `jj` command in a colocated repository takes HEAD for one git moved, and
+    /// checks out a new working-copy commit on it.
+    pub git_head: RefTarget,
+}
 
 /// This machine's own workspace names as of its latest work (`Presence::worked`), the last
 /// asked about.
@@ -185,15 +198,24 @@ impl NodeRepo {
     /// that is empty, and that the hive takes as a forget of this copy. Returns the
     /// workspaces it removed, for [`Self::restore_workspaces`] to put back here once the
     /// hive has the forget, or `None`, writing nothing, if the copy isn't present.
-    pub fn forget_self(&mut self) -> Result<Option<Vec<(WorkspaceNameBuf, CommitId)>>, NodeError> {
+    pub fn forget_self(
+        &mut self,
+    ) -> Result<Option<Vec<(WorkspaceNameBuf, RemovedWorkspace)>>, NodeError> {
         let repo = self.merged_repo()?;
         let canonical = self.canonicalize(&LocalOp(repo.op_id().clone()))?;
         if !self.presence(&canonical)?.is_present(self.machine.key()) {
             return Ok(None);
         }
-        let own = self.own_workspaces(&repo, &canonical)?;
+        let own: Vec<(WorkspaceNameBuf, RemovedWorkspace)> = self
+            .own_workspaces(&repo, &canonical)?
+            .into_iter()
+            .map(|(name, commit)| {
+                let git_head = repo.view().git_head(&name).clone();
+                (name, RemovedWorkspace { commit, git_head })
+            })
+            .collect();
         let mut tx = repo.start_transaction();
-        for name in own.keys() {
+        for (name, _) in &own {
             tx.repo_mut()
                 .remove_workspace(name)
                 .block_on()
@@ -202,23 +224,27 @@ impl NodeRepo {
         tx.repo_mut().rebase_descendants().block_on()?;
         tx.set_attribute(FORGET_ATTRIBUTE.to_owned(), self.machine.key().to_owned());
         tx.commit(musubi_description("leave")).block_on()?;
-        Ok(Some(own.into_iter().collect()))
+        Ok(Some(own))
     }
 
     /// Puts back the workspaces [`Self::forget_self`] removed, each at its commit, which may
-    /// be hidden now: one the forget abandoned gets a new commit with this copy's next work,
-    /// or with [`Self::give_back_working_copies`] if it leaves.
+    /// be hidden now, and with its git HEAD: one the forget abandoned gets a new commit with
+    /// this copy's next work, or with [`Self::give_back_working_copies`] if it leaves.
     pub fn restore_workspaces(
         &mut self,
-        removed: &[(WorkspaceNameBuf, CommitId)],
+        removed: &[(WorkspaceNameBuf, RemovedWorkspace)],
     ) -> Result<(), NodeError> {
         let repo = self.merged_repo()?;
         let mut tx = repo.start_transaction();
-        for (name, commit) in removed {
+        for (name, workspace) in removed {
             if tx.repo().view().get_wc_commit_id(name).is_none() {
                 tx.repo_mut()
-                    .set_wc_commit(name.clone(), commit.clone())
+                    .set_wc_commit(name.clone(), workspace.commit.clone())
                     .map_err(index_err)?;
+                if tx.repo().view().git_head(name).is_absent() {
+                    tx.repo_mut()
+                        .set_git_head_target(name, workspace.git_head.clone());
+                }
             }
         }
         tx.commit(musubi_description(

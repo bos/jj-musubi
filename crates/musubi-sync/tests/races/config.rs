@@ -7,10 +7,20 @@ fn repo_config_stays_local() {
     let mut hive = Fixture::new(&["alpha", "beta"]);
     let key = r#"revset-aliases."immutable_heads()""#;
     hive.repo(0).jj(&["config", "set", "--repo", key, "none()"]);
-    hive.repo(0)
-        .jj(&["config", "set", "--repo", "git.private-commits", "'alpha'"]);
-    hive.repo(1)
-        .jj(&["config", "set", "--repo", "git.private-commits", "'beta'"]);
+    hive.repo(0).jj(&[
+        "config",
+        "set",
+        "--repo",
+        "revsets.private-commits",
+        "'alpha'",
+    ]);
+    hive.repo(1).jj(&[
+        "config",
+        "set",
+        "--repo",
+        "revsets.private-commits",
+        "'beta'",
+    ]);
     hive.repo(1)
         .jj(&["config", "set", "--repo", "aliases.mine", "['log']"]);
     let before: Vec<Vec<u8>> = (0..2)
@@ -28,10 +38,11 @@ fn repo_config_stays_local() {
         );
     }
     hive.repo(0)
-        .jj(&["config", "unset", "--repo", "git.private-commits"]);
+        .jj(&["config", "unset", "--repo", "revsets.private-commits"]);
     hive.sync();
     assert_eq!(
-        hive.repo(1).jj(&["config", "get", "git.private-commits"]),
+        hive.repo(1)
+            .jj(&["config", "get", "revsets.private-commits"]),
         "beta\n"
     );
 }

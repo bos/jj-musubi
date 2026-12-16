@@ -313,15 +313,10 @@ impl NodeRepo {
         let base = self
             .stored_base()
             .unwrap_or_else(|| self.canonical.root_operation_id().clone());
-        let known: HashSet<_> = self
-            .canonical
-            .ancestors_until(std::slice::from_ref(&base), |_| false)?
-            .into_iter()
-            .collect();
         let heads = self.canonical_heads()?;
         let ops = self
             .canonical
-            .ancestors_until(&heads, |op| known.contains(op))?;
+            .ancestors_excluding(&heads, std::slice::from_ref(&base))?;
         Ok((base, ops))
     }
 
@@ -801,14 +796,9 @@ impl NodeRepo {
                 }
             }
         }
-        let known: HashSet<_> = self
-            .canonical
-            .ancestors_until(std::slice::from_ref(base), |_| false)?
-            .into_iter()
-            .collect();
         let prepared_ops = self
             .canonical
-            .ancestors_until(std::slice::from_ref(&prepared), |id| known.contains(id))?;
+            .ancestors_excluding(std::slice::from_ref(&prepared), std::slice::from_ref(base))?;
         let required = self.publication_commit_closure(self.required_commits(&prepared_ops)?)?;
         if !source.intentional.is_subset(&required)
             || self.publication_kept_versions(&prepared_ops)? != source.intentional

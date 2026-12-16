@@ -204,20 +204,7 @@ impl Shared {
             return Ok(vec![]);
         }
         let bytes = self.operation_bytes(id)?;
-        let mut parents = vec![];
-        each_field(&bytes, |number, payload| {
-            if number == 2 {
-                (payload.len() == log::ID_LEN).then_some(())?;
-                parents.push(OperationId::from_bytes(payload));
-            }
-            Some(())
-        })
-        .ok_or_else(|| CanonicalError::MalformedOperation(id.hex()))?;
-        // As jj reads an operation from before it had a root operation.
-        if parents.is_empty() {
-            parents.push(self.root_operation_id.0.clone());
-        }
-        Ok(parents)
+        encoded_parents(&bytes).ok_or_else(|| CanonicalError::MalformedOperation(id.hex()))
     }
 
     fn read_view(&self, id: &ViewId) -> Result<View, CanonicalError> {
@@ -297,6 +284,24 @@ impl OpStore for Shared {
             "the canonical store keeps every operation".into(),
         ))
     }
+}
+
+/// The parents of the operation whose encoding is `bytes`, as jj decodes them: the root
+/// operation, whose id is all zeros, for one from before jj had a root operation. `None` if
+/// the encoding is malformed.
+fn encoded_parents(bytes: &[u8]) -> Option<Vec<OperationId>> {
+    let mut parents = vec![];
+    each_field(bytes, |number, payload| {
+        if number == 2 {
+            (payload.len() == log::ID_LEN).then_some(())?;
+            parents.push(OperationId::from_bytes(payload));
+        }
+        Some(())
+    })?;
+    if parents.is_empty() {
+        parents.push(OperationId::from_bytes(&[0; log::ID_LEN]));
+    }
+    Some(parents)
 }
 
 impl CanonicalStore {
@@ -632,16 +637,20 @@ impl CanonicalStore {
         Ok(false)
     }
 
-    /// The generation of stored operation `id`: the root's is 0, and any other's one more than
-    /// its largest parent's. The first call reads the whole history below `id`.
+    /// The generation of operation `id`: the root's is 0, as is that of one this store lacks,
+    /// and any other's one more than its largest parent's. The log works out most as it reads
+    /// them; the rest, those whose parents it lacks, are worked out here.
     pub fn generation(&self, id: &CanonicalOp) -> Result<u64, CanonicalError> {
         let mut generations = self
             .generations
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // An operation this store lacks counts as the root does, as walks leave it out. What
+        // depends on one is kept apart, since the operation may arrive later.
+        let mut provisional: HashMap<CanonicalOp, u64> = HashMap::new();
         let mut stack = vec![id.clone()];
         while let Some(op) = stack.last().cloned() {
-            if generations.contains_key(&op) {
+            if generations.contains_key(&op) || provisional.contains_key(&op) {
                 stack.pop();
                 continue;
             }
@@ -650,21 +659,54 @@ impl CanonicalStore {
                 stack.pop();
                 continue;
             }
+            if !self.has_operation(&op) {
+                provisional.insert(op, 0);
+                stack.pop();
+                continue;
+            }
+            if let Some(generation) = self
+                .shared
+                .log
+                .generation(&op.0)
+                .map_err(self.shared.log_err())?
+            {
+                generations.insert(op, generation);
+                stack.pop();
+                continue;
+            }
             let parents = self.parents(&op)?;
             let missing: Vec<CanonicalOp> = parents
                 .iter()
-                .filter(|p| !generations.contains_key(*p))
+                .filter(|p| !generations.contains_key(*p) && !provisional.contains_key(*p))
                 .cloned()
                 .collect();
             if missing.is_empty() {
-                let generation = parents.iter().map(|p| generations[p]).max().unwrap_or(0) + 1;
-                generations.insert(op, generation);
+                let mut highest = 0;
+                let mut lasting = true;
+                for parent in &parents {
+                    match generations.get(parent) {
+                        Some(generation) => highest = highest.max(*generation),
+                        None => {
+                            lasting = false;
+                            highest = highest.max(provisional[parent]);
+                        }
+                    }
+                }
+                if lasting {
+                    generations.insert(op, highest + 1);
+                } else {
+                    provisional.insert(op, highest + 1);
+                }
                 stack.pop();
             } else {
                 stack.extend(missing);
             }
         }
-        Ok(generations[id])
+        Ok(generations
+            .get(id)
+            .or_else(|| provisional.get(id))
+            .copied()
+            .expect("worked out above"))
     }
 
     /// Records the generation of `id`, whose `parents` have theirs recorded, as a walk that
@@ -755,6 +797,80 @@ impl CanonicalStore {
             );
         }
         Ok(order)
+    }
+}
+
+impl CanonicalStore {
+    /// The operations in `anc*(heads)` but not in `anc*(bases)`, as [`Self::ancestors_until`]
+    /// lists them with `stop` accepting `anc*(bases)`: ancestors before descendants, without
+    /// the root or operations this store lacks.
+    ///
+    /// It walks down from both sides at once, an operation at a time in order of generation,
+    /// marking what each side reaches, and stops once nothing it has yet to visit is reached
+    /// from `heads` alone. An operation is visited only after every descendant it has among
+    /// those visited, so its marks are complete when it is. So it reads what it returns, and
+    /// what either side reaches no lower than the parents of the lowest of those, rather than
+    /// the whole history.
+    pub fn ancestors_excluding(
+        &self,
+        heads: &[CanonicalOp],
+        bases: &[CanonicalOp],
+    ) -> Result<Vec<CanonicalOp>, CanonicalError> {
+        const HEAD: u8 = 1;
+        const BASE: u8 = 2;
+        struct Walk {
+            marks: HashMap<CanonicalOp, u8>,
+            queue: std::collections::BinaryHeap<(u64, CanonicalOp)>,
+            /// Queued operations reached from `heads` and not `bases`.
+            open: usize,
+        }
+        let mark = |walk: &mut Walk, id: &CanonicalOp, mark: u8| -> Result<(), CanonicalError> {
+            if id == self.root_operation_id() || !self.has_operation(id) {
+                return Ok(());
+            }
+            match walk.marks.get_mut(id) {
+                Some(marks) => {
+                    if *marks == HEAD && mark & BASE != 0 {
+                        walk.open -= 1;
+                    }
+                    *marks |= mark;
+                }
+                None => {
+                    walk.marks.insert(id.clone(), mark);
+                    walk.queue.push((self.generation(id)?, id.clone()));
+                    if mark == HEAD {
+                        walk.open += 1;
+                    }
+                }
+            }
+            Ok(())
+        };
+        let mut walk = Walk {
+            marks: HashMap::new(),
+            queue: std::collections::BinaryHeap::new(),
+            open: 0,
+        };
+        for id in bases {
+            mark(&mut walk, id, BASE)?;
+        }
+        for id in heads {
+            mark(&mut walk, id, HEAD)?;
+        }
+        let mut found = HashSet::new();
+        while walk.open > 0 {
+            let Some((_, id)) = walk.queue.pop() else {
+                break;
+            };
+            let marks = walk.marks[&id];
+            if marks == HEAD {
+                walk.open -= 1;
+                found.insert(id.clone());
+            }
+            for parent in self.parents(&id)? {
+                mark(&mut walk, &parent, marks)?;
+            }
+        }
+        self.ancestors_until(heads, |id| !found.contains(id))
     }
 }
 
@@ -1144,6 +1260,113 @@ mod tests {
         }
         assert_eq!(store.parents(&merge).unwrap(), [b, a]);
         assert_eq!(store.parents(&orphan_id).unwrap(), [root]);
+    }
+
+    /// Walking down from both sides in order of generation finds what `ancestors_until`
+    /// does when it stops at everything the bases reach, and in the same order, whatever
+    /// order the log holds the operations in, and in a store that lacks some of them.
+    #[hegel::test(test_cases = 300)]
+    fn ancestors_excluding_is_what_heads_reach_and_bases_dont(tc: TestCase) {
+        let dir = musubi_testutil::tempdir();
+        let writer = CanonicalStore::open(&dir.path().join("writer"), commit(0)).unwrap();
+        let root = writer.root_operation_id().clone();
+        let view_id = writer.write_view(&view_with_heads(1)).unwrap();
+        let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(12));
+        let mut ops: Vec<CanonicalOp> = vec![];
+        let mut generations: HashMap<CanonicalOp, u64> = HashMap::from([(root.clone(), 0)]);
+        for i in 0..count {
+            let mut op = operation(&root, view_id.clone());
+            op.metadata.description = i.to_string();
+            op.parents.clear();
+            let parents = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
+            for _ in 0..parents {
+                let pick = tc.draw(gs::integers::<usize>().max_value(i));
+                let parent = if pick == i { &root } else { &ops[pick] };
+                if !op.parents.contains(&parent.0) {
+                    op.parents.push(parent.0.clone());
+                }
+            }
+            let generation = op
+                .parents
+                .iter()
+                .map(|p| generations[&CanonicalOp(p.clone())])
+                .max()
+                .unwrap()
+                + 1;
+            let id = writer.write_operation(&op).unwrap();
+            generations.insert(id.clone(), generation);
+            ops.push(id);
+        }
+        // The same operations, stored in another order.
+        let reader_dir = dir.path().join("reader");
+        let reader = CanonicalStore::open(&reader_dir, commit(0)).unwrap();
+        reader
+            .import_view(&view_id, &writer.view_bytes(&view_id).unwrap())
+            .unwrap();
+        let mut remaining = ops.clone();
+        while !remaining.is_empty() {
+            let next = tc.draw(gs::integers::<usize>().max_value(remaining.len() - 1));
+            let id = remaining.remove(next);
+            reader
+                .import_operation(&id, &writer.operation_bytes(&id).unwrap())
+                .unwrap();
+        }
+        let reopened = CanonicalStore::open(&reader_dir, commit(0)).unwrap();
+        // Some of them, as a store that lacks a parent of what it has.
+        let partial = CanonicalStore::open(&dir.path().join("partial"), commit(0)).unwrap();
+        partial
+            .import_view(&view_id, &writer.view_bytes(&view_id).unwrap())
+            .unwrap();
+        for id in &ops {
+            if tc.draw(gs::booleans()) {
+                partial
+                    .import_operation(id, &writer.operation_bytes(id).unwrap())
+                    .unwrap();
+            }
+        }
+        let pick = |what: &str| -> Vec<CanonicalOp> {
+            let picks = tc.draw(gs::vecs(gs::integers::<usize>().max_value(count)).max_size(3));
+            let picked = picks
+                .into_iter()
+                .map(|i| ops.get(i).unwrap_or(&root).clone())
+                .collect();
+            tc.note(&format!("{what}: {picked:?}"));
+            picked
+        };
+        let heads = pick("heads");
+        let bases = pick("bases");
+        for (store, complete) in [
+            (&writer, true),
+            (&reader, true),
+            (&reopened, true),
+            (&partial, false),
+        ] {
+            for id in &ops {
+                if complete {
+                    // The log works out every one, whatever order it holds them in.
+                    assert_eq!(
+                        store.shared.log.generation(&id.0).unwrap(),
+                        Some(generations[id])
+                    );
+                    assert_eq!(store.generation(id).unwrap(), generations[id]);
+                } else if store.has_operation(id) {
+                    for parent in store.parents(id).unwrap() {
+                        assert!(store.generation(&parent).unwrap() < store.generation(id).unwrap());
+                    }
+                }
+            }
+            let below: HashSet<_> = store
+                .ancestors_until(&bases, |_| false)
+                .unwrap()
+                .into_iter()
+                .collect();
+            assert_eq!(
+                store.ancestors_excluding(&heads, &bases).unwrap(),
+                store
+                    .ancestors_until(&heads, |id| below.contains(id))
+                    .unwrap()
+            );
+        }
     }
 
     /// A delta made against bytes of its base other than the store's normal form, which a

@@ -87,18 +87,65 @@ struct ViewEntry {
     depth: u32,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct OpEntry {
+    payload: Span,
+    /// One more than its largest parent's, the root's being 0, once the log has every parent
+    /// and theirs.
+    generation: Option<u64>,
+}
+
 /// What a scan has read of the log.
 #[derive(Debug, Default)]
 struct Index {
     /// Where the last whole record read ends.
     end: u64,
-    ops: BTreeMap<OperationId, Span>,
+    ops: BTreeMap<OperationId, OpEntry>,
     views: HashMap<ViewId, ViewEntry>,
     /// The last view in the log, the base of the next delta.
     last_view: Option<ViewId>,
+    /// Operations whose generation waits on a parent's, by that parent: one appended before
+    /// its parent, as an import can, gets its generation when the parent does.
+    waiting: HashMap<OperationId, Vec<OperationId>>,
+    /// The parents of each operation that waits.
+    blocked: HashMap<OperationId, Vec<OperationId>>,
 }
 
 impl Index {
+    /// Works out the generation of `id`, which waits in `blocked`, if its parents have theirs,
+    /// and then of the operations waiting on it; otherwise has it wait on a parent.
+    fn settle(&mut self, id: OperationId) {
+        let mut stack = vec![id];
+        while let Some(id) = stack.pop() {
+            let mut highest = 0;
+            let mut lacking = None;
+            for parent in &self.blocked[&id] {
+                let generation = if parent.as_bytes() == [0; ID_LEN] {
+                    Some(0)
+                } else {
+                    self.ops.get(parent).and_then(|entry| entry.generation)
+                };
+                match generation {
+                    Some(generation) => highest = highest.max(generation),
+                    None => {
+                        lacking = Some(parent.clone());
+                        break;
+                    }
+                }
+            }
+            match lacking {
+                Some(parent) => self.waiting.entry(parent).or_default().push(id),
+                None => {
+                    self.blocked.remove(&id);
+                    if let Some(entry) = self.ops.get_mut(&id) {
+                        entry.generation = Some(highest + 1);
+                    }
+                    stack.extend(self.waiting.remove(&id).into_iter().flatten());
+                }
+            }
+        }
+    }
+
     /// Takes in the record whose body `body` begins at `start + HEADER_LEN`. `false` if it
     /// isn't one a log holds, which ends a scan as damage does.
     fn add(&mut self, tag: u8, start: u64, body: &[u8]) -> bool {
@@ -109,7 +156,18 @@ impl Index {
         match tag {
             OPERATION if body.len() >= ID_LEN => {
                 let id = OperationId::from_bytes(&body[..ID_LEN]);
-                self.ops.entry(id).or_insert(at(ID_LEN));
+                if !self.ops.contains_key(&id) {
+                    let entry = OpEntry {
+                        payload: at(ID_LEN),
+                        generation: None,
+                    };
+                    self.ops.insert(id.clone(), entry);
+                    // A malformed encoding gets none; reading the operation reports it.
+                    if let Some(parents) = super::encoded_parents(&body[ID_LEN..]) {
+                        self.blocked.insert(id.clone(), parents);
+                        self.settle(id);
+                    }
+                }
             }
             VIEW if body.len() >= ID_LEN => {
                 let id = ViewId::from_bytes(&body[..ID_LEN]);
@@ -316,8 +374,17 @@ impl Log {
             .index_having(|index| index.ops.contains_key(id))?
             .ops
             .get(id)
-            .copied();
+            .map(|entry| entry.payload);
         span.map(|span| self.read(span)).transpose()
+    }
+
+    /// An operation's generation, if the log has it and worked it out as it read it.
+    pub fn generation(&self, id: &OperationId) -> io::Result<Option<u64>> {
+        Ok(self
+            .index_having(|index| index.ops.contains_key(id))?
+            .ops
+            .get(id)
+            .and_then(|entry| entry.generation))
     }
 
     /// A view in normal form, if the log has it.

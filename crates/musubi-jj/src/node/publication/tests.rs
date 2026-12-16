@@ -12,6 +12,7 @@ use musubi_testutil::TestRepo;
 use pollster::FutureExt as _;
 use serde_json::json;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fs;
 
 #[test]

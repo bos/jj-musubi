@@ -9,7 +9,6 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::collections::HashSet;
 
 use jj_lib::backend::CommitId;
 use jj_lib::op_store::Operation;
@@ -170,14 +169,9 @@ impl NodeRepo {
             .stored_base()
             .unwrap_or_else(|| self.canonical.root_operation_id().clone());
         let heads = self.canonical_heads()?;
-        let excluded: HashSet<_> = self
-            .canonical
-            .ancestors_until(std::slice::from_ref(&base), |_| false)?
-            .into_iter()
-            .collect();
         let ops = self
             .canonical
-            .ancestors_until(&heads, |id| excluded.contains(id))?;
+            .ancestors_excluding(&heads, std::slice::from_ref(&base))?;
         self.publication_report(&ops, &base, cache)
     }
 }

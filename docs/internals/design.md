@@ -428,8 +428,12 @@ didn't see, which goes up too and keeps the copy present, so `leave` checks pres
 head, and forgets and syncs again, up to three times. Then it puts the workspaces back here, in an
 operation it never sends, and stops syncing. If it can't snapshot or sync, it puts the
 workspaces back and stays; a forget it wrote goes up with the daemon's next sync, and the copy's
-next work brings it back. `--force` leaves anyway, without telling the hive: the other machines go
-on showing the copy until one of them forgets it, with `musubi forget` or by its
+next work brings it back. The forget keeps each workspace's git HEAD, which jj would otherwise
+drop with it: a `jj` command run before the workspaces are back would take HEAD for one git
+moved, and check out a new `@` beside the old one. A leave that stopped before putting them back,
+as in a crash, leaves the copy gone: run again, `leave` puts back the workspaces that forget
+removed (`left_workspaces`). `--force` leaves anyway, without telling the hive: the other
+machines go on showing the copy until one of them forgets it, with `musubi forget` or by its
 `musubi.forget-after`. A copy that `musubi leave` takes out, even one already forgotten, gives
 each workspace whose commit is hidden a new `@` (`give_back_working_copies`), since no later work
 of its will be in the hive to do it.

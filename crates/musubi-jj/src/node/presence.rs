@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::PoisonError;
 
+use futures::TryStreamExt as _;
 use jj_lib::backend::CommitId;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::op_store::RefTarget;
@@ -32,9 +33,9 @@ use crate::workspaces;
 pub struct RemovedWorkspace {
     /// Its working-copy commit.
     pub commit: CommitId,
-    /// Its git HEAD as jj last saw it, which jj removes with the workspace. Put back without
-    /// it, the next `jj` command in a colocated repository takes HEAD for one git moved, and
-    /// checks out a new working-copy commit on it.
+    /// Its git HEAD as jj last saw it, which jj removes with the workspace, and the forget
+    /// keeps. Without it, the next `jj` command in a colocated repository takes HEAD for one
+    /// git moved, and checks out a new working-copy commit on it.
     pub git_head: RefTarget,
 }
 
@@ -195,9 +196,13 @@ impl NodeRepo {
 
     /// Forgets this machine's copy, as `musubi leave` does before it stops syncing: an
     /// operation that removes this machine's workspaces, abandoning each working-copy commit
-    /// that is empty, and that the hive takes as a forget of this copy. Returns the
-    /// workspaces it removed, for [`Self::restore_workspaces`] to put back here once the
-    /// hive has the forget, or `None`, writing nothing, if the copy isn't present.
+    /// that is empty, and that the hive takes as a forget of this copy. It keeps each one's
+    /// git HEAD, which is this machine's alone and never sent: without it, a `jj` command
+    /// run before the workspaces are back, as after a crash, or a `jj op restore` that brings
+    /// them back, which keeps the git HEADs it finds, would take HEAD for one git moved, and
+    /// check out a new working-copy commit beside the old one (#190). Returns the workspaces
+    /// it removed, for [`Self::restore_workspaces`] to put back here once the hive has the
+    /// forget, or `None`, writing nothing, if the copy isn't present.
     pub fn forget_self(
         &mut self,
     ) -> Result<Option<Vec<(WorkspaceNameBuf, RemovedWorkspace)>>, NodeError> {
@@ -215,11 +220,13 @@ impl NodeRepo {
             })
             .collect();
         let mut tx = repo.start_transaction();
-        for (name, _) in &own {
+        for (name, workspace) in &own {
             tx.repo_mut()
                 .remove_workspace(name)
                 .block_on()
                 .map_err(index_err)?;
+            tx.repo_mut()
+                .set_git_head_target(name, workspace.git_head.clone());
         }
         tx.repo_mut().rebase_descendants().block_on()?;
         tx.set_attribute(FORGET_ATTRIBUTE.to_owned(), self.machine.key().to_owned());
@@ -241,6 +248,8 @@ impl NodeRepo {
                 tx.repo_mut()
                     .set_wc_commit(name.clone(), workspace.commit.clone())
                     .map_err(index_err)?;
+                // The forget kept it: this puts it back only where something since removed
+                // it, as `jj workspace forget` does.
                 if tx.repo().view().git_head(name).is_absent() {
                     tx.repo_mut()
                         .set_git_head_target(name, workspace.git_head.clone());
@@ -252,6 +261,55 @@ impl NodeRepo {
         ))
         .block_on()?;
         Ok(())
+    }
+
+    /// The workspaces this machine's last `musubi leave` removed, as [`Self::forget_self`]
+    /// returned them, if they are gone still: for a `musubi leave` run again after one that
+    /// stopped before putting them back, as in a crash, to put back with
+    /// [`Self::restore_workspaces`], since its own forget finds the copy gone and removes
+    /// nothing. It reads back through the operations to the last whose view has a workspace
+    /// of this machine's, so none if the head's has one.
+    pub fn left_workspaces(
+        &mut self,
+    ) -> Result<Vec<(WorkspaceNameBuf, RemovedWorkspace)>, NodeError> {
+        let repo = self.merged_repo()?;
+        let canonical = self.canonicalize(&LocalOp(repo.op_id().clone()))?;
+        let leave = musubi_description("leave");
+        let key = self.machine.key().to_owned();
+        let mut left: BTreeMap<WorkspaceNameBuf, RemovedWorkspace> = BTreeMap::new();
+        let mut ops = std::pin::pin!(jj_lib::op_walk::walk_ancestors(std::slice::from_ref(
+            repo.operation()
+        )));
+        while let Some(op) = ops.try_next().block_on()? {
+            let view = op.view().block_on()?;
+            if !self
+                .own_of_view(view.wc_commit_ids().clone(), &canonical)
+                .is_empty()
+            {
+                break;
+            }
+            let metadata = op.metadata();
+            if metadata.description != leave
+                || metadata.attributes.get(FORGET_ATTRIBUTE) != Some(&key)
+            {
+                continue;
+            }
+            // Its one parent, which `forget_self` started from.
+            for parent in op.parents().block_on()? {
+                let before = parent.view().block_on()?;
+                for (name, commit) in before.wc_commit_ids() {
+                    if view.get_wc_commit_id(name).is_none() && !left.contains_key(name) {
+                        let git_head = before.git_head(name).clone();
+                        let commit = commit.clone();
+                        left.insert(name.clone(), RemovedWorkspace { commit, git_head });
+                    }
+                }
+            }
+        }
+        Ok(left
+            .into_iter()
+            .filter(|(name, _)| repo.view().get_wc_commit_id(name).is_none())
+            .collect())
     }
 
     /// Gives each of this machine's workspaces whose working-copy commit is hidden a visible

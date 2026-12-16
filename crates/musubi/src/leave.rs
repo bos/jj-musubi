@@ -299,8 +299,14 @@ fn leave_once(
     // bringing the copy back.
     node.record_name()?;
     node.record_forget_after()?;
-    // Gone already, as after a leave that couldn't tell the hive, it syncs what it has.
-    for (name, workspace) in node.forget_self()?.unwrap_or_default() {
+    // Gone already, as after a leave that couldn't tell the hive, it syncs what it has. With
+    // nothing to remove, as after a leave that stopped before putting back the workspaces it
+    // removed, it puts those back.
+    let mut forgotten = node.forget_self()?.unwrap_or_default();
+    if forgotten.is_empty() {
+        forgotten = node.left_workspaces()?;
+    }
+    for (name, workspace) in forgotten {
         removed.entry(name).or_insert(workspace);
     }
     drop(node);

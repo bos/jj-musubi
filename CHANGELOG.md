@@ -211,8 +211,10 @@
   any failed sync, and tries again. A log line that can't be written is dropped, instead of
   panicking. Run `musubi daemon restart` to get the fix in a daemon that is running.
 - After `musubi leave` in a colocated repo, the next `jj` command no longer makes a second
-  working-copy commit beside yours, with `import git head` in `jj op log` (#190). A repo this
-  happened to keeps both; `jj abandon` the one that isn't `@`.
+  working-copy commit beside yours, with `import git head` in `jj op log` (#190), even if
+  `musubi leave` stopped partway, as in a crash; running it again now puts your working
+  copies back. A repo this happened to keeps both commits; `jj abandon` the one that isn't
+  `@`.
 
 - A sync whose request to the hub timed out said only "request timed out". It now says the hub
   didn't answer in time and may still be busy, as with a large first sync, and that the daemon

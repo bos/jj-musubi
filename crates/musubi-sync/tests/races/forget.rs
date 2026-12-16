@@ -126,6 +126,61 @@ fn leaving_sticks_through_a_merge() {
     assert!(hive.node(1).forget_self().unwrap().is_none());
 }
 
+/// A `musubi leave` that stops after its forget has gone up, before it puts the working
+/// copies back, as a crash would, leaves each workspace's git HEAD recorded: `jj op restore`
+/// to the operation before the leave, which keeps the git HEADs it finds, brings the working
+/// copy back as it was, and the next `jj` command imports no move of HEAD, which would
+/// check out a new working-copy commit beside it (#190).
+#[test]
+fn a_leave_stopped_before_putting_back_working_copies_keeps_their_git_heads() {
+    let mut hive = Fixture::new(&["alpha", "beta"]);
+    // Git's HEAD is on this commit, which the next `jj` command checks against.
+    hive.commit(1, "b", "from beta");
+    hive.repo(1).write_file("wip", "unfinished");
+    hive.repo(1).jj(&["util", "snapshot"]);
+    let wip = hive.workspaces(1)["beta"].clone();
+    let before = hive
+        .repo(1)
+        .jj(&["op", "log", "--no-graph", "-n1", "-T", "id"]);
+    hive.node(1).forget_self().unwrap().unwrap();
+    hive.hive.sync(1).unwrap();
+    hive.repo(1)
+        .jj(&["op", "restore", "--ignore-working-copy", before.trim()]);
+    // Read with `jj`, which would import a move of HEAD first.
+    assert_eq!(hive.workspaces(1)["beta"], wip);
+}
+
+/// After such a leave, `jj` commands make no working copy, and `musubi leave` run again puts
+/// back the working copies the first one removed: its forget removes none, whether it finds
+/// the copy gone, or back by work done since, which made no working copy.
+#[test]
+fn leaving_again_puts_back_the_working_copies_a_stopped_leave_removed() {
+    let mut hive = Fixture::new(&["alpha", "beta"]);
+    hive.commit(1, "b", "from beta");
+    hive.repo(1).write_file("wip", "unfinished");
+    hive.repo(1).jj(&["util", "snapshot"]);
+    let wip = hive.workspaces(1)["beta"].clone();
+    let removed = hive.node(1).forget_self().unwrap().unwrap();
+    hive.hive.sync(1).unwrap();
+    assert!(!hive.workspaces(1).contains_key("beta"));
+    assert!(hive.node(1).forget_self().unwrap().is_none());
+    assert_eq!(hive.node(1).left_workspaces().unwrap(), removed);
+    hive.repo(1).jj(&[
+        "bookmark",
+        "create",
+        "b",
+        "-r",
+        "description(glob:'from beta*')",
+    ]);
+    assert_eq!(hive.node(1).forget_self().unwrap(), Some(vec![]));
+    let left = hive.node(1).left_workspaces().unwrap();
+    assert_eq!(left, removed);
+    hive.node(1).restore_workspaces(&left).unwrap();
+    assert_eq!(hive.workspaces(1)["beta"], wip);
+    // Put back, nothing is left to.
+    assert!(hive.node(1).left_workspaces().unwrap().is_empty());
+}
+
 /// Two machines that forget the same copy at once agree, and a forget of a copy already
 /// forgotten writes nothing.
 #[test]

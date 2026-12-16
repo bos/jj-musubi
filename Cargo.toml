@@ -44,7 +44,7 @@ process-wrap = { version = "10.0.1", default-features = false, features = ["toki
 tempfile = "3"
 termlens = { version = "0.11.10", default-features = false }
 # jj-lib's, so that musubi builds no second copy.
-gix = { version = "0.90", default-features = false }
+gix = { version = "0.91", default-features = false }
 # Exact: a `reproduce_failure` blob replays only with the version of Hegel that made it.
 # Link the engine into test binaries so they don't depend on another workspace's target/.
 hegeltest = { version = "=0.54.1", features = ["static-engine"] }

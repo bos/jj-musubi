@@ -195,12 +195,15 @@
 
 - A copy the hive has forgotten no longer brings itself back by recording a changed
   `musubi.forget-after`; it records it once its own work brings it back (#67).
-
 - When jj can't merge this machine's operations with another machine's, after `jj workspace
   forget` of that machine's workspace, the sync error could tell you to revert musubi's own
   "show other machines' workspaces" operation, which musubi wrote again on the next sync, so
   reverting it never helped. It now names your own operation, such as the conflicting rebase,
   and never one of musubi's.
+- A copy no longer stops syncing for good when the daemon panics while syncing it, as it did
+  when the disk was full (#192). The daemon logs the panic, shows it in `musubi status` like
+  any failed sync, and tries again. A log line that can't be written is dropped, instead of
+  panicking. Run `musubi daemon restart` to get the fix in a daemon that is running.
 
 ## 0.47.1
 

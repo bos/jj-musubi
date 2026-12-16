@@ -465,6 +465,15 @@ deadline, including the cap, then checks greeting and wake resets without rewrit
 deadlines. The sleep detector still compares real wall and monotonic clocks, since it detects
 the operating system suspending; the supervisor tests inject its wake notification.
 
+`daemon::worker::tests::a_sync_that_panics_is_tried_again` runs a copy worker's retry loop
+with an attempt that panics once, as jj-lib can on input it can't handle, on the paused clock.
+The loop must back off and try again rather than end the thread, which would leave the copy
+unserved until the daemon restarts, and the copy's status must say what the panic said. It does
+not run a real sync. `a_log_line_that_cant_be_written_is_dropped` runs the binary with stderr
+on `/dev/full`, as the daemon's log is when its disk fills: tracing-subscriber's fallback for a
+line it can't write is an `eprintln!`, which panics there, so a copy's worker panicked as it
+logged a warning. The command must not exit with a panic's status. That test is Linux-only.
+
 `copies_leave_a_removed_hive` checks that copies leave a hive removed from the hub, keeping their
 work, and that `musubi leave` then takes such a copy out as any other. Before taking its final
 listing snapshot, it waits for both the saved membership and the daemon's reported repository

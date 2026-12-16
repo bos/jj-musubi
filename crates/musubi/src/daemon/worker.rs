@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::fs;
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -15,6 +16,7 @@ use std::time::SystemTime;
 
 use anyhow::Context as _;
 use bytes::Bytes;
+use futures::FutureExt as _;
 use musubi_hub::activity::Report;
 use musubi_hub::hub_dir::HiveId;
 use musubi_sync::driver::NodeDriver;
@@ -354,7 +356,7 @@ fn serve(
         let mut stop = stop;
         tokio::select! {
             () = serve_retrying(key, commands, status, progress, hubs, first) => {}
-            () = snapshots::serve(key, status) => {}
+            () = snapshotting(key, status) => {}
             () = stopped(&mut stop) => {}
             // Ending the sync wherever it waits, as a crash would. Safe, as nothing of the
             // hive's history has been applied, and the gate lets none be applied now.
@@ -388,28 +390,48 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
 /// Serves a copy, starting over after anything goes wrong, such as the hub being out of
 /// reach, the repository's git store moving, or the copy not being where its entry says: it
 /// may be servable soon.
+///
+/// So does a panic, which jj-lib and jj-core raise on some input they can't handle, and
+/// which the thread would otherwise end by, leaving the copy unserved until the daemon
+/// restarts. The sync of the copy fails with what it said, as any other does.
 async fn serve_retrying(
     key: &str,
-    mut commands: mpsc::UnboundedReceiver<Command>,
+    commands: mpsc::UnboundedReceiver<Command>,
     status: &SharedStatus,
     progress: &Progress,
     hubs: &Hubs,
     first: &FirstSync,
 ) {
+    retrying(
+        commands,
+        status,
+        || held_copy(key),
+        async |commands, waiting| {
+            serve_async(key, commands, status, progress, waiting, hubs, first).await
+        },
+    )
+    .await;
+}
+
+/// Calls `serve` until it ends without failing, or nothing can send commands any more, backing
+/// off after each failure, a panic included. `copy` finds the copy being served, if it is
+/// where its entry says.
+async fn retrying(
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    status: &SharedStatus,
+    copy: impl Fn() -> Option<Located>,
+    mut serve: impl AsyncFnMut(
+        &mut mpsc::UnboundedReceiver<Command>,
+        &mut Vec<oneshot::Sender<Result<Synced, String>>>,
+    ) -> anyhow::Result<()>,
+) {
     let mut waiting = vec![];
     let mut backoff = Backoff::new(Duration::from_secs(1), MAX_BACKOFF);
     loop {
         let started = now();
-        match serve_async(
-            key,
-            &mut commands,
-            status,
-            progress,
-            &mut waiting,
-            hubs,
-            first,
-        )
-        .await
+        match catching("the sync", serve(&mut commands, &mut waiting))
+            .await
+            .and_then(|served| served)
         {
             Ok(()) => return,
             Err(err) => {
@@ -421,8 +443,7 @@ async fn serve_retrying(
                 }
                 // Into the copy, if it is where its entry says; never into what is there
                 // instead.
-                let copy = held_copy(key);
-                status.record(copy.as_ref(), |status| status.failed(&err));
+                status.record(copy().as_ref(), |status| status.failed(&err));
                 answer_all(&mut waiting, &Err(message.clone()));
             }
         }
@@ -434,6 +455,41 @@ async fn serve_retrying(
             return;
         }
     }
+}
+
+/// Keeps `key`'s snapshots going, starting over after a panic, which would otherwise end the
+/// copy's thread.
+async fn snapshotting(key: &str, status: &SharedStatus) {
+    let mut backoff = Backoff::new(Duration::from_secs(1), MAX_BACKOFF);
+    loop {
+        match catching("snapshotting", snapshots::serve(key, status)).await {
+            Ok(()) => return,
+            Err(err) => {
+                tracing::error!("{err:#}; starting over in {:?}", backoff.peek());
+                tokio::time::sleep(backoff.next()).await;
+            }
+        }
+    }
+}
+
+/// Awaits `work`, whose panic is an error saying what it said, as the hub's worker answers a
+/// request that panics. The thread goes on, and drops what the panic left behind as it
+/// unwound: nothing the work shares is left half-changed that a new attempt doesn't open
+/// afresh.
+async fn catching<T>(what: &str, work: impl Future<Output = T>) -> anyhow::Result<T> {
+    AssertUnwindSafe(work)
+        .catch_unwind()
+        .await
+        .map_err(|panic| anyhow::anyhow!("{what} panicked: {}", panic_message(panic.as_ref())))
+}
+
+/// What a panic said, if it said it as text.
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
+    panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("a panic")
 }
 
 /// Waits `delay`, answering commands meanwhile. Returns whether nothing can send commands
@@ -1122,6 +1178,33 @@ mod tests {
         closed.close();
         closed.started(false);
         assert_eq!(closed.stop("asked", never).await, Ok(Cancelled::Answered));
+    }
+
+    /// A worker whose sync panics, as jj-lib does on some input, serves the copy again once it
+    /// has backed off, rather than ending its thread and leaving the copy unserved; and
+    /// the status says what the panic said. A sync that ends without failing ends the loop.
+    #[tokio::test(start_paused = true)]
+    async fn a_sync_that_panics_is_tried_again() {
+        let (_commands, receiver) = mpsc::unbounded_channel();
+        let status = SharedStatus::new(Status::default());
+        let mut attempts = 0;
+        let mut says = None;
+        retrying(
+            receiver,
+            &status,
+            || None,
+            async |_, _| {
+                attempts += 1;
+                if attempts == 1 {
+                    panic!("no luck");
+                }
+                says = status.snapshot().error;
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(attempts, 2);
+        assert_eq!(says.as_deref(), Some("the sync panicked: no luck"));
     }
 
     /// A copy that can't leave its hive goes on syncing, and the stop says why.

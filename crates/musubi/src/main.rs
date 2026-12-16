@@ -214,6 +214,10 @@ fn run(cli: Cli, ui: &Ui) -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(log_filter(&cli, ui)?)
         .with_writer(std::io::stderr)
+        // When a line can't be written, as when the disk is full, say nothing: the fallback
+        // `eprintln!`s, which panics when stderr is full too, and the daemon's copy workers
+        // log from their threads.
+        .log_internal_errors(false)
         // A log file never has colour.
         .with_ansi(ui.color() && std::io::stderr().is_terminal())
         .init();

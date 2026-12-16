@@ -1740,6 +1740,36 @@ fn commands_carry_on_once_their_output_goes_unread() {
     insta::assert_snapshot!(err, @"Hint: Run `musubi hub` on one machine, then the join command it prints.");
 }
 
+/// A log line that can't be written, as the daemon's when its disk is full, is dropped, rather
+/// than panicking the thread that logged it, which for a copy's worker ended its syncing for
+/// good. `/dev/full` fails every write with ENOSPC.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_log_line_that_cant_be_written_is_dropped() {
+    let env = TestEnv::new();
+    let repo = env.init_repo("alpha");
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let mut command = repo.program(musubi());
+    // Logs at once, whatever the command.
+    command
+        .args(["--log", "trace", "status"])
+        .stdout(Stdio::piped())
+        .stderr(full);
+    let out = command.spawn().unwrap().wait_with_output().unwrap();
+    // It may exit with an error, for the warning it couldn't print either: not with a panic's.
+    assert!(
+        matches!(out.status.code(), Some(code) if code != 101),
+        "{out:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("Default hub"),
+        "{out:?}"
+    );
+}
+
 /// The daemon starts where the umask lets the group write what musubi makes, as musubi
 /// makes its state directory, which holds the socket here, private; a `musubi daemon install`
 /// the service manager refuses leaves the daemon running, and nothing installed for

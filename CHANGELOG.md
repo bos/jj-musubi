@@ -233,6 +233,14 @@
   bytes available for each object ([Choose the hub
   machine](docs/guides/setup.md#choose-the-hub-machine)). Nothing to do on upgrading.
 
+- `musubi create` and `musubi join` in a repo made with `jj git init` in a Git clone no longer
+  say "Sending held: snapshots retain ... files beyond intentional history" because of commits
+  that only remote branches or tags reach: those are now intentional history. Cleanup is no
+  longer unavailable because of jj's `import git refs` operation, either. Repos made with
+  `jj git clone` weren't affected. A repo held for this lifts the hold by itself once its
+  daemon runs the fix: run `musubi daemon restart`. One created or joined with
+  `--full-history` stays held; approve it as `musubi sync --outgoing` says (#184).
+
 ## 0.47.1
 
 This is the initial release.

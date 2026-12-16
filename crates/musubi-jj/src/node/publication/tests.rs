@@ -1797,6 +1797,38 @@ fn explicit_fetch_and_import_select_git_history_without_approving_snapshot_conte
 }
 
 #[test]
+fn git_init_in_a_git_clone_selects_history_outside_head() {
+    let env = TestEnv::new();
+    let upstream = env.init_repo("upstream");
+    upstream.write_file("main", "on main");
+    upstream.jj(&["commit", "-m", "Main"]);
+    upstream.jj(&["bookmark", "create", "main", "-r", "@-"]);
+    upstream.jj(&["new", "root()"]);
+    upstream.write_file("side", "only on a branch HEAD doesn't reach");
+    upstream.jj(&["commit", "-m", "Side"]);
+    upstream.jj(&["bookmark", "create", "side", "-r", "@-"]);
+    upstream.jj(&["new", "root()"]);
+    upstream.write_file("tagged", "only on a tag");
+    upstream.jj(&["commit", "-m", "Tagged"]);
+    upstream.jj(&["tag", "set", "v1", "-r", "@-"]);
+    let cloned = env.root().join("cloned");
+    upstream.git(&[
+        "clone",
+        "--quiet",
+        "--branch",
+        "main",
+        ".",
+        cloned.to_str().unwrap(),
+    ]);
+    let repo = env.init_repo("cloned");
+    let mut node = start(&repo);
+    let outgoing = report(&mut node);
+    assert!(outgoing.files.is_empty(), "{:?}", outgoing.files);
+    assert!(outgoing.cleanup_available);
+    compare_model(&mut node, &[]);
+}
+
+#[test]
 fn retrying_an_automatic_git_export_does_not_approve_snapshot_contents() {
     let env = TestEnv::new();
     let repo = env.init_repo("alpha");

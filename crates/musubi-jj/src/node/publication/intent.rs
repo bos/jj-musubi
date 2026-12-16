@@ -138,9 +138,15 @@ fn recorded_arg(input: &mut &str) -> Option<String> {
 }
 
 /// Whether jj's recorded arguments explicitly invoke Git import, init or clone.
-pub fn explicit_git_import(mut args: &str) -> bool {
+pub fn explicit_git_import(args: &str) -> bool {
+    recorded_git_import(args).is_some()
+}
+
+/// The `jj git` subcommand, `import`, `init` or `clone`, that jj's recorded arguments
+/// explicitly invoke, if any.
+fn recorded_git_import(mut args: &str) -> Option<String> {
     if recorded_arg(&mut args).as_deref() != Some("jj") {
-        return false;
+        return None;
     }
     let mut git = false;
     while let Some(arg) = recorded_arg(&mut args) {
@@ -159,7 +165,7 @@ pub fn explicit_git_import(mut args: &str) -> bool {
         .contains(&name)
         {
             if attached.is_none() && recorded_arg(&mut args).is_none() {
-                return false;
+                return None;
             }
         } else if ([
             "--ignore-working-copy",
@@ -177,16 +183,23 @@ pub fn explicit_git_import(mut args: &str) -> bool {
         } else if !git && arg == "git" {
             git = true;
         } else {
-            return git && ["import", "init", "clone"].contains(&arg.as_str());
+            return (git && ["import", "init", "clone"].contains(&arg.as_str())).then_some(arg);
         }
     }
-    false
+    None
 }
 
 fn recorded_explicit_import(op: &Operation) -> bool {
     OpAttrs(&op.metadata.attributes)
         .args()
         .is_some_and(explicit_git_import)
+}
+
+fn recorded_git_init(op: &Operation) -> bool {
+    OpAttrs(&op.metadata.attributes)
+        .args()
+        .and_then(recorded_git_import)
+        .is_some_and(|command| command == "init")
 }
 
 pub(super) fn automatic_git_bookkeeping(op: &Operation) -> bool {
@@ -377,7 +390,15 @@ impl<'a> Intent<'a> {
         {
             return Ok(None);
         }
-        let roots = self.recorded_outputs(op, view)?;
+        let mut roots = self.recorded_outputs(op, view)?;
+        if recorded_git_init(op) {
+            // `jj git init` records no predecessors for the commits it imports, which may be
+            // a whole history. It runs only in the repo it makes, so its view's references
+            // are only those it imported from Git, which the user's Git history chose. They
+            // cover every Git target, so there is no need to walk the history to check.
+            roots.extend(reference_roots(view));
+            return Ok(Some(roots));
+        }
         let covered = ContentGraph::new(self.node.loader.store(), &self.node.repo_path)
             .commits(roots.iter().cloned())?;
         let complete = view

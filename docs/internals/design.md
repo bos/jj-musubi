@@ -956,6 +956,9 @@ Git refs only when every possible selected Git target is already in those output
 closure. Importing an existing unexplained target remains incomplete: unchanged Git refs can
 point to automatically moved
 working-copy bookmarks, so exempting the whole ref set would approve unrelated snapshots.
+`jj git init` is the exception: it records no outputs for what it imports, but it runs only in
+the repo it makes, so every reference in its views came from Git, and its outputs are those
+references' targets.
 
 The approval token hashes this copy's identity, accepted basis, applicable limits and exact
 outgoing operation ids, charged file-version set and byte count. Approval is exact; any change is

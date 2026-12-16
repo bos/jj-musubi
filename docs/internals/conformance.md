@@ -1519,7 +1519,8 @@ still arrives. The CLI fixture snapshots inspection, preview, successful cleanup
 override through real hub and CLI processes. Applying cleanup records current edits and deletions;
 dry runs leave them unsnapshotted. It also checks that inspection includes the 51st retained path,
 so approval never depends on a truncated path list. The fixture stops its daemons after setup to
-keep the inspected operation rows reproducible.
+keep the inspected operation rows reproducible. A fixture pins that `jj git init` in a Git clone
+makes the commits that only remote branches and tags reach intentional.
 
 The native source contracts remain explicit: jj's creation/rewrite records, automatic snapshot
 flag and pinned command descriptions identifying selected revisions; complete commit/tree-side

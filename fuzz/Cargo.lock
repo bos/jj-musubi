@@ -1939,6 +1939,7 @@ version = "0.47.1"
 dependencies = [
  "async-trait",
  "blake3",
+ "dunce",
  "futures",
  "gix",
  "jiff 1.1.0",

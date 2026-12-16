@@ -48,6 +48,12 @@ server. When it's unavailable (e.g. sleeping, shut down), other machines can't s
 
 The hub can coexist on a machine alongside the daemons.
 
+A hub for a large repo needs memory and disk to match: it keeps a copy of the repo's history,
+and works out what each machine lacks. The first sync of a large history can take a while. If
+the hub hasn't answered by the time a machine stops waiting, the command says so, and the daemon
+keeps trying; `musubi status` shows how it goes. See
+[A busy hub](../troubleshooting.md#a-busy-hub).
+
 ## Connect over ssh
 
 The hub may not know the hostname under which other machines can reach it (e.g. if you're

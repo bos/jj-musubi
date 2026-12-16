@@ -17,6 +17,14 @@ use jj_cli::ui::Ui;
 use jj_lib::config::ConfigLayer;
 use jj_lib::config::StackedConfig;
 use jj_lib::settings::UserSettings;
+use jj_lib::store_factories::read_store_type;
+
+/// Points `env` at the repository at `repo_path`, with its commit backend for
+/// `--when.commit-backends`, read from where jj's default workspace loader reads it.
+fn reset_repo_path(env: &mut ConfigEnv, repo_path: &Path) {
+    let backend = read_store_type("commit", repo_path.join("store").join("type")).ok();
+    env.reset_repo_path(repo_path, backend);
+}
 
 /// jj's config outside any repository: its defaults, the system's and the user's config, and
 /// what the environment sets.
@@ -84,7 +92,7 @@ fn load_for(
     if let Some(layer) = overrides {
         raw.as_mut().add_layer(layer);
     }
-    env.reset_repo_path(repo_path);
+    reset_repo_path(&mut env, repo_path);
     env.reload_repo_config(&ui, &mut raw)
         .map_err(|err| anyhow::anyhow!("loading repo config: {err:?}"))?;
     if let Some(workspace_root) = workspace_root {
@@ -119,7 +127,7 @@ pub fn unchanged(before: &UserSettings, after: &UserSettings) -> bool {
 pub fn repo_config_path(repo_path: &Path) -> anyhow::Result<Option<PathBuf>> {
     let ui = Ui::null();
     let mut env = ConfigEnv::from_environment();
-    env.reset_repo_path(repo_path);
+    reset_repo_path(&mut env, repo_path);
     env.repo_config_path(&ui)
         .map_err(|err| anyhow::anyhow!("finding the repo config: {err:?}"))
 }

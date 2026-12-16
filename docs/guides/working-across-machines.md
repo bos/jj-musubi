@@ -224,13 +224,13 @@ if joining is refused.
 
 ## Configure each machine
 
-jj config stays local, including `trunk()`, `immutable_heads()`, `git.private-commits`, aliases
-and signing settings. Clone uses the destination's `trunk()`; its one-time defaults are chosen
-[during setup](setup.md#optional-clone-defaults). See the [configuration
+jj config stays local, including `trunk()`, `immutable_heads()`, `revsets.private-commits`,
+aliases and signing settings. Clone uses the destination's `trunk()`; its one-time defaults are
+chosen [during setup](setup.md#optional-clone-defaults). See the [configuration
 reference](../reference/configuration.md#settings) for config scope and reload behavior.
 
 Set protections on every machine that needs them. `immutable_heads()` cannot prevent rewrites
-elsewhere. `git.private-commits` limits that copy's Git pushes, not what jj-musubi shares.
+elsewhere. `revsets.private-commits` limits that copy's Git pushes, not what jj-musubi shares.
 
 ## Abandoning operations
 

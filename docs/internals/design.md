@@ -492,9 +492,9 @@ config. Users coordinate those changes before fetching or pushing elsewhere. A m
 receive remote bookmarks without having that remote configured; receiving them never creates
 its definition.
 
-Each machine's `immutable_heads()` and `git.private-commits` apply to commands on that machine.
-They do not constrain other machines, nor exclude committed work from replication. A new
-clone evaluates `trunk()` using its destination machine's jj config and adds no Git remote
+Each machine's `immutable_heads()` and `revsets.private-commits` apply to commands on that
+machine. They do not constrain other machines, nor exclude committed work from replication. A
+new clone evaluates `trunk()` using its destination machine's jj config and adds no Git remote
 definitions; inherited global Git config still applies.
 
 A creating join includes the effective, explicitly configured values selected by

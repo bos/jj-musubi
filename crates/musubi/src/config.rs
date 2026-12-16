@@ -120,18 +120,27 @@ impl HiveConfig {
     /// `repo_path` has it already, or is no longer part of this hive through this hub, as
     /// after a leave or a join meanwhile. The name is only for showing while the hub is out of
     /// reach, so failing to record it is no matter.
+    ///
+    /// The daemon calls this when the hub answers a report, after the sync it reports has
+    /// answered whoever asked for it, so it touches nothing until a name needs recording: the
+    /// repository may be moved or deleted by then, and the lock file would be made again.
     pub fn note_name(&self, repo_path: &Path, name: &str) {
+        let needless = |now: &Self| {
+            !now.joined()
+                || now.hive != self.hive
+                || now.hub != self.hub
+                || now.name.as_deref() == Some(name)
+        };
+        if !matches!(Self::load(repo_path), Ok(Some(now)) if !needless(&now)) {
+            return;
+        }
         let Ok(_lock) = Self::lock(repo_path) else {
             return;
         };
         let Ok(Some(now)) = Self::load(repo_path) else {
             return;
         };
-        if !now.joined()
-            || now.hive != self.hive
-            || now.hub != self.hub
-            || now.name.as_deref() == Some(name)
-        {
+        if needless(&now) {
             return;
         }
         let renamed = Self {
@@ -509,6 +518,9 @@ mod tests {
         record.save(&repo_path(&old)).unwrap();
         fs::rename(&old, &new).unwrap();
         record.note_name(&repo_path(&old), "app");
+        // What would make the directory again at the old path, the lock included, refuses.
+        assert!(HiveConfig::lock(&repo_path(&old)).is_err());
+        assert!(record.save(&repo_path(&old)).is_err());
         assert!(!old.exists());
         record.note_name(&repo_path(&new), "app");
         let noted = HiveConfig::load(&repo_path(&new)).unwrap().unwrap();
@@ -519,6 +531,66 @@ mod tests {
 #[cfg(test)]
 mod state_tests {
     use super::*;
+
+    /// The daemon records the name when the hub answers a report, which can be after the
+    /// repository was deleted, a file at a time: a name the record has already, or no record,
+    /// makes no lock file, which would keep the directory from being deleted.
+    #[test]
+    fn a_name_that_needs_no_recording_touches_nothing() {
+        let dir = musubi_testutil::tempdir();
+        let repo_path = dir.path().join("alpha/.jj/repo");
+        let musubi = repo_path.join("musubi");
+        fs::create_dir_all(&repo_path).unwrap();
+        let record = HiveConfig {
+            hive: Uuid::nil(),
+            name: Some("app".to_owned()),
+            hub: "devbox".to_owned(),
+            node: "alpha".to_owned(),
+            config_id: "id".to_owned(),
+            state: Membership::Joined,
+        };
+        // Deleted but for the directory the daemon would make its files in.
+        record.note_name(&repo_path, "app");
+        assert!(!musubi.exists());
+        fs::create_dir(&musubi).unwrap();
+        record.note_name(&repo_path, "app");
+        assert_eq!(fs::read_dir(&musubi).unwrap().count(), 0);
+        // Already recorded, or left meanwhile.
+        record.save(&repo_path).unwrap();
+        record.note_name(&repo_path, "app");
+        let left = HiveConfig {
+            state: Membership::Left,
+            ..record.clone()
+        };
+        left.save(&repo_path).unwrap();
+        record.note_name(&repo_path, "other");
+        assert!(!musubi.join("hive.lock").exists());
+        assert_eq!(
+            HiveConfig::load(&repo_path).unwrap().unwrap().state,
+            Membership::Left
+        );
+        // Another hub's record is not this hive's to name.
+        let elsewhere = HiveConfig {
+            hub: "laptop".to_owned(),
+            ..record.clone()
+        };
+        elsewhere.save(&repo_path).unwrap();
+        record.note_name(&repo_path, "other");
+        assert_eq!(
+            HiveConfig::load(&repo_path)
+                .unwrap()
+                .unwrap()
+                .name
+                .as_deref(),
+            Some("app")
+        );
+        // A new name is recorded, under the lock.
+        record.save(&repo_path).unwrap();
+        record.note_name(&repo_path, "other");
+        let noted = HiveConfig::load(&repo_path).unwrap().unwrap();
+        assert_eq!(noted.name.as_deref(), Some("other"));
+        assert!(musubi.join("hive.lock").exists());
+    }
 
     // Compatibility until 2027-02-23: see `UserState::read`.
     #[test]

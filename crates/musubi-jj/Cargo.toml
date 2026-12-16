@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 async-trait.workspace = true
 blake3.workspace = true
+dunce.workspace = true
 futures.workspace = true
 gix.workspace = true
 jiff.workspace = true

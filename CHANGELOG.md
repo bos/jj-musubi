@@ -251,6 +251,11 @@
   daemon runs the fix: run `musubi daemon restart`. One created or joined with
   `--full-history` stays held; approve it as `musubi sync --outgoing` says (#184).
 
+- On Windows, `musubi clone` could miss a remote that a `gitdir:` include in your Git config
+  gives the new clone when the path, or the current directory, was spelled with a short name
+  such as `PROGRA~1`, and so not refuse one that conflicts with the hive's. Nothing to do on
+  upgrading.
+
 ## 0.47.1
 
 This is the initial release.

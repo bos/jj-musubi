@@ -207,7 +207,7 @@ pub enum NodeError {
     )]
     RemoteBindings(String),
     /// jj cannot merge this machine's concurrent operations with the hive's, as when two
-    /// machines' rebases form a loop: jj then panics ("graph has cycle").
+    /// machines' rebases form a loop, which jj fails on.
     #[error(
         "jj cannot merge this machine's operations with the hive's ({reason}). musubi has not \
          applied the hive's latest operations here, so jj keeps working. {advice}"
@@ -218,15 +218,16 @@ pub enum NodeError {
         ours: Vec<LocalOp>,
         /// The operation to revert: the newest of this machine's that the hive doesn't have
         /// whose revert lets jj merge the hive's operation, or failing one, the oldest whose
-        /// own change jj panics merging with it. `None` where none is found, as when the
-        /// failing merge is of this machine's own operations, in which case `advice` lists them.
+        /// own change jj fails on as a loop merging with it. `None` where none is found, as
+        /// when the failing merge is of this machine's own operations, in which case `advice`
+        /// lists them.
         culprit: Option<LocalOp>,
         advice: String,
         reason: String,
     },
     /// jj cannot merge this machine's op heads, as when a `jj` command that loaded the
     /// repository before musubi realized the hive's operations commits a rebase that loops
-    /// with one of them: jj then panics ("graph has cycle") on every load.
+    /// with one of them: jj then fails on every load.
     #[error(
         "jj cannot merge this machine's operation heads ({reason}), so every `jj` command here \
          fails, `jj op log` and a plain `jj op revert` included. {advice}"

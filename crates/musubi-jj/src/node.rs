@@ -519,6 +519,9 @@ impl NodeRepo {
         });
         match loaded {
             Ok(Ok(repo)) => Ok(repo),
+            Ok(Err(err)) if is_jj_loop(&err) => {
+                Err(self.unmergeable_heads(&self.local_heads()?, format!("{err:#}")))
+            }
             Ok(Err(err)) => Err(err),
             Err(reason) => Err(self.unmergeable_heads(&self.local_heads()?, reason)),
         }
@@ -620,10 +623,20 @@ thread_local! {
     static CATCHING_JJ_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Runs `f`, turning a panic in jj-lib into an error with the panic's message. jj
-/// panics, rather than failing, when it merges concurrent operations whose rebases form a
-/// loop ("graph has cycle"). The panic isn't printed: the error carries its message, and a
-/// sync stuck there would otherwise print several at every retry.
+/// Whether `err` is jj failing on a loop: concurrent operations whose rebases, merged, form
+/// one. jj says so only in its message.
+fn is_jj_loop(err: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(err), |err| err.source()).any(|err| {
+        let message = err.to_string();
+        message.starts_with("Cycle in rebase dependencies involving ")
+            || message.starts_with("Cycle in commit ancestors involving ")
+    })
+}
+
+/// Runs `f`, turning a panic in jj-lib into an error with the panic's message. jj fails on
+/// a loop ([`is_jj_loop`]) but has panicked on others, as some jj bugs do. The panic isn't
+/// printed: the error carries its message, and a sync stuck there would otherwise print
+/// several at every retry.
 fn catch_jj_panic<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     static QUIET_HOOK: std::sync::Once = std::sync::Once::new();
     QUIET_HOOK.call_once(|| {

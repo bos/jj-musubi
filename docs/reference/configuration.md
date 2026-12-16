@@ -58,8 +58,8 @@ Any jj config level can set these for the repo.
 | `git.executable-path` | The `git` jj-musubi runs, as jj does. |
 | `snapshot.auto-update-stale` | jj's own: `true` makes every `jj` command update a working copy that another machine made stale. |
 
-jj config stays local, including `trunk()`, `immutable_heads()`, `git.private-commits`, and
-signing settings. Set protections on each copy that needs them; see
+jj config stays local, including `trunk()`, `immutable_heads()`, `revsets.private-commits`,
+and signing settings. Set protections on each copy that needs them; see
 [Configure each machine](../guides/working-across-machines.md#configure-each-machine).
 
 ### Each workspace's

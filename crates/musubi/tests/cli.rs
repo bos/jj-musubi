@@ -6132,7 +6132,14 @@ fn publication_budget_inspection_cleanup_and_override() {
     alpha.jj(&["bookmark", "create", "unrelated", "-r", "root()"]);
     alpha.jj(&["undo"]);
     let outgoing = musubi_in(&env, &logs, &alpha, &["sync", "--outgoing"]);
-    insta::assert_snapshot!(outgoing.lines().last().unwrap(), @"Cleanup unavailable: jj did not record enough information to preserve an earlier command's changes.");
+    let mut settings = insta::Settings::clone_current();
+    settings.add_filter(r"operation [0-9a-f]+\.\.\.", "operation [operation]...");
+    let filters = settings.bind_to_scope();
+    insta::assert_snapshot!(&outgoing[outgoing.find("Cleanup").unwrap()..], @"
+    Cleanup unavailable: jj didn't record what operation [operation] (undo: restore to operation [operation]...) meant to keep, so pruning could lose work.
+    To send this work anyway, run the approve command above.
+    ");
+    drop(filters);
 
     // A copy that joins with more in its snapshots than the limits allow has joined, and has
     // the hive's work: only its sending waits.

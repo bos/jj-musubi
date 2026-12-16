@@ -7,9 +7,12 @@ use std::collections::BTreeSet;
 use std::collections::HashSet;
 
 use jj_lib::backend::CommitId;
+use jj_lib::object_id::ObjectId as _;
 use jj_lib::op_store::Operation;
 use jj_lib::op_store::View;
 use pollster::FutureExt as _;
+use serde::Deserialize;
+use serde::Serialize;
 
 use super::NodeError;
 use super::NodeRepo;
@@ -192,6 +195,24 @@ pub(super) fn automatic_git_bookkeeping(op: &Operation) -> bool {
             && !recorded_explicit_import(op))
 }
 
+/// A local operation whose command jj recorded too little of to tell which commits it meant
+/// to keep, so that cleanup can't tell what it would lose.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Uncertain {
+    /// The operation's full local jj id.
+    pub id: String,
+    pub description: String,
+}
+
+impl Uncertain {
+    fn of(id: String, op: &Operation) -> Self {
+        Self {
+            id,
+            description: op.metadata.description.clone(),
+        }
+    }
+}
+
 /// Read-only policy access to this copy's joins and native/canonical histories.
 pub(super) struct Intent<'a> {
     node: &'a NodeRepo,
@@ -202,14 +223,17 @@ impl<'a> Intent<'a> {
         Self { node }
     }
 
+    /// The commits `id` meant to keep, and the local operations, its own or, for a join,
+    /// those before it, whose commands jj recorded too little of to tell what they meant to
+    /// keep.
     pub(super) fn facts(
         &self,
         id: &CanonicalOp,
         op: &Operation,
         view: &View,
-    ) -> Result<(BTreeSet<CommitId>, bool), NodeError> {
+    ) -> Result<(BTreeSet<CommitId>, Vec<Uncertain>), NodeError> {
         if let Some(roots) = retained_publication_intent(op)? {
-            return Ok((roots, true));
+            return Ok((roots, vec![]));
         }
         if OpAttrs(&op.metadata.attributes).is_checkpoint() {
             return Ok((
@@ -218,19 +242,30 @@ impl<'a> Intent<'a> {
                     .flatten()
                     .map(|(id, _)| id.clone())
                     .collect(),
-                true,
+                vec![],
             ));
         }
         if self.node.joins.is_join(id) {
             return self.initial_facts(id);
         }
-        self.command(op, view)
+        let (roots, known) = self.command(op, view)?;
+        let uncertain = if known {
+            vec![]
+        } else {
+            let local = self
+                .node
+                .local_of(id)
+                .map_or_else(|| id.0.hex(), |local| local.0.hex());
+            vec![Uncertain::of(local, op)]
+        };
+        Ok((roots, uncertain))
     }
 
     pub(super) fn uncertain(&self, id: &CanonicalOp, op: &Operation) -> Result<bool, NodeError> {
         Ok(!self
             .facts(id, op, &self.node.canonical.read_view(&op.view_id)?)?
-            .1)
+            .1
+            .is_empty())
     }
 
     pub(super) fn intentional(
@@ -244,7 +279,10 @@ impl<'a> Intent<'a> {
 
     /// Pre-join native history supplies intrinsic command facts, never a reconstruction
     /// of before/after roles. Missing or unrecognized facts also block destructive cleanup.
-    fn initial_facts(&self, join: &CanonicalOp) -> Result<(BTreeSet<CommitId>, bool), NodeError> {
+    fn initial_facts(
+        &self,
+        join: &CanonicalOp,
+    ) -> Result<(BTreeSet<CommitId>, Vec<Uncertain>), NodeError> {
         let source = self
             .node
             .local_of(join)
@@ -253,7 +291,7 @@ impl<'a> Intent<'a> {
         let mut stack = vec![source.0];
         let mut seen = HashSet::new();
         let mut roots = BTreeSet::new();
-        let mut known = true;
+        let mut uncertain = vec![];
         while let Some(id) = stack.pop() {
             if !seen.insert(id.clone()) {
                 continue;
@@ -280,13 +318,15 @@ impl<'a> Intent<'a> {
             }
             let (selected, complete) = self.command(&op, &view)?;
             roots.extend(selected);
-            known &= complete;
+            if !complete {
+                uncertain.push(Uncertain::of(id.hex(), &op));
+            }
         }
         let view = self.node.canonical.read_operation_view(join)?;
         let required = ContentGraph::new(self.node.loader.store(), &self.node.repo_path)
             .commits(view_roots(&view))?;
         roots.retain(|id| required.contains(id));
-        Ok((roots, known))
+        Ok((roots, uncertain))
     }
 
     #[cfg(test)]

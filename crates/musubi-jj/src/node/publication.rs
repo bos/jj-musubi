@@ -48,6 +48,7 @@ pub use approval::publication_lock;
 pub use cleanup::PublicationCleanup;
 pub use intent::CHECKPOINT_ATTRIBUTE;
 pub(crate) use intent::INTENT_ATTRIBUTE;
+pub use intent::Uncertain;
 pub use intent::explicit_git_import;
 pub(crate) use intent::retained_publication_intent;
 pub(in crate::node) use offers::OFFERS_FILE;

@@ -20,6 +20,7 @@ use super::content::ContentGraph;
 use super::content::ContentId;
 use super::content::FileVersion;
 use super::intent::Intent;
+use super::intent::Uncertain;
 use crate::op_id::CanonicalOp;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -76,6 +77,8 @@ pub struct PublicationReport {
     pub operations: Vec<PublicationOperation>,
     pub limits: PublicationLimits,
     pub cleanup_available: bool,
+    /// The operations that keep cleanup from being available, if any.
+    pub uncertain: Vec<Uncertain>,
     /// Every pending operation, by its local jj id where it has one, sorted, so that a later
     /// report can say which operations are new.
     pub pending: Vec<String>,
@@ -160,13 +163,13 @@ pub(super) fn report(
     }
     let mut details = vec![];
     let mut protected = BTreeSet::new();
-    let mut cleanup_available = true;
+    let mut uncertain = vec![];
     for id in ops {
         let op = node.canonical.read_operation(id)?;
         let view = node.canonical.read_view(&op.view_id)?;
-        let (intentional, known) = intent.facts(id, &op, &view)?;
+        let (intentional, unknown) = intent.facts(id, &op, &view)?;
         protected.extend(intentional);
-        cleanup_available &= known;
+        uncertain.extend(unknown);
         let roots = node.required_commits(std::slice::from_ref(id))?;
         details.push((id.clone(), op, roots));
     }
@@ -278,6 +281,9 @@ pub(super) fn report(
         hash.update(id);
     }
     let token = hash.finalize().to_hex().to_string();
+    // Joins whose histories overlap find the same operations.
+    let mut seen = BTreeSet::new();
+    uncertain.retain(|op| seen.insert(op.id.clone()));
     let mut pending = pending_ids;
     pending.sort();
     let report = PublicationReport {
@@ -287,7 +293,8 @@ pub(super) fn report(
         token,
         bytes,
         limits,
-        cleanup_available,
+        cleanup_available: uncertain.is_empty(),
+        uncertain,
         operations,
         files: paths
             .into_iter()

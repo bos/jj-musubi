@@ -1529,7 +1529,8 @@ fn unrecognized_command_records_require_approval_and_cannot_be_pruned() {
     repo.jj(&["status"]);
     let node = open(&repo);
     let head = node.local_heads().unwrap()[0].clone();
-    node.repo_at(&head)
+    let custom = node
+        .repo_at(&head)
         .unwrap()
         .start_transaction()
         .commit("custom command selects existing history")
@@ -1538,6 +1539,14 @@ fn unrecognized_command_records_require_approval_and_cannot_be_pruned() {
     let mut node = start(&repo);
     let outgoing = report(&mut node);
     assert!(!outgoing.cleanup_available);
+    // The report names the operation before the join that keeps cleanup from being available.
+    assert_eq!(
+        outgoing.uncertain,
+        [Uncertain {
+            id: custom.op_id().hex(),
+            description: "custom command selects existing history".to_owned(),
+        }]
+    );
     compare_model(&mut node, &[]);
 }
 

@@ -82,6 +82,7 @@ pub use publication::PublicationHeld;
 pub use publication::PublicationLimits;
 pub use publication::PublicationOperation;
 pub use publication::PublicationReport;
+pub use publication::Uncertain;
 pub use publication::approve_publication;
 pub use publication::explicit_git_import;
 pub use publication::publication_approved;

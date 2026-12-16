@@ -99,6 +99,12 @@ refuses a selection, it discards no operations; follow the
 stays in the hive: see
 [Abandoning operations](working-across-machines.md#abandoning-operations).
 
+If the report says "Cleanup unavailable", jj didn't record what the operation it names, such as
+an undo, meant to keep, so pruning could lose work.
+[Approve the history](#approve-the-history-or-change-limits) instead, or, to send only the files
+you want, copy them into a new copy as
+[Accidental files and cleanup](../troubleshooting.md#accidental-files-and-cleanup) says.
+
 ## Approve the history or change limits
 
 You might have unpacked a large set of test data on purpose and want it on another machine.

@@ -218,14 +218,44 @@ pub fn publication(
             out,
             "Preview cleanup: musubi sync --prune <operation>... --dry-run"
         )?;
-    } else {
+    } else if let Some(first) = report.uncertain.first() {
+        let id = first.id.get(..12).unwrap_or(&first.id);
+        let description: String = first
+            .description
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect();
+        let description = match description.char_indices().nth(DESCRIPTION) {
+            Some((end, _)) => format!("{}...", &description[..end]),
+            None => description,
+        };
+        let which = match report.uncertain.len() {
+            1 => format!("operation {id} ({description})"),
+            n => format!(
+                "operations {id} ({description}) and {}",
+                counted(n - 1, "other")
+            ),
+        };
         writeln!(
             out,
-            "Cleanup unavailable: jj did not record enough information to preserve an earlier command's changes."
+            "Cleanup unavailable: jj didn't record what {which} meant to keep, so pruning could \
+             lose work."
         )?;
+        if report.held() && !approved {
+            writeln!(
+                out,
+                "To send this work anyway, run the approve command above."
+            )?;
+        }
     }
     Ok(())
 }
+
+/// How much of an operation's description to show, in characters.
+const DESCRIPTION: usize = 60;
 
 /// What changed in outgoing work between `offered` and `now`, in brief, or nothing if
 /// nothing it keeps tells.

@@ -222,6 +222,9 @@
   or an editor runs, now says what changed and prints the command to approve the work as it is
   now (#184).
 
+- When `musubi sync --outgoing` says cleanup is unavailable, it now names the operation that
+  jj recorded too little of, and says to approve the work instead (#184).
+
 ## 0.47.1
 
 This is the initial release.

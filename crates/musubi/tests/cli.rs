@@ -900,10 +900,6 @@ fn joining_fetches_ambiguous_remote_bookmarks() {
 }
 
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "on Windows, the forgotten copy sometimes comes back (bos/jj-musubi#67)"
-)]
 fn hub_join_sync_clone_and_list() {
     let env = TestEnv::with_real_op_times();
     let mut logs = Logs::default();

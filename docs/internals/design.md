@@ -925,13 +925,34 @@ publication lock serializes this path with inspection, exact approval and cleanu
 processes. The local control protocol changes with this feature so a new CLI cannot hand an
 approval or cleanup to an older unguarded daemon.
 
-The budget measures content required only by outgoing recovery history, relative to the
-accepted basis and intentional change versions. Walk every required commit and its parents,
-then every raw tree side, including directory sides of conflicts and symlink targets. Count
-distinct extra paths and distinct extra content bytes. A new path pointing to already required
-content costs a path but no bytes. File and symlink object kinds are distinct; submodule links
-cost paths but no external repository content bytes. Equal versions retained by several
-operations contribute once to the total; per-operation contributions overlap.
+The budget charges what outgoing recovery history adds, commit by commit. A *pending* commit is
+one the pending operations retain that isn't intentional and that the hub lacks. jj's index at the
+accepted basis's local image holds every commit the operations up to it refer to, and their
+ancestors, which is what musubi sends, so it says what the hub has without a cache of its own;
+`jjs_index_at_an_operation_is_what_the_operations_up_to_it_refer_to` pins that, since jj builds
+the index. The pending commits are found through jj's index too: what the pending operations refer
+to, down to intentional commits and those the basis's view refers to, less what the basis's index
+holds. Pending operations themselves come from a walk down from the heads and the basis at once,
+in order of generation. It stops once nothing left is reached from the heads alone. The canonical
+log works out each operation's generation as it reads it.
+
+Each pending commit is charged with the file versions its raw tree sides add against its
+parents' sides, its merged parent tree for a merge, and its earlier versions: the predecessors
+its operations recorded, and its change's versions visible at the basis. What jj's merge writes
+in a merge working copy is therefore free, as are edits a rewrite carries over. The comparison
+reads only directories whose tree ids differ, including directory sides of conflicts and
+symlink targets. Versions that an intentional commit the hub lacks has at the same path are not
+charged, and only the candidate paths are looked up in those commits' trees. Charges are
+deduplicated across commits: count distinct paths and distinct content bytes. A version costs
+no bytes when a parent or earlier version that is not itself pending had the same object at a
+path the commit no longer has, so a move costs a path and a copy costs bytes too. Content that
+only older history had is charged again when a snapshot brings it back by hand. File and
+symlink object kinds are distinct; submodule links cost paths but no external repository
+content bytes. An operation's share is the charged versions in the pending commits it retains;
+shares overlap.
+
+Commits a repo hid before it joined are in jj's index at the join, though musubi never sent
+them, so a pending `jj undo` or `jj op restore` that brings one back isn't charged for it.
 
 Intent comes from actual jj transaction records. Automatic snapshots and automatic divergent
 operation reconciliation create no intent. Explicit creation/rewrite outputs and selected
@@ -960,8 +981,9 @@ working-copy bookmarks, so exempting the whole ref set would approve unrelated s
 the repo it makes, so every reference in its views came from Git, and its outputs are those
 references' targets.
 
-The approval token hashes this copy's identity, accepted basis, applicable limits and exact
-outgoing operation ids, charged file-version set and byte count. Approval is exact; any change is
+The approval token hashes a version tag, this copy's identity, accepted basis, applicable
+limits and exact outgoing operation ids, charged file-version set and byte count; the tag
+changed when the charge did, so tokens from before it lapse. Approval is exact; any change is
 rechecked. The sender records a compact frontier of every attempted publication *before*
 uploading, retaining incomparable histories. Only exact ancestry subsumes an older frontier
 entry: equal original ids after an earlier release's contraction, or cleanup's, cannot establish
@@ -997,10 +1019,11 @@ later on old ancestry may reintroduce recovery history, which is checked by the 
 Pruning removes references, not physical object files; normal jj garbage collection reclaims
 unreachable objects. It is not retroactive secret removal.
 
-`Publication.lean` and its native/oracle conformance fixtures cover the accounting and cleanup
-contract. The existing sync safety checks remain applicable to permitted sends. Progress is
-conditional on publication holds eventually being resolved, disabled, or approved; the existing
-convergence theorem does not prove that a user will resolve a deliberate hold.
+`Publication.lean`, `PublicationDelta.lean` and their native/oracle conformance fixtures cover the
+accounting and cleanup contract. The existing sync safety checks remain applicable to permitted
+sends. Progress is conditional on publication holds eventually being resolved, disabled, or
+approved; the existing convergence theorem does not prove that a user will resolve a deliberate
+hold.
 
 ## Lost history
 

@@ -56,9 +56,9 @@ Agent-run commands have the same default. See [Set up a hub and machines](../gui
 `status` reads local state without starting the daemon or contacting the hub. It always exits 0;
 warnings and hints go to standard error.
 
-Sending pauses above 1,000 extra file paths or 64 MiB in outgoing snapshots, beyond explicit
-change history and shared content; receiving continues. `musubi sync --outgoing` lists extra
-paths without snapshotting or contacting the hub. `Within publication budget` means the work
+Sending pauses above 1,000 file paths or 64 MiB of content that outgoing snapshots add ([what
+counts](../guides/snapshots.md#what-counts)); receiving continues. `musubi sync --outgoing` lists
+extra paths without snapshotting or contacting the hub. `Within publication budget` means the work
 fits, not that it was sent. See [Snapshot limits and cleanup](../guides/snapshots.md) for the
 workflow and [configuration](configuration.md#each-repos) for setting semantics.
 

@@ -197,8 +197,18 @@
   `musubi create` and `musubi join` no longer fail: the repo has joined, and they warn that
   sending is held, with a hint to run `musubi sync --outgoing` (#184).
 
+- The [snapshot limits](docs/guides/snapshots.md#what-counts) now count what each snapshot
+  adds, as `jj diff` shows it, not every file version waiting to be sent. A moved file adds a
+  path but no bytes, and a file you put back by hand counts, even if history once had it. An
+  approval made before upgrading no longer applies: if sending is still held, run
+  `musubi sync --outgoing` and approve again (#184).
+
 ### Fixed
 
+- Checking the [snapshot limits](docs/guides/snapshots.md#what-counts) no longer reads the
+  whole history. In a copy of rust-lang/rust, `musubi sync --outgoing` takes 0.05 seconds, not
+  three minutes and 1.5 GB of memory; the daemon's first check after starting takes seconds,
+  not three minutes; and `musubi create` takes 90 seconds, not 280 (#184).
 - A copy the hive has forgotten no longer brings itself back by recording a changed
   `musubi.forget-after`; it records it once its own work brings it back (#67).
 - When jj can't merge this machine's operations with another machine's, after `jj workspace

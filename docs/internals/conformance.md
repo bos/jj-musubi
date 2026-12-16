@@ -16,7 +16,7 @@ results and state with the oracle. This document owns that correspondence and it
 | `Expected.lean`: conflicted-ref history | `node/git.rs::expected` | `expected_history_conforms_to_model`, through the oracle | [Expected values from history](#expected-values-from-history) |
 | `Chunks.lean`: chunked blobs | `BlobStore::receive`, and `RemoteHub`'s `upload` and `download` | `receive_follows_the_prefix_model` and `transfers_follow_the_attempt_model`, through the oracle | [Chunked blobs](#chunked-blobs) |
 | `Copies.lean`: which local repository is a joined copy | `copy::standing`, `refine` and `check` | `copy::conformance::decisions_conformance`, through the oracle | [Copies](#copies) |
-| `Publication.lean`: cumulative snapshot budgets, scoped approval and selected cleanup | `node/publication` and the pre-upload gate | `node::publication::tests` through the oracle, and `musubi-sync` publication fixtures | [Snapshot publication](#snapshot-publication) |
+| `Publication.lean`, `PublicationDelta.lean`: per-commit snapshot budgets, scoped approval and selected cleanup | `node/publication` and the pre-upload gate | `node::publication::tests` through the oracle, and `musubi-sync` publication fixtures | [Snapshot publication](#snapshot-publication) |
 | `Identity.lean`, `Names.lean`: the names other machines' workspaces show under | `workspaces::display_names` | `workspaces::tests::names_conform`, through the oracle | [Workspace names](#workspace-names) |
 
 ## The claim
@@ -1493,39 +1493,54 @@ leaves the oracle's session as it was.
 
 ## Snapshot publication
 
-`Musubi.Publication` models file versions as `(path, content)` pairs and supplies each commit's
-complete file closure as a native contract. Its own executable definitions classify jj output
-facts, subtract shared and intentional content, deduplicate paths and content bytes, decide
-publication, and plan selected whole-operation cleanup. Frozen source intent is a distinct
+`Musubi.PublicationDelta` models file versions as `(path, content)` pairs and each commit as its
+tree, its parents' trees, their merge and its earlier versions' trees. What a pending commit adds
+is what its tree has that none of those do; the charge is what the pending commits add,
+deduplicated, less what an intentional commit the hub lacks has at the same path. Its theorems
+show that a quiet history is charged nothing and fits, that the charge depends only on the commits
+it is given and grows with them, and that it covers every version a pending commit's tree has
+beyond free commits and intentional ones (`coverage`). It charges everything the earlier
+definition did, which was all that outgoing history retained beyond free history, except what the
+merge of a commit's parents made (`old_subset`). What it charges beyond that is content free
+history has, such as content put back by hand (`extra_free`). Worked examples check moves (a path,
+no bytes), partial commits, edits in a stack and content put back by hand. `Musubi.Publication`
+finds the free and pending commits from the operations' references and intent, decides
+publication, and plans selected whole-operation cleanup. Frozen source intent is a distinct
 hash-visible annotation step before `Contract.cpar` changes ordered parents. The contraction
 ancestry theorems of `Contract.lean` are used directly, rather than assuming that a flat list
 proves graph safety.
 
-`node::publication::tests` builds actual repositories using jj commands. It compares exact
-file-version sets, intentional commit sets, unique path counts, byte counts, budget decisions,
-approval and stale-source decisions with the oracle. Selected-cleanup fixtures compare the preview
-and the *applied native state*, including ordered contracted parents and checkpoint frontier with
-distinct shared-boundary labels, plus the partial README commit with current AGENTS content and
-removed accidental files. Other fixtures pin duplicate content, new paths reusing intentional
-bytes, ten large transient files, symlinks, automatic operation merges, initial joins, explicit
-revision selections, conservative Git imports, untracking accidental files, automatic descendant
-rewrites and native abandonment followed by GC before first inspection. Automatic import/rebase,
-fresh import keys and failed-export retries grant no exemptions; explicit import invocation and
-jj's argument rendering are pinned separately. The import fuzz target checks arbitrary invocation
-strings and quoted option values alongside retained-intent decoding. Unknown command records
-exercise `intentKnown = false` and cleanup refusal. The gate runs before uploads in the real
-`Hive` integration fixtures; those assert unwanted commits never reach the hub while incoming work
-still arrives. The CLI fixture snapshots inspection, preview, successful cleanup and exact
-override through real hub and CLI processes. Applying cleanup records current edits and deletions;
-dry runs leave them unsnapshotted. It also checks that inspection includes the 51st retained path,
-so approval never depends on a truncated path list. The fixture stops its daemons after setup to
-keep the inspected operation rows reproducible. A fixture pins that `jj git init` in a Git clone
-makes the commits that only remote branches and tags reach intentional.
+`node::publication::tests` builds actual repositories using jj commands. It gives the oracle each
+commit's raw tree, its parents' merged tree, its parents, ancestors and whether the basis has it,
+and compares the pending commits, exact file-version sets, intentional commit sets, unique path
+counts, byte counts, budget decisions, approval and stale-source decisions.
+`jjs_index_at_an_operation_is_what_the_operations_up_to_it_refer_to` pins what jj's index at an
+operation holds, which the native code reads as what the hub has. Selected-cleanup fixtures
+compare the preview and the *applied native state*, including ordered contracted parents and
+checkpoint frontier with distinct shared-boundary labels, plus the partial README commit with
+current AGENTS content and removed accidental files. Other fixtures pin duplicate content, new
+paths reusing intentional bytes, a move costing a path and no bytes, content put back by hand,
+what jj merges in a merge working copy, ten large transient files, symlinks, automatic operation
+merges, initial joins, explicit revision selections, conservative Git imports, untracking
+accidental files, automatic descendant rewrites and native abandonment followed by GC before first
+inspection. Automatic import/rebase, fresh import keys and failed-export retries grant no
+exemptions; explicit import invocation and jj's argument rendering are pinned separately. The
+import fuzz target checks arbitrary invocation strings and quoted option values alongside
+retained-intent decoding. Unknown command records exercise `intentKnown = false` and cleanup
+refusal. The gate runs before uploads in the real `Hive` integration fixtures; those assert
+unwanted commits never reach the hub while incoming work still arrives. The CLI fixture snapshots
+inspection, preview, successful cleanup and exact override through real hub and CLI processes.
+Applying cleanup records current edits and deletions; dry runs leave them unsnapshotted. It also
+checks that inspection includes the 51st retained path, so approval never depends on a truncated
+path list. The fixture stops its daemons after setup to keep the inspected operation rows
+reproducible. A fixture pins that `jj git init` in a Git clone makes the commits that only remote
+branches and tags reach intentional.
 
 The native source contracts remain explicit: jj's creation/rewrite records, automatic snapshot
 flag and pinned command descriptions identifying selected revisions; complete commit/tree-side
-object closure and actual byte sizes; collision-resistant content identities, with operation-image
-coalescence refused; and canonicalization's view, expected-ref and causal-presence projections.
-Prepared native effects are read back and checked before op-head installation. These focused
-checks do not establish a full refinement of every native jj command. A publication hold is an
-intentional lack of send progress; convergence requires holds eventually resolving.
+object closure, raw tree sides and actual byte sizes; what jj's index at an operation holds;
+collision-resistant content identities, with operation-image coalescence refused; and
+canonicalization's view, expected-ref and causal-presence projections. Prepared native effects are
+read back and checked before op-head installation. These focused checks do not establish a full
+refinement of every native jj command. A publication hold is an intentional lack of send progress;
+convergence requires holds eventually resolving.

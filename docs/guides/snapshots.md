@@ -28,6 +28,22 @@ automatically approved.
   you can either turn it off, or set the limits much higher.
 {{< /callout >}}
 
+## What counts
+
+jj-musubi counts what each snapshot not yet on the hub adds: the files whose contents differ
+from its parents and from earlier versions of its change, as `jj diff` shows them. Each file
+version counts once, however many snapshots keep it. A file version that a commit you made
+keeps at the same path doesn't count, which is why committing some files lifts the hold for
+those.
+
+- A file you move counts as a new path but adds no bytes: its parent had the same contents at
+  the old path. A copy adds a path and its bytes.
+- When the working copy is a merge (`jj new a b`), the files jj writes to merge its parents
+  don't count.
+- A file you delete and later put back by hand counts again, even if history had the same
+  contents long ago: jj-musubi compares a snapshot with its parents and its own earlier
+  versions, not with all history.
+
 ## Inspecting and dropping unwanted files
 
 Suppose we accidentally unpacked an archive into `scratch/data/`, and jj snapshotted 1,200 small
@@ -123,6 +139,9 @@ that a shell prompt, an editor or
 changes arriving from the hub. `musubi sync --approve` then says what changed and prints the
 command that approves the work as it is now; run `musubi sync --outgoing` first if you want to
 see it.
+
+Upgrading jj-musubi can make an approval lapse too, when the new release counts differently.
+If sending is held again, run `musubi sync --outgoing` and approve the new token.
 
 If the sync fails or the hub is offline, the approval still holds: the daemon can retry sending
 the same history. The outgoing report will say "Approved for sending".

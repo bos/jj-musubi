@@ -26,6 +26,7 @@ pub use process::uninstall;
 pub use process::unreachable;
 pub use status::Status;
 pub use status::now;
+pub use status::publication_held;
 pub use sync::leave_hive;
 pub use sync::sync_once;
 pub use sync::unjoin;

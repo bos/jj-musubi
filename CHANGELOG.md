@@ -191,6 +191,12 @@
   `jj --at-op <id> op revert <id>`. That undoes only that operation; the other machine's
   rebase stays.
 
+### Changed
+
+- When snapshots hold more than the [snapshot limits](docs/guides/snapshots.md) allow,
+  `musubi create` and `musubi join` no longer fail: the repo has joined, and they warn that
+  sending is held, with a hint to run `musubi sync --outgoing` (#184).
+
 ### Fixed
 
 - A copy the hive has forgotten no longer brings itself back by recording a changed

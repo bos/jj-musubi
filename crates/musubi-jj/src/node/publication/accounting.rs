@@ -87,12 +87,21 @@ impl PublicationReport {
 }
 
 #[derive(Debug, Error)]
-#[error(
-    "sending held: snapshots retain {files} files ({bytes} bytes), exceeding the publication budget\nHint: run `musubi sync --outgoing` to inspect or approve them"
-)]
 pub struct PublicationHeld {
     pub files: usize,
     pub bytes: u64,
+}
+
+impl std::fmt::Display for PublicationHeld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { files, bytes } = self;
+        let s = if *files == 1 { "" } else { "s" };
+        write!(
+            f,
+            "sending held: snapshots retain {files} file{s} ({bytes} bytes) beyond intentional \
+             history, more than this repo's limits allow"
+        )
+    }
 }
 
 #[derive(Default)]

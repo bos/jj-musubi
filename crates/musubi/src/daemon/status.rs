@@ -90,7 +90,7 @@ impl Status {
     }
 }
 
-pub(super) fn publication_held(error: &anyhow::Error) -> bool {
+pub fn publication_held(error: &anyhow::Error) -> bool {
     error
         .chain()
         .any(|cause| cause.is::<musubi_jj::node::PublicationHeld>())

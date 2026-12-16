@@ -21,6 +21,13 @@ use crate::repo::the_copy;
 use crate::socket::Socket;
 use crate::ui::Ui;
 
+/// What to do about a sync whose sending is held, as a hint.
+pub const HELD_HINT: &str =
+    "Run `musubi sync --outgoing` to see what's held, then approve sending it or clean it up.";
+
+/// What the daemon does after a sync it was asked for fails, as a hint.
+pub const RETRYING: &str = "The daemon keeps trying; `musubi status` shows how it goes.";
+
 fn counted(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
@@ -238,9 +245,22 @@ pub fn sync_quietly(ui: &Ui, start: &Path, socket: &Socket) -> anyhow::Result<(S
     })?;
     let synced = match through_daemon {
         Some(Ok(synced)) => synced,
+        // As the daemon recorded before it answered, if it's this failure it recorded.
+        Some(Err(message))
+            if daemon::Status::load(&located.repo_path)
+                .is_some_and(|s| s.publication_held && s.error.as_ref() == Some(&message)) =>
+        {
+            return Err(crate::ui::with_hint(
+                anyhow::anyhow!("{message}"),
+                HELD_HINT,
+            ));
+        }
         Some(Err(message)) => anyhow::bail!("{message}"),
         None => match sync_directly(ui, &located) {
             Ok(synced) => synced,
+            Err(err) if daemon::publication_held(&err) => {
+                return Err(crate::ui::with_hint(err, HELD_HINT));
+            }
             // As the daemon would: the hive is over.
             Err(err) if HiveGone::of(&err) == Some(HiveGone::Removed) => {
                 daemon::leave_hive(&located, &hive, Membership::Removed)?;

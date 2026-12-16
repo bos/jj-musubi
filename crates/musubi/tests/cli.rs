@@ -5897,8 +5897,8 @@ fn publication_budget_inspection_cleanup_and_override() {
     fs::remove_file(alpha.path().join("accident")).unwrap();
     alpha.jj(&["status"]);
     insta::assert_snapshot!(musubi_fails(&env, &logs, &alpha, &["sync"]), @"
-    Error: sending held: snapshots retain 2 files (68 bytes), exceeding the publication budget
-    Hint: run `musubi sync --outgoing` to inspect or approve them
+    Error: sending held: snapshots retain 2 files (68 bytes) beyond intentional history, more than this repo's limits allow
+    Hint: Run `musubi sync --outgoing` to see what's held, then approve sending it or clean it up.
     ");
     let outgoing = musubi_in(&env, &logs, &alpha, &["sync", "--outgoing"]);
     insta::assert_snapshot!(outgoing, @"
@@ -6119,4 +6119,30 @@ fn publication_budget_inspection_cleanup_and_override() {
     alpha.jj(&["undo"]);
     let outgoing = musubi_in(&env, &logs, &alpha, &["sync", "--outgoing"]);
     insta::assert_snapshot!(outgoing.lines().last().unwrap(), @"Cleanup unavailable: jj did not record enough information to preserve an earlier command's changes.");
+
+    // A copy that joins with more in its snapshots than the limits allow has joined, and has
+    // the hive's work: only its sending waits.
+    let gamma = env.init_repo("gamma");
+    for (key, value) in [("max-files", "10"), ("max-bytes", "32")] {
+        let key = format!("musubi.publication.{key}");
+        gamma.jj(&["config", "set", "--repo", &key, value]);
+    }
+    logs.daemon_of(&env, &gamma);
+    daemons.of(&gamma);
+    fetch_history(&alpha, &gamma);
+    gamma.write_file("accident", &"x".repeat(64));
+    gamma.jj(&["status"]);
+    let mut join = gamma.program(musubi());
+    join.args(["join", "--hub", &hub.url]);
+    let (ok, _, stderr) = try_run(&logs, &env, join);
+    assert!(ok, "{stderr}");
+    insta::assert_snapshot!(stderr, @"
+    Warning: Sending held: snapshots retain 1 file (64 bytes) beyond intentional history, more than this repo's limits allow.
+    Hint: Run `musubi sync --outgoing` to see what's held, then approve sending it or clean it up.
+    ");
+    let (_, hints) = status_in(&env, &logs, &gamma);
+    insta::assert_snapshot!(hints, @"
+    Warning: Sending held: snapshots retain 1 file (64 bytes) beyond intentional history, more than this repo's limits allow.
+    Hint: Run `musubi sync --outgoing` to see what's held, then approve sending it or clean it up.
+    ");
 }

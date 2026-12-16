@@ -494,26 +494,25 @@ impl Hive {
             writeln!(ui.hint(), "{}", slashed_hint(slashed, false))?;
         } else if let Some(error) = self.sync.as_ref().and_then(|sync| sync.error.as_ref()) {
             if self.sync.as_ref().is_some_and(|sync| sync.publication_held) {
-                writeln!(ui.warning(), "{error}")?;
+                // Receiving still runs. It is not a connection failure to retry.
+                writeln!(ui.warning(), "{}.", capitalized(error))?;
+                writeln!(ui.hint(), "{}", crate::sync::HELD_HINT)?;
             } else {
                 writeln!(ui.warning(), "Syncing fails: {error}")?;
-            }
-            if self.sync.as_ref().is_some_and(|sync| sync.publication_held) {
-                // The stored hold already names the inspection command, and receiving
-                // still runs. It is not a connection failure to retry.
-            } else if self.sync.as_ref().is_some_and(|sync| sync.paused) {
-                writeln!(
-                    ui.hint(),
-                    "Retrying won't get past this; the warning says what will."
-                )?;
-            } else if daemon.serving == Some(true) {
-                writeln!(
-                    ui.hint(),
-                    "The daemon keeps trying. Its log: {}",
-                    daemon.log
-                )?;
-            } else {
-                writeln!(ui.hint(), "`musubi sync` tries again.")?;
+                if self.sync.as_ref().is_some_and(|sync| sync.paused) {
+                    writeln!(
+                        ui.hint(),
+                        "Retrying won't get past this; the warning says what will."
+                    )?;
+                } else if daemon.serving == Some(true) {
+                    writeln!(
+                        ui.hint(),
+                        "The daemon keeps trying. Its log: {}",
+                        daemon.log
+                    )?;
+                } else {
+                    writeln!(ui.hint(), "`musubi sync` tries again.")?;
+                }
             }
         }
         match (&daemon.running, daemon.serving) {
@@ -876,7 +875,7 @@ fn and_list(items: Vec<impl std::fmt::Display>) -> String {
 }
 
 /// `text` with its first letter a capital, as a warning starts.
-fn capitalized(text: &str) -> String {
+pub(crate) fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
     chars
         .next()

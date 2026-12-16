@@ -803,23 +803,39 @@ fn start_serving(
                 ui.warning(),
                 "Could not start the daemon ({err:#}); syncing once instead."
             )?;
-            sync_directly(ui, located)?;
+            match sync_directly(ui, located) {
+                Ok(_) => {}
+                Err(err) if daemon::publication_held(&err) => held(ui, &format!("{err:#}"))?,
+                Err(err) => return Err(err),
+            }
             writeln!(ui.hint(), "Run `musubi daemon` to keep it in sync.")?;
             Ok(())
         }
         Served::Synced => Ok(()),
         Served::Interrupted(stopped) => Err(interrupted_error(ui, located, &hive, stopped)?),
-        // Unless it's a failure no retry gets past, as the daemon recorded before it answered.
-        Served::Failed(message)
-            if Status::load(&located.repo_path).is_some_and(|status| status.paused) =>
-        {
-            anyhow::bail!("the first sync failed: {message}")
+        Served::Failed(message) => {
+            // As the daemon recorded before it answered, if it's this failure it recorded.
+            let status = Status::load(&located.repo_path).unwrap_or_default();
+            if status.publication_held && status.error.as_ref() == Some(&message) {
+                return held(ui, &message);
+            }
+            let err = anyhow::anyhow!("the first sync failed: {message}");
+            // Unless it's a failure no retry gets past.
+            if status.paused {
+                Err(err)
+            } else {
+                Err(crate::ui::with_hint(err, crate::sync::RETRYING))
+            }
         }
-        Served::Failed(message) => anyhow::bail!(
-            "the first sync failed: {message}\nThe daemon keeps trying; `musubi status` shows how \
-             it goes."
-        ),
     }
+}
+
+/// Says that a first sync held sending, saying `message`: the copy has joined, and has the
+/// hive's work, so only sending waits on the user.
+fn held(ui: &Ui, message: &str) -> anyhow::Result<()> {
+    writeln!(ui.warning(), "{}.", crate::status::capitalized(message))?;
+    writeln!(ui.hint(), "{}", crate::sync::HELD_HINT)?;
+    Ok(())
 }
 
 /// Takes the repository at `located` out of its hive, which no daemon was asked to sync it

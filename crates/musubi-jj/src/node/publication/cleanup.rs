@@ -437,6 +437,7 @@ impl NodeRepo {
         let mut operation = self.canonical.read_operation(&canonical_head)?;
         let current = self.canonical.read_view(&operation.view_id)?;
         let intentional = self.publication_kept_versions(&ops)?;
+        let predecessors = self.intentional_predecessors(&ops, &intentional)?;
         let mut required = view_roots(&current);
         required.extend(intentional.iter().cloned());
         operation.metadata.is_snapshot = true;
@@ -458,6 +459,7 @@ impl NodeRepo {
                 operation,
                 required,
                 intentional: intentional.clone(),
+                predecessors,
             }),
         )?;
         let selected: Vec<_> = selected.iter().map(|id| id.0.hex()).collect();

@@ -102,7 +102,7 @@ use crate::socket::uid;
 /// Changes whenever the control protocol does, or how commands find the daemon (its lock and
 /// the file beside it), so that a command and a daemon from different builds notice each
 /// other.
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/control-8");
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/control-9");
 
 /// The subject of every request to the daemon.
 const SUBJECT: &str = "musubi.daemon.rpc";

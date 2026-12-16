@@ -1,29 +1,33 @@
 /-
-Publication budgets concern the file versions retained by automatic snapshots, beyond the
-content explicit history edits require. The native binding supplies each commit's full file
-closure, including its parents, and jj's snapshot flag, creation/rewrite records and explicit
-revision selections. Those are
-checked against actual jj commands. The binding recognizes automatic reconciliation and musubi
-transactions separately from explicit jj change commands.
+Publication budgets concern the file versions automatic snapshots add, beyond what explicit
+history edits keep and what the hub already has. The native binding supplies each commit's
+tree, its parents' merged tree, its parents and ancestors, the versions of its change visible at
+the accepted basis, and jj's snapshot flag, creation/rewrite records and explicit revision
+selections. Those are checked against actual jj commands. The binding recognizes automatic
+reconciliation and musubi transactions separately from explicit jj change commands.
+
+What a pending commit adds, and the safety of charging only that, are in `PublicationDelta.lean`;
+`charged_coverage` connects them to the operations here.
 
 Cleanup removes selected whole operations. A fresh checkpoint retains the current view and
 the intentional commit versions of the removed operations. Contraction of operation parents
 is supplied by Contract.lean; file contents and commit identities are never rewritten here.
 -/
 import Musubi.Contract
+import Musubi.PublicationDelta
 
 namespace Musubi.Publication
 
-structure File where
-  path : Nat
-  object : Nat
-  deriving BEq, ReflBEq, LawfulBEq, DecidableEq, Repr
+open PublicationDelta
 
 structure Write where
   commit : Nat
   workspaceTip : Bool
-  rewritten : Bool
+  /-- The versions jj recorded this one was written from: none for a new commit. -/
+  previous : List Nat
   deriving BEq, ReflBEq, LawfulBEq, DecidableEq, Repr
+
+def Write.rewritten (w : Write) : Bool := !w.previous.isEmpty
 
 structure Operation where
   id : Nat
@@ -34,6 +38,7 @@ structure Operation where
   writes : List Write
   /-- Existing versions selected explicitly, including parents chosen for fresh WC tips. -/
   selections : List Nat
+  /-- The commits its view refers to and the versions its writes record. -/
   required : List Nat
   deriving BEq, ReflBEq, LawfulBEq, DecidableEq, Repr
 
@@ -47,70 +52,130 @@ def protectedRoots (ops : List Operation) : List Nat := (ops.flatMap intentional
 
 def references (ops : List Operation) : List Nat := (ops.flatMap Operation.required).eraseDups
 
-/-- The caller supplies the complete file closure of each named commit. -/
-def files (closure : Nat → List File) (commits : List Nat) : List File :=
-  (commits.flatMap closure).eraseDups
+/-- jj's commits, as the native side reads them. -/
+structure Commits where
+  /-- Every version in every raw side of the commit's tree. -/
+  tree : Nat → List File
+  /-- Every version in jj's merge of the commit's parents' trees. -/
+  base : Nat → List File
+  parents : Nat → List Nat
+  /-- The commit and its ancestors. -/
+  ancestors : Nat → List Nat
+  /-- The versions of the commit's change visible at the accepted basis. -/
+  known : Nat → List Nat
 
-def charged (closure : Nat → List File) (known : List Nat) (ops : List Operation) : List File :=
-  let exempt := (files closure known ++ files closure (protectedRoots ops)).eraseDups
-  (files closure (references ops)).filter (fun f => !exempt.contains f)
+def closure (cs : Commits) (roots : List Nat) : List Nat := (roots.flatMap cs.ancestors).eraseDups
 
-/-- A new path can cost a file entry while reusing content already required elsewhere. -/
-def chargeSize (closure : Nat → List File) (known : List Nat) (ops : List Operation)
-    (size : Nat → Nat) (object : Nat) : Nat :=
-  let exempt := ((files closure known ++ files closure (protectedRoots ops)).map File.object)
-  if exempt.contains object then 0 else size object
+/-- A commit's earlier versions: those visible at the basis, and those the operations recorded
+it was written from. -/
+def priors (cs : Commits) (ops : List Operation) (c : Nat) : List Nat :=
+  cs.known c ++ ((ops.flatMap Operation.writes).filter (·.commit == c)).flatMap Write.previous
 
-def fileCount (fs : List File) : Nat := (fs.map File.path).eraseDups.length
+def graph (cs : Commits) (ops : List Operation) : Graph :=
+  { tree := cs.tree, base := cs.base, parents := cs.parents, prior := priors cs ops }
 
-/-- File versions shared by several paths or snapshots occupy content bytes once. -/
-def byteCount (size : Nat → Nat) (fs : List File) : Nat :=
-  ((fs.map File.object).eraseDups.map size).sum
+/-- The hub has `closure cs known`, what jj's index at the accepted basis holds. Intentional
+history is free too. -/
+def freeCommits (cs : Commits) (known : List Nat) (ops : List Operation) : List Nat :=
+  closure cs (known ++ protectedRoots ops)
 
-structure Limits where
-  files : Nat
-  bytes : Nat
-  deriving BEq, ReflBEq, LawfulBEq, DecidableEq, Repr
+def pending (cs : Commits) (known : List Nat) (ops : List Operation) : List Nat :=
+  (closure cs (references ops)).filter fun c => !(freeCommits cs known ops).contains c
 
-/-- Zero disables the corresponding limit. -/
-def fits (size : Nat → Nat) (limits : Limits) (fs : List File) : Bool :=
-  (limits.files == 0 || fileCount fs ≤ limits.files) &&
-  (limits.bytes == 0 || byteCount size fs ≤ limits.bytes)
+/-- Intentional versions the hub doesn't have yet: their trees are looked up, path by path. -/
+def refs (cs : Commits) (known : List Nat) (ops : List Operation) : List Nat :=
+  (protectedRoots ops).filter fun r => !(closure cs known).contains r
+
+def charged (cs : Commits) (known : List Nat) (ops : List Operation) : List File :=
+  delta (graph cs ops) (pending cs known ops) (refs cs known ops)
+
+/-- A new path to content a free parent or prior had where this commit no longer does costs a
+path but no bytes. File versions shared by several paths or snapshots occupy bytes once. -/
+def chargedBytes (cs : Commits) (known : List Nat) (ops : List Operation) (size : Nat → Nat) :
+    Nat :=
+  bytes size (freeObjects (graph cs ops) (freeCommits cs known ops) (pending cs known ops))
+    (charged cs known ops)
 
 structure Plan where
   /-- Immutable operation identities, accepted basis and all applicable limits. -/
   identity : List Nat
   extra : List File
+  bytes : Nat
   deriving BEq, ReflBEq, LawfulBEq, DecidableEq, Repr
 
-def maySend (size : Nat → Nat) (limits : Limits) (plan : Plan)
-    (approval : Option Plan) : Bool := fits size limits plan.extra || approval == some plan
+def maySend (limits : Limits) (plan : Plan) (approval : Option Plan) : Bool :=
+  fits limits (fileCount plan.extra) plan.bytes || approval == some plan
 
 /-- A changed plan cannot use approval for its predecessor. -/
-theorem changed_plan_held (size : Nat → Nat) (limits : Limits) (old next : Plan)
-    (hlarge : fits size limits next.extra = false) (hchanged : old ≠ next) :
-    maySend size limits next (some old) = false := by
+theorem changed_plan_held (limits : Limits) (old next : Plan)
+    (hlarge : fits limits (fileCount next.extra) next.bytes = false) (hchanged : old ≠ next) :
+    maySend limits next (some old) = false := by
   simp [maySend, hlarge, hchanged]
 
-theorem protected_not_charged (closure : Nat → List File) (known : List Nat)
-    (ops : List Operation) (f : File) (h : f ∈ files closure (protectedRoots ops)) :
-    f ∉ charged closure known ops := by
-  simp only [charged, List.mem_filter]
-  simp [h]
+theorem mem_closure {cs : Commits} {roots : List Nat} {c : Nat} :
+    c ∈ closure cs roots ↔ ∃ r ∈ roots, c ∈ cs.ancestors r := by
+  simp [closure, List.mem_eraseDups, List.mem_flatMap]
 
-theorem known_not_charged (closure : Nat → List File) (known : List Nat)
-    (ops : List Operation) (f : File) (h : f ∈ files closure known) :
-    f ∉ charged closure known ops := by
-  simp only [charged, List.mem_filter]
-  simp [h]
+/-- What the theorems assume of the native side. The oracle fixtures don't check these, which
+hold of jj's history: ancestors are closed and include the commit; parents and recorded
+predecessors come earlier in an order of creation, `<` here (a commit's id names its parents,
+and a predecessor existed before the version written from it); recorded predecessors are
+required by their operation; and a version visible at the basis is one the hub has. -/
+structure Native (cs : Commits) (known : List Nat) (ops : List Operation) : Prop where
+  self_mem : ∀ c, c ∈ cs.ancestors c
+  trans : ∀ c a, a ∈ cs.ancestors c → ∀ b ∈ cs.ancestors a, b ∈ cs.ancestors c
+  parent_mem : ∀ c q, q ∈ cs.parents c → q ∈ cs.ancestors c
+  parent_lt : ∀ c q, q ∈ cs.parents c → q < c
+  known_free : ∀ c s, s ∈ cs.known c → s ∈ closure cs known
+  previous_required : ∀ op ∈ ops, ∀ w ∈ op.writes, ∀ s ∈ w.previous, s ∈ op.required
+  previous_lt : ∀ op ∈ ops, ∀ w ∈ op.writes, ∀ s ∈ w.previous, s < w.commit
 
-theorem protected_content_free (closure : Nat → List File) (known : List Nat)
-    (ops : List Operation) (size : Nat → Nat) (f : File)
-    (h : f ∈ files closure (protectedRoots ops)) :
-    chargeSize closure known ops size f.object = 0 := by
-  have hm : f.object ∈ (files closure (protectedRoots ops)).map File.object :=
-    List.mem_map.mpr ⟨f, h, rfl⟩
-  simp [chargeSize, hm]
+theorem protected_not_pending {cs : Commits} {known : List Nat} {ops : List Operation} {c : Nat}
+    (hn : Native cs known ops) (h : c ∈ protectedRoots ops) : c ∉ pending cs known ops := by
+  have : c ∈ freeCommits cs known ops :=
+    mem_closure.mpr ⟨c, List.mem_append_right _ h, hn.self_mem c⟩
+  simp [pending, List.mem_filter, this]
+
+theorem known_not_pending {cs : Commits} {known : List Nat} {ops : List Operation} {c : Nat}
+    (h : c ∈ closure cs known) : c ∉ pending cs known ops := by
+  obtain ⟨r, hr, hc⟩ := mem_closure.mp h
+  have : c ∈ freeCommits cs known ops := mem_closure.mpr ⟨r, List.mem_append_left _ hr, hc⟩
+  simp [pending, List.mem_filter, this]
+
+/-- The operations' pending commits, priors and intentional versions meet `coverage`'s
+requirements. -/
+theorem closed (cs : Commits) (known : List Nat) (ops : List Operation)
+    (hn : Native cs known ops) :
+    Closed (graph cs ops) (closure cs (references ops)) (freeCommits cs known ops)
+      (pending cs known ops) (refs cs known ops) where
+  pend_of c hU hF := by simp [pending, List.mem_filter, hU, hF]
+  parents c hU _ q hq := by
+    obtain ⟨r, hr, hc⟩ := mem_closure.mp hU
+    exact Or.inr ⟨hn.parent_lt c q hq,
+      mem_closure.mpr ⟨r, hr, hn.trans r c hc q (hn.parent_mem c q hq)⟩⟩
+  prior c _ _ s hs := by
+    simp only [graph, priors, List.mem_append, List.mem_flatMap, List.mem_filter,
+      beq_iff_eq] at hs
+    rcases hs with hk | ⟨w, ⟨hw, hwc⟩, hs⟩
+    · obtain ⟨r, hr, hsr⟩ := mem_closure.mp (hn.known_free c s hk)
+      exact Or.inl (mem_closure.mpr ⟨r, List.mem_append_left _ hr, hsr⟩)
+    · obtain ⟨op, hop, hw⟩ := hw
+      refine Or.inr ⟨hwc ▸ hn.previous_lt op hop w hw s hs, mem_closure.mpr ⟨s, ?_, hn.self_mem s⟩⟩
+      simp only [references, List.mem_eraseDups, List.mem_flatMap]
+      exact ⟨op, hop, hn.previous_required op hop w hw s hs⟩
+  ref_free r hr := by
+    simp only [refs, List.mem_filter] at hr
+    exact mem_closure.mpr ⟨r, List.mem_append_right _ hr.1, hn.self_mem r⟩
+
+/-- Safety, for the operations' own definitions: every version a retained commit has is
+charged, or the hub has or gets it with intentional history, or jj's merge of a pending
+commit's parents made it. -/
+theorem charged_coverage {cs : Commits} {known : List Nat} {ops : List Operation}
+    (hn : Native cs known ops) {c : Nat} (hc : c ∈ closure cs (references ops)) {f : File}
+    (hf : f ∈ cs.tree c) :
+    f ∈ charged cs known ops ∨ (∃ k ∈ freeCommits cs known ops, f ∈ cs.tree k) ∨
+      ∃ c' ∈ closure cs (references ops), f ∈ mergeCreated (graph cs ops) c' :=
+  coverage (closed cs known ops hn) (c + 1) c (by omega) hc hf
 
 /-- Sealing changes hash-visible nonparent content. It precedes contraction and is not
 identified with the source operation's immutable body or physical jj id. -/
@@ -204,14 +269,6 @@ theorem cleanup_keeps_intentional (s : State) (selected : List Nat) (fresh c : N
     · simp [cleanup]
     · simpa [checkpoint, intentional, protectedRoots] using hc
 
-theorem cleanup_keeps_intentional_files (s : State) (selected : List Nat) (fresh : Nat)
-    (closure : Nat → List File) (f : File)
-    (h : f ∈ files closure (protectedRoots s.operations)) :
-    f ∈ files closure (references (cleanup s selected fresh).operations) := by
-  simp only [files, List.mem_eraseDups, List.mem_flatMap] at h ⊢
-  obtain ⟨c, hc, hf⟩ := h
-  exact ⟨c, cleanup_requires_intentional s selected fresh c hc, hf⟩
-
 /-- The operation graph uses the existing contraction algebra, with its ordered parents
 and surviving-ancestry theorem. The immutable annotation step above is separate. -/
 theorem survivor_parent_survives (s : State) (selected : List Nat)
@@ -227,38 +284,39 @@ theorem survivor_ancestry (s : State) (selected : List Nat)
 
 /-- Native preparation is read back through canonicalization. This executable check runs
 before op heads move, and compares content sets, not only their aggregate sizes. -/
-def preparedMatches (closure : Nat → List File) (known : List Nat)
+def preparedMatches (cs : Commits) (known : List Nat)
     (source preview actual : State) : Bool :=
   actual.view == source.view && actual.context == source.context &&
   (protectedRoots actual.operations).all (references actual.operations).contains &&
   ((protectedRoots actual.operations).all (protectedRoots source.operations).contains &&
     (protectedRoots source.operations).all (protectedRoots actual.operations).contains) &&
-  ((charged closure known actual.operations).all
-      (charged closure known preview.operations).contains &&
-    (charged closure known preview.operations).all
-      (charged closure known actual.operations).contains)
+  ((charged cs known actual.operations).all
+      (charged cs known preview.operations).contains &&
+    (charged cs known preview.operations).all
+      (charged cs known actual.operations).contains)
 
 /-- The source-head check and prepared-effect check both precede installation. The caller
 also verifies unselected native bodies' saved views and frozen intent. -/
-def applyCleanup (closure : Nat → List File) (known expected : List Nat) (s : State)
+def applyCleanup (cs : Commits) (known expected : List Nat) (s : State)
     (selected : List Nat) (fresh : Nat) (actual : State) : Option State :=
-  if expected == s.heads && s.intentKnown && preparedMatches closure known s (cleanup s selected fresh) actual
+  if expected == s.heads && s.intentKnown
+      && preparedMatches cs known s (cleanup s selected fresh) actual
     then some actual else none
 
-theorem stale_cleanup_refused (closure : Nat → List File) (known : List Nat)
+theorem stale_cleanup_refused (cs : Commits) (known : List Nat)
     (s actual : State) (expected selected : List Nat) (fresh : Nat)
     (h : expected ≠ s.heads) :
-    applyCleanup closure known expected s selected fresh actual = none := by
+    applyCleanup cs known expected s selected fresh actual = none := by
   simp [applyCleanup, h]
 
-theorem uncertain_cleanup_refused (closure : Nat → List File) (known expected : List Nat)
+theorem uncertain_cleanup_refused (cs : Commits) (known expected : List Nat)
     (s actual : State) (selected : List Nat) (fresh : Nat) (h : s.intentKnown = false) :
-    applyCleanup closure known expected s selected fresh actual = none := by
+    applyCleanup cs known expected s selected fresh actual = none := by
   simp [applyCleanup, h]
 
-theorem installed_keeps_view_context (closure : Nat → List File) (known expected : List Nat)
+theorem installed_keeps_view_context (cs : Commits) (known expected : List Nat)
     (s actual installed : State) (selected : List Nat) (fresh : Nat)
-    (h : applyCleanup closure known expected s selected fresh actual = some installed) :
+    (h : applyCleanup cs known expected s selected fresh actual = some installed) :
     installed.view = s.view ∧ installed.context = s.context := by
   unfold applyCleanup at h
   split at h
@@ -270,26 +328,21 @@ theorem installed_keeps_view_context (closure : Nat → List File) (known expect
     exact ⟨checks.1.1.1.1, checks.1.1.1.2⟩
   · contradiction
 
-/-- The installed result, not just the planner, still references every intentional file. -/
-theorem installed_keeps_intentional_files (closure : Nat → List File)
-    (known expected : List Nat) (s actual installed : State) (selected : List Nat)
-    (fresh : Nat) (f : File)
-    (happly : applyCleanup closure known expected s selected fresh actual = some installed)
-    (hf : f ∈ files closure (protectedRoots s.operations)) :
-    f ∈ files closure (references installed.operations) := by
+/-- The installed result, not just the planner, still references every intentional version. -/
+theorem installed_keeps_intentional (cs : Commits) (known expected : List Nat)
+    (s actual installed : State) (selected : List Nat) (fresh c : Nat)
+    (happly : applyCleanup cs known expected s selected fresh actual = some installed)
+    (hc : c ∈ protectedRoots s.operations) :
+    c ∈ references installed.operations := by
   unfold applyCleanup at happly
   split at happly
   · rename_i condition
     simp only [Bool.and_eq_true, preparedMatches] at condition
     have checks := condition.2
     cases happly
-    simp only [files, List.mem_eraseDups, List.mem_flatMap] at hf ⊢
-    obtain ⟨c, hc, hfile⟩ := hf
     have hactual : c ∈ protectedRoots actual.operations := by
       simpa using List.all_eq_true.mp checks.1.2.2 c hc
-    have hrequired : c ∈ references actual.operations := by
-      simpa using List.all_eq_true.mp checks.1.1.2 c hactual
-    exact ⟨c, hrequired, hfile⟩
+    simpa using List.all_eq_true.mp checks.1.1.2 c hactual
   · contradiction
 
 end Musubi.Publication

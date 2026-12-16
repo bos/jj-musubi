@@ -1,10 +1,12 @@
-//! Required commit/tree/file closures and exact content sizes, independent of intent policy.
+//! What a commit's trees add against other trees, and exact content sizes, independent of
+//! intent policy.
 //!
-//! Every raw tree side is walked, including directory sides of conflicts. Both command
-//! intent and budget accounting use this object-store view of reachable content.
+//! Every raw tree side is read, including directory sides of conflicts, and only where a
+//! subtree differs from the trees it is compared with: the cost follows the difference, not
+//! the size of the tree or of the history.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -13,25 +15,15 @@ use jj_lib::backend::FileId;
 use jj_lib::backend::SymlinkId;
 use jj_lib::backend::TreeId;
 use jj_lib::backend::TreeValue;
+use jj_lib::merge::Merge;
+use jj_lib::object_id::ObjectId as _;
+use jj_lib::repo_path::RepoPath;
 use jj_lib::repo_path::RepoPathBuf;
 use jj_lib::store::Store;
+use jj_lib::tree::Tree;
 use pollster::FutureExt as _;
 
 use super::NodeError;
-
-#[derive(Default)]
-pub(super) struct Closure {
-    commits: HashSet<CommitId>,
-    trees: HashSet<(RepoPathBuf, TreeId)>,
-    files: HashSet<ContentId>,
-    versions: BTreeSet<FileVersion>,
-}
-
-impl Closure {
-    pub(super) fn contains_content(&self, id: &ContentId) -> bool {
-        self.files.contains(id)
-    }
-}
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct FileVersion {
@@ -46,7 +38,41 @@ pub(super) enum ContentId {
     Submodule(CommitId),
 }
 
-/// Object access used by both intent classification and exact publication accounting.
+impl ContentId {
+    fn of(value: &TreeValue) -> Option<Self> {
+        match value {
+            TreeValue::File { id, .. } => Some(Self::File(id.clone())),
+            TreeValue::Symlink(id) => Some(Self::Symlink(id.clone())),
+            TreeValue::GitSubmodule(id) => Some(Self::Submodule(id.clone())),
+            TreeValue::Tree(_) => None,
+        }
+    }
+}
+
+/// The distinct raw sides of a tree, adds and removes alike.
+pub(super) fn sides(tree_ids: &Merge<TreeId>) -> BTreeSet<TreeId> {
+    tree_ids.iter().cloned().collect()
+}
+
+/// What a commit adds against the trees it is compared with.
+#[derive(Default)]
+pub(super) struct Added {
+    /// Versions in the commit's trees that none of the others have at the same path.
+    pub(super) versions: BTreeSet<FileVersion>,
+    /// Content that a free other has at a path where the commit doesn't: the hub has or gets
+    /// it anyway, so a new path to it costs no bytes.
+    pub(super) free: BTreeSet<ContentId>,
+}
+
+/// A directory still to compare: the tree ids each side has there.
+struct Level {
+    dir: RepoPathBuf,
+    mine: BTreeSet<TreeId>,
+    others: BTreeSet<TreeId>,
+    free: BTreeSet<TreeId>,
+}
+
+/// Object access used by both intent classification and publication accounting.
 pub(super) struct ContentGraph<'a> {
     store: &'a Arc<Store>,
     repo_path: &'a Path,
@@ -71,92 +97,146 @@ impl<'a> ContentGraph<'a> {
         Ok(seen)
     }
 
-    pub(super) fn extend(
-        &self,
-        roots: impl IntoIterator<Item = CommitId>,
-        into: &mut Closure,
-        skip: &Closure,
-    ) -> Result<(), NodeError> {
-        self.walk(roots, &mut into.commits, &mut into.trees, &[skip], |file| {
-            into.files.insert(file.id.clone());
-            into.versions.insert(file);
-        })
+    fn tree(&self, dir: &RepoPath, id: &TreeId) -> Result<Tree, NodeError> {
+        Ok(self.store.get_tree(dir.to_owned(), id).block_on()?)
     }
 
-    /// Walks all raw tree sides, including a directory side of a file/directory conflict.
-    /// MergedTree::entries deliberately does not descend those directories. Each commit and
-    /// path/tree pair outside `skip` is visited once, recording it in the supplied sets.
-    fn walk(
+    /// Compares `mine`, a commit's raw tree sides, with `others`' and `free`'s, the sides of
+    /// the trees it is compared with; `free` are also in `others`. Descends only where a
+    /// subtree of `mine` isn't one of `others`' at the same path, or one of `free`'s isn't
+    /// one of `mine`'s.
+    pub(super) fn added(
         &self,
-        roots: impl IntoIterator<Item = CommitId>,
-        seen_commits: &mut HashSet<CommitId>,
-        seen_trees: &mut HashSet<(RepoPathBuf, TreeId)>,
-        skip: &[&Closure],
-        mut visit: impl FnMut(FileVersion),
-    ) -> Result<(), NodeError> {
-        let store = self.store;
-        let mut commits: Vec<_> = roots.into_iter().collect();
-        while let Some(id) = commits.pop() {
-            if skip.iter().any(|known| known.commits.contains(&id))
-                || !seen_commits.insert(id.clone())
-            {
+        mine: BTreeSet<TreeId>,
+        others: BTreeSet<TreeId>,
+        free: BTreeSet<TreeId>,
+    ) -> Result<Added, NodeError> {
+        let mut added = Added::default();
+        let mut levels = vec![Level {
+            dir: RepoPathBuf::root(),
+            mine,
+            others,
+            free,
+        }];
+        while let Some(Level {
+            dir,
+            mine,
+            others,
+            free,
+        }) = levels.pop()
+        {
+            if mine.is_subset(&others) && free.is_subset(&mine) {
                 continue;
             }
-            let commit = store.get_commit(&id)?;
-            commits.extend(commit.parent_ids().iter().cloned());
-            let mut trees: Vec<_> = commit
-                .tree_ids()
-                .iter()
-                .map(|id| (RepoPathBuf::root(), id.clone()))
-                .collect();
-            while let Some((path, id)) = trees.pop() {
-                let key = (path.clone(), id.clone());
-                if skip.iter().any(|known| known.trees.contains(&key)) || !seen_trees.insert(key) {
-                    continue;
-                }
-                let tree = store.get_tree(path.clone(), &id).block_on()?;
+            #[derive(Default)]
+            struct Entry {
+                mine: BTreeSet<ContentId>,
+                others: BTreeSet<ContentId>,
+                free: BTreeSet<ContentId>,
+                mine_trees: BTreeSet<TreeId>,
+                other_trees: BTreeSet<TreeId>,
+                free_trees: BTreeSet<TreeId>,
+            }
+            let mut entries: BTreeMap<RepoPathBuf, Entry> = BTreeMap::new();
+            let ids: BTreeSet<&TreeId> = mine.iter().chain(&others).collect();
+            for id in ids {
+                let in_mine = mine.contains(id);
+                let in_others = others.contains(id);
+                let in_free = free.contains(id);
+                let tree = self.tree(&dir, id)?;
                 for entry in tree.entries_non_recursive() {
-                    let path = path.join(entry.name());
-                    let id = match entry.value() {
-                        TreeValue::File { id, .. } => ContentId::File(id.clone()),
-                        TreeValue::Symlink(id) => ContentId::Symlink(id.clone()),
-                        TreeValue::GitSubmodule(id) => ContentId::Submodule(id.clone()),
-                        TreeValue::Tree(id) => {
-                            trees.push((path, id.clone()));
-                            continue;
+                    let path = dir.join(entry.name());
+                    let slot = entries.entry(path).or_default();
+                    match (ContentId::of(entry.value()), entry.value()) {
+                        (Some(content), _) => {
+                            if in_mine {
+                                slot.mine.insert(content.clone());
+                            }
+                            if in_others {
+                                slot.others.insert(content.clone());
+                            }
+                            if in_free {
+                                slot.free.insert(content);
+                            }
                         }
-                    };
-                    visit(FileVersion { path, id });
+                        (None, TreeValue::Tree(sub)) => {
+                            if in_mine {
+                                slot.mine_trees.insert(sub.clone());
+                            }
+                            if in_others {
+                                slot.other_trees.insert(sub.clone());
+                            }
+                            if in_free {
+                                slot.free_trees.insert(sub.clone());
+                            }
+                        }
+                        (None, _) => {}
+                    }
+                }
+            }
+            for (path, entry) in entries {
+                for id in entry.mine.difference(&entry.others) {
+                    added.versions.insert(FileVersion {
+                        path: path.clone(),
+                        id: id.clone(),
+                    });
+                }
+                added
+                    .free
+                    .extend(entry.free.difference(&entry.mine).cloned());
+                if !entry.mine_trees.is_empty() || !entry.free_trees.is_empty() {
+                    levels.push(Level {
+                        dir: path,
+                        mine: entry.mine_trees,
+                        others: entry.other_trees,
+                        free: entry.free_trees,
+                    });
                 }
             }
         }
-        Ok(())
+        Ok(added)
     }
 
-    pub(super) fn files(
+    /// The content each of `sides`, raw tree sides, has at each of `paths`.
+    pub(super) fn values_at(
         &self,
-        roots: impl IntoIterator<Item = CommitId>,
-        known: &Closure,
-        intentional: &Closure,
-    ) -> Result<BTreeSet<FileVersion>, NodeError> {
-        let mut files = BTreeSet::new();
-        self.walk(
-            roots,
-            &mut HashSet::new(),
-            &mut HashSet::new(),
-            &[known, intentional],
-            |file| {
-                if !known.versions.contains(&file) && !intentional.versions.contains(&file) {
-                    files.insert(file);
+        sides: &BTreeSet<TreeId>,
+        paths: &BTreeSet<&RepoPathBuf>,
+    ) -> Result<BTreeSet<(RepoPathBuf, ContentId)>, NodeError> {
+        let mut found = BTreeSet::new();
+        let mut dirs: BTreeMap<&RepoPath, Vec<&RepoPathBuf>> = BTreeMap::new();
+        for path in paths {
+            if let Some((dir, _)) = path.split() {
+                dirs.entry(dir).or_default().push(path);
+            }
+        }
+        for side in sides {
+            let root = self.tree(RepoPath::root(), side)?;
+            for (dir, paths) in &dirs {
+                let Some(tree) = root.sub_tree_recursive(dir).block_on()? else {
+                    continue;
+                };
+                for path in paths {
+                    let (_, name) = path.split().expect("a file path has a name");
+                    if let Some(content) = tree.value(name).and_then(ContentId::of) {
+                        found.insert(((*path).clone(), content));
+                    }
                 }
-            },
-        )?;
-        Ok(files)
+            }
+        }
+        Ok(found)
     }
 
+    /// The content's size. A Git object's comes from its header, without reading it.
     pub(super) fn content_bytes(&self, file: &FileVersion) -> Result<u64, NodeError> {
         match &file.id {
             ContentId::File(id) => {
+                if let Ok(git) = jj_lib::git::get_git_backend(self.store)
+                    && let Ok(oid) = gix::ObjectId::try_from(id.as_bytes())
+                    && let Ok(header) = git.git_repo().find_header(oid)
+                {
+                    return Ok(header.size());
+                }
                 let mut reader = self.store.read_file(&file.path, id).block_on()?;
                 futures::io::copy(&mut reader, &mut futures::io::sink())
                     .block_on()

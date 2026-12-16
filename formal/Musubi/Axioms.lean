@@ -24,6 +24,7 @@ import Musubi.Contract
 import Musubi.OpHeadsRace
 import Musubi.Realize
 import Musubi.Publication
+import Musubi.PublicationDelta
 
 open Lean Elab Command in
 /-- `#assert_axioms t` fails unless `t` is a theorem that depends on no axiom beyond Lean's
@@ -39,22 +40,29 @@ elab "#assert_axioms " id:ident : command => do
 
 open Musubi
 
-#assert_axioms Publication.protected_not_charged
-#assert_axioms Publication.known_not_charged
-#assert_axioms Publication.protected_content_free
 #assert_axioms Publication.cleanup_keeps_current_view
 #assert_axioms Publication.cleanup_keeps_intentional
 #assert_axioms Publication.cleanup_requires_intentional
-#assert_axioms Publication.cleanup_keeps_intentional_files
 #assert_axioms Publication.cleanup_keeps_context
 #assert_axioms Publication.survivor_parent_survives
 #assert_axioms Publication.survivor_ancestry
-#assert_axioms Publication.installed_keeps_intentional_files
+#assert_axioms Publication.installed_keeps_intentional
+#assert_axioms Publication.charged_coverage
+#assert_axioms Publication.protected_not_pending
+#assert_axioms Publication.known_not_pending
 #assert_axioms Publication.installed_keeps_view_context
 #assert_axioms Publication.cleanup_keeps_unselected
 #assert_axioms Publication.uncertain_cleanup_refused
 #assert_axioms Publication.stale_cleanup_refused
 #assert_axioms Publication.changed_plan_held
+#assert_axioms PublicationDelta.coverage
+#assert_axioms PublicationDelta.old_subset
+#assert_axioms PublicationDelta.extra_free
+#assert_axioms PublicationDelta.delta_mem_tree
+#assert_axioms PublicationDelta.quiet_fits
+#assert_axioms PublicationDelta.delta_congr
+#assert_axioms PublicationDelta.delta_mono
+#assert_axioms PublicationDelta.freeObjects_free
 
 -- Shared run facts
 #assert_axioms Musubi.acc_no_infinite_chain

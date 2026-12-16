@@ -46,10 +46,11 @@
 {"ok":true,"value":0}
 {"ok":true,"value":null}
 {"error":"bad request: invalid or unfinished expected-value history","ok":false}
-{"afterBytes":0,"afterFileCount":0,"afterFiles":[],"afterFits":true,"afterIntentional":[0],"afterView":[0],"applies":true,"bytes":9000000,"fileCount":1,"files":[{"object":1,"path":1}],"fits":false,"intentional":[0],"maySend":false,"ok":true,"parents":[[3,[0]],[4,[3]]]}
-{"afterBytes":0,"afterFileCount":0,"afterFiles":[],"afterFits":true,"afterIntentional":[0],"afterView":[0],"applies":true,"bytes":9000000,"fileCount":1,"files":[{"object":1,"path":1}],"fits":false,"intentional":[0],"maySend":true,"ok":true,"parents":[[3,[0]],[4,[3]]]}
-{"afterBytes":0,"afterFileCount":0,"afterFiles":[],"afterFits":true,"afterIntentional":[0],"afterView":[0],"applies":false,"bytes":9000000,"fileCount":1,"files":[{"object":1,"path":1}],"fits":false,"intentional":[0],"maySend":false,"ok":true,"parents":[[3,[0]],[4,[3]]]}
-{"afterBytes":0,"afterFileCount":0,"afterFiles":[],"afterFits":true,"afterIntentional":[0],"afterView":[0],"applies":false,"bytes":9000000,"fileCount":1,"files":[{"object":1,"path":1}],"fits":false,"intentional":[0],"maySend":false,"ok":true,"parents":[[3,[0]],[4,[3]]]}
+{"afterBytes":0,"afterFileCount":0,"afterFiles":[],"afterFits":true,"afterIntentional":[0],"afterView":[0],"applies":true,"bytes":9000000,"fileCount":1,"files":[{"object":1,"path":1}],"fits":false,"intentional":[0],"maySend":false,"ok":true,"parents":[[3,[0]],[4,[3]]],"pending":[1]}
+{"afterBytes":0,"afterFileCount":0,"afterFiles":[],"afterFits":true,"afterIntentional":[0],"afterView":[0],"applies":true,"bytes":9000000,"fileCount":1,"files":[{"object":1,"path":1}],"fits":false,"intentional":[0],"maySend":true,"ok":true,"parents":[[3,[0]],[4,[3]]],"pending":[1]}
+{"afterBytes":0,"afterFileCount":0,"afterFiles":[],"afterFits":true,"afterIntentional":[0],"afterView":[0],"applies":false,"bytes":9000000,"fileCount":1,"files":[{"object":1,"path":1}],"fits":false,"intentional":[0],"maySend":false,"ok":true,"parents":[[3,[0]],[4,[3]]],"pending":[1]}
+{"afterBytes":0,"afterFileCount":0,"afterFiles":[],"afterFits":true,"afterIntentional":[0],"afterView":[0],"applies":false,"bytes":9000000,"fileCount":1,"files":[{"object":1,"path":1}],"fits":false,"intentional":[0],"maySend":false,"ok":true,"parents":[[3,[0]],[4,[3]]],"pending":[1]}
+{"afterBytes":0,"afterFileCount":1,"afterFiles":[{"object":0,"path":2}],"afterFits":true,"afterIntentional":[0],"afterView":[1],"applies":true,"bytes":0,"fileCount":1,"files":[{"object":0,"path":2}],"fits":true,"intentional":[0],"maySend":true,"ok":true,"parents":[[1,[0]],[2,[1]],[3,[2]]],"pending":[1]}
 {"ok":true,"same":true}
 {"error":"bad request: unknown call look","ok":false}
 {"kept":[0,1,2,3],"merge":[2,3],"ok":true}

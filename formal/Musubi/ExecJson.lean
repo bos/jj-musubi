@@ -641,14 +641,17 @@ def uploadReply (es : EState) (n new : Nat) : Json :=
 
 /-! ## Publication reply and request dispatch -/
 
-/-- Native publication fixtures supply file closures and jj's operation facts. The reply
-computes the budget and selected cleanup using the same definitions as the proofs. -/
+/-- Native publication fixtures supply each commit's tree, its parents' merged tree, parents,
+ancestors and the versions of its change visible at the basis, and jj's operation facts. The
+reply computes the budget and selected cleanup using the same definitions as the proofs. -/
 def publicationReply (j : Json) : Except String Json := do
   let decodeFile (v : Json) : Except String Publication.File := do
     return ⟨← getNat v "path", ← getNat v "object"⟩
+  let decodeFiles (v : Json) (key : String) : Except String (List Publication.File) := do
+    let files ← v.getObjValAs? (Array Json) key
+    files.toList.mapM decodeFile
   let decodeWrite (v : Json) : Except String Publication.Write := do
-    return ⟨← getNat v "commit", ← v.getObjValAs? Bool "workspaceTip",
-      ← v.getObjValAs? Bool "rewritten"⟩
+    return ⟨← getNat v "commit", ← v.getObjValAs? Bool "workspaceTip", ← getNats v "previous"⟩
   let decodeOperation (v : Json) : Except String Publication.Operation := do
     let writes ← v.getObjValAs? (Array Json) "writes"
     let frozen ← v.getObjValAs? (Option (List Nat)) "frozen"
@@ -660,8 +663,18 @@ def publicationReply (j : Json) : Except String Json := do
       writes := ← writes.toList.mapM decodeWrite
       selections := ← getNats v "selections"
       required := ← getNats v "required" }
-  let commits ← j.getObjValAs? (Array (Array Json)) "commits"
-  let closures ← commits.toList.mapM (fun row => row.toList.mapM decodeFile)
+  let rows ← j.getObjValAs? (Array Json) "commits"
+  let trees ← rows.mapM (decodeFiles · "tree")
+  let bases ← rows.mapM (decodeFiles · "base")
+  let parentRows ← rows.mapM (getNats · "parents")
+  let ancestorRows ← rows.mapM (getNats · "ancestors")
+  let knownRows ← rows.mapM (getNats · "known")
+  let cs : Publication.Commits := {
+    tree := fun c => trees[c]?.getD []
+    base := fun c => bases[c]?.getD []
+    parents := fun c => parentRows[c]?.getD []
+    ancestors := fun c => ancestorRows[c]?.getD [c]
+    known := fun c => knownRows[c]?.getD [] }
   let sizes ← j.getObjValAs? (Array Nat) "sizes"
   let operations ← j.getObjValAs? (Array Json) "operations"
   let operations ← operations.toList.mapM decodeOperation
@@ -669,19 +682,19 @@ def publicationReply (j : Json) : Except String Json := do
   let selected ← getNats j "selected"
   let view ← getNats j "view"
   let limits : Publication.Limits := ⟨← getNat j "maxFiles", ← getNat j "maxBytes"⟩
-  let closure := fun c => closures[c]?.getD []
   let size := fun o => sizes[o]?.getD 0
-  let before := Publication.charged closure known operations
+  let before := Publication.charged cs known operations
+  let beforeBytes := Publication.chargedBytes cs known operations size
   let heads ← getNats j "heads"
   let expected ← getNats j "expectedHeads"
   let context ← getNats j "context"
   let identity ← getNats j "planIdentity"
   let approvalJson ← j.getObjVal? "approval"
   let approval ← if approvalJson == Json.null then pure none else do
-    let extra ← approvalJson.getObjValAs? (Array Json) "extra"
     let identity ← getNats approvalJson "identity"
-    let extra ← extra.toList.mapM decodeFile
-    pure (some ({ identity, extra } : Publication.Plan))
+    let extra ← decodeFiles approvalJson "extra"
+    let bytes ← getNat approvalJson "bytes"
+    pure (some ({ identity, extra, bytes } : Publication.Plan))
   let intentKnown ← j.getObjValAs? Bool "intentKnown"
   let state : Publication.State := { heads, view, operations, context, intentKnown }
   let fresh := (operations.map Publication.Operation.id).foldl max 0 + 1
@@ -694,26 +707,26 @@ def publicationReply (j : Json) : Except String Json := do
     let context ← getNats actualJson "context"
     let operations ← actualOps.toList.mapM decodeOperation
     pure ({ heads, view, context, operations } : Publication.State)
-  let after := Publication.charged closure known afterState.operations
-  let beforeSize := Publication.chargeSize closure known operations size
-  let afterSize := Publication.chargeSize closure known afterState.operations size
+  let after := Publication.charged cs known afterState.operations
+  let afterBytes := Publication.chargedBytes cs known afterState.operations size
   let encodeFile (f : Publication.File) := Json.mkObj [
     ("path", toJson f.path), ("object", toJson f.object)]
   return Json.mkObj [
     ("ok", toJson true),
     ("files", Json.arr (before.map encodeFile).toArray),
     ("fileCount", toJson (Publication.fileCount before)),
-    ("bytes", toJson (Publication.byteCount beforeSize before)),
-    ("fits", toJson (Publication.fits beforeSize limits before)),
-    ("maySend", toJson (Publication.maySend beforeSize limits ⟨identity, before⟩ approval)),
-    ("applies", toJson (Publication.applyCleanup closure known expected state selected fresh
+    ("bytes", toJson beforeBytes),
+    ("fits", toJson (Publication.fits limits (Publication.fileCount before) beforeBytes)),
+    ("maySend", toJson (Publication.maySend limits ⟨identity, before, beforeBytes⟩ approval)),
+    ("applies", toJson (Publication.applyCleanup cs known expected state selected fresh
       actual).isSome),
     ("parents", toJson (afterState.operations.map (fun op => (op.id, op.parents)))),
     ("intentional", nats (Publication.protectedRoots operations)),
+    ("pending", nats (Publication.pending cs known operations)),
     ("afterFiles", Json.arr (after.map encodeFile).toArray),
     ("afterFileCount", toJson (Publication.fileCount after)),
-    ("afterBytes", toJson (Publication.byteCount afterSize after)),
-    ("afterFits", toJson (Publication.fits afterSize limits after)),
+    ("afterBytes", toJson afterBytes),
+    ("afterFits", toJson (Publication.fits limits (Publication.fileCount after) afterBytes)),
     ("afterView", nats afterState.view),
     ("afterIntentional", nats (Publication.protectedRoots afterState.operations))]
 

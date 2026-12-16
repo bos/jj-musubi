@@ -1,10 +1,11 @@
 //! Publication budgets for recovery history, inspection, exact approval, and cleanup.
 //!
-//! `intent` interprets immutable jj transaction facts; `content` walks raw object closures.
-//! `accounting` combines those inputs into exact reports and owns its reusable caches.
+//! `intent` interprets immutable jj transaction facts; `content` compares raw trees.
+//! `accounting` finds the pending commits and combines those inputs into exact reports.
 //! `offers` records attempted publications; `approval` accepts one exact report token.
 //! `cleanup` prepares and verifies transactional removal of never-offered recovery history.
-//! Native fixtures pin jj's intent boundary; `Musubi.Publication` specifies set accounting.
+//! Native fixtures pin jj's intent boundary; `Musubi.Publication` and `Musubi.PublicationDelta`
+//! specify what is counted.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -57,8 +58,6 @@ use content::ContentGraph;
 use intent::Intent;
 
 #[cfg(test)]
-use content::Closure;
-#[cfg(test)]
 use content::FileVersion;
 #[cfg(test)]
 use intent::view_roots;
@@ -69,6 +68,8 @@ struct Checkpoint {
     operation: Operation,
     required: BTreeSet<CommitId>,
     intentional: BTreeSet<CommitId>,
+    /// The intentional versions' nearest intentional predecessors, as it records them.
+    predecessors: BTreeMap<CommitId, Vec<CommitId>>,
 }
 
 impl NodeRepo {
@@ -139,7 +140,7 @@ impl NodeRepo {
         ContentGraph::new(self.loader.store(), &self.repo_path).commits(roots)
     }
 
-    /// Account for immutable recovery history, extending the accepted-basis cache as needed.
+    /// Count what the pending commits of `ops` add beyond what the hub has at `base`.
     pub fn publication_report(
         &mut self,
         ops: &[CanonicalOp],
@@ -206,13 +207,39 @@ impl NodeRepo {
         Intent::new(self).selections(op, view)
     }
 
-    fn publication_files(
+    /// Every version in every raw side of `id`'s tree, and of jj's merge of its parents'.
+    fn publication_trees(
         &self,
-        roots: impl IntoIterator<Item = CommitId>,
-        known: &Closure,
-        intentional: &Closure,
-    ) -> Result<BTreeSet<FileVersion>, NodeError> {
-        ContentGraph::new(self.loader.store(), &self.repo_path).files(roots, known, intentional)
+        id: &CommitId,
+    ) -> Result<(BTreeSet<FileVersion>, BTreeSet<FileVersion>), NodeError> {
+        let graph = ContentGraph::new(self.loader.store(), &self.repo_path);
+        let commit = self.loader.store().get_commit(id)?;
+        let all = |sides| graph.added(sides, BTreeSet::new(), BTreeSet::new());
+        let tree = all(content::sides(commit.tree_ids()))?.versions;
+        let base = match commit.parent_ids() {
+            [] => BTreeSet::new(),
+            [parent] => {
+                all(content::sides(
+                    self.loader.store().get_commit(parent)?.tree_ids(),
+                ))?
+                .versions
+            }
+            _ => {
+                let repo = self.repo_at(&self.local_heads()?[0])?;
+                let base = pollster::FutureExt::block_on(commit.parent_tree(repo.index()))?;
+                all(content::sides(base.tree_ids()))?.versions
+            }
+        };
+        Ok((tree, base))
+    }
+
+    /// Whether jj's index at the basis has `id`, and the versions of its change visible there.
+    fn publication_basis(
+        &self,
+        base: &CanonicalOp,
+        id: &CommitId,
+    ) -> Result<(bool, BTreeSet<CommitId>), NodeError> {
+        accounting::basis(self, base, id)
     }
 
     fn publication_content_bytes(&self, file: &FileVersion) -> Result<u64, NodeError> {

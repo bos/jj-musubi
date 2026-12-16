@@ -129,7 +129,8 @@ impl ModelCleanup {
             let view = node.canonical.read_view(&op.view_id).unwrap();
             json!({"id":i + 1, "parents":[], "snapshot":op.metadata.is_snapshot,
                 "frozen":node.publication_intentional(id, &op, &view).unwrap().iter().map(&index).collect::<Vec<_>>(),
-                "writes":[], "selections":[], "required":node.publication_commit_closure(node.required_commits(std::slice::from_ref(id)).unwrap()).unwrap().iter().map(&index).collect::<Vec<_>>()})
+                "writes":writes_json(&op, &view, false, &index), "selections":[],
+                "required":node.publication_commit_closure(node.required_commits(std::slice::from_ref(id)).unwrap()).unwrap().iter().map(&index).collect::<Vec<_>>()})
         }).collect();
         let mut request = self.request.clone();
         request["actual"] = json!({"heads":[1], "view":view_roots(&current).iter().map(&index).collect::<Vec<_>>(),
@@ -212,6 +213,27 @@ impl ModelCleanup {
     }
 }
 
+/// An operation's writes as the model takes them: the commit, whether it is a working-copy tip,
+/// and the versions jj recorded it was written from.
+fn writes_json(
+    op: &Operation,
+    view: &View,
+    checkpoint: bool,
+    index: &impl Fn(&CommitId) -> usize,
+) -> Vec<serde_json::Value> {
+    op.commit_predecessors
+        .iter()
+        .flatten()
+        .map(|(id, previous)| {
+            json!({
+                "commit": index(id),
+                "workspaceTip": !checkpoint && view.wc_commit_ids.values().any(|wc| wc == id),
+                "previous": previous.iter().map(index).collect::<Vec<_>>(),
+            })
+        })
+        .collect()
+}
+
 fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
     let heads = node.canonical_heads().unwrap();
     let base = node
@@ -278,61 +300,53 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
                 }
             }
         }
-        let writes: Vec<_> = op
-            .commit_predecessors
-            .iter()
-            .flatten()
-            .map(|(id, previous)| {
-                (
-                    id.clone(),
-                    !checkpoint && view.wc_commit_ids.values().any(|wc| wc == id),
-                    !previous.is_empty(),
-                )
-            })
-            .collect();
-        let required = node
-            .publication_commit_closure(node.required_commits(std::slice::from_ref(id)).unwrap())
-            .unwrap();
+        let required = node.required_commits(std::slice::from_ref(id)).unwrap();
         commits.extend(required.iter().cloned());
         commits.extend(history.iter().cloned());
-        commits.extend(writes.iter().map(|w| w.0.clone()));
         let parents: Vec<_> = op
             .parents
             .iter()
             .map(|p| op_index(&CanonicalOp(p.clone())))
             .collect();
-        facts.push((automatic, frozen, history, writes, required, parents));
+        facts.push((
+            automatic, frozen, history, op, view, checkpoint, required, parents,
+        ));
     }
+    // Every commit the model reads about: those named, their ancestors, and the versions of
+    // their changes visible at the basis, with theirs.
+    let mut commits = node.publication_commit_closure(commits).unwrap();
+    let basis: HashMap<_, _> = commits
+        .iter()
+        .map(|id| (id.clone(), node.publication_basis(&base, id).unwrap()))
+        .collect();
+    commits.extend(
+        node.publication_commit_closure(basis.values().flat_map(|(_, v)| v.iter().cloned()))
+            .unwrap(),
+    );
     let commits: Vec<_> = commits.into_iter().collect();
     let index = |id: &CommitId| commits.iter().position(|c| c == id).unwrap();
-    let closures: Vec<_> = commits
+    let trees: Vec<_> = commits
         .iter()
-        .map(|id| {
-            node.publication_files([id.clone()], &Closure::default(), &Closure::default())
-                .unwrap()
-        })
+        .map(|id| node.publication_trees(id).unwrap())
         .collect();
-    let objects: Vec<_> = closures
-        .iter()
-        .flatten()
+    let every = || {
+        trees
+            .iter()
+            .flat_map(|(tree, base)| tree.iter().chain(base))
+    };
+    let objects: Vec<_> = every()
         .map(|file| file.id.clone())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let paths: Vec<_> = closures
-        .iter()
-        .flatten()
+    let paths: Vec<_> = every()
         .map(|file| file.path.clone())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
     let mut sizes = vec![0; objects.len()];
     for (i, id) in objects.iter().enumerate() {
-        let file = closures
-            .iter()
-            .flatten()
-            .find(|file| file.id == *id)
-            .unwrap();
+        let file = every().find(|file| file.id == *id).unwrap();
         sizes[i] = node.publication_content_bytes(file).unwrap();
     }
     let file_json = |file: &FileVersion| {
@@ -341,15 +355,41 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
             "object": objects.iter().position(|id| id == &file.id).unwrap(),
         })
     };
-    let operations: Vec<_> = facts.into_iter().enumerate().map(|(i, (snapshot, frozen, history, writes, required, parents))| json!({
-        "id": op_index(&ops[i]),
-        "parents": parents,
-        "frozen": frozen.map(|roots| roots.iter().map(&index).collect::<Vec<_>>()),
-        "snapshot": snapshot,
-        "writes": writes.iter().map(|(id, tip, rewritten)| json!({"commit": index(id), "workspaceTip": tip, "rewritten": rewritten})).collect::<Vec<_>>(),
-        "selections": history.iter().map(&index).collect::<Vec<_>>(),
-        "required": required.iter().map(&index).collect::<Vec<_>>(),
-    })).collect();
+    let store = node.loader.store().clone();
+    let commit_rows: Vec<_> = commits
+        .iter()
+        .zip(&trees)
+        .map(|(id, (tree, base_tree))| {
+            let commit = store.get_commit(id).unwrap();
+            let versions = basis.get(id).map(|(_, v)| v.clone()).unwrap_or_else(|| {
+                node.publication_basis(&base, id).unwrap().1
+            });
+            json!({
+                "tree": tree.iter().map(&file_json).collect::<Vec<_>>(),
+                "base": base_tree.iter().map(&file_json).collect::<Vec<_>>(),
+                "parents": commit.parent_ids().iter().map(&index).collect::<Vec<_>>(),
+                "ancestors": node.publication_commit_closure([id.clone()]).unwrap().iter().map(&index).collect::<Vec<_>>(),
+                "known": versions.iter().map(&index).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let operations: Vec<_> = facts
+        .into_iter()
+        .enumerate()
+        .map(
+            |(i, (snapshot, frozen, history, op, view, checkpoint, required, parents))| {
+                json!({
+                    "id": op_index(&ops[i]),
+                    "parents": parents,
+                    "frozen": frozen.map(|roots| roots.iter().map(&index).collect::<Vec<_>>()),
+                    "snapshot": snapshot,
+                    "writes": writes_json(&op, &view, checkpoint, &index),
+                    "selections": history.iter().map(&index).collect::<Vec<_>>(),
+                    "required": required.iter().map(&index).collect::<Vec<_>>(),
+                })
+            },
+        )
+        .collect();
     let selected_ids: Vec<_> = ops
         .iter()
         .enumerate()
@@ -370,7 +410,7 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
             .unwrap()
     });
     let request = json!({
-        "op":"publication", "commits": closures.iter().map(|files| files.iter().map(&file_json).collect::<Vec<_>>()).collect::<Vec<_>>(),
+        "op":"publication", "commits": commit_rows,
         "sizes":sizes, "operations":operations, "known":known.iter().map(&index).collect::<Vec<_>>(),
         "view": view.iter().map(&index).collect::<Vec<_>>(), "selected":selected_ids,
         "maxFiles":actual.limits.files, "maxBytes":actual.limits.bytes,
@@ -398,6 +438,17 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
             .collect::<BTreeSet<_>>()
     };
     assert_eq!(decode_files(&reply["files"]), actual.content);
+    let model_pending: BTreeSet<_> = reply["pending"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| commits[id.as_u64().unwrap() as usize].clone())
+        .collect();
+    assert_eq!(
+        model_pending,
+        accounting::pending(node, &ops, &base).unwrap(),
+        "jj's index must find the pending commits the model does"
+    );
     let intentional: BTreeSet<_> = reply["intentional"]
         .as_array()
         .unwrap()
@@ -417,7 +468,8 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
         assert!(node.publication_kept_versions(&ops).is_err());
     }
     let mut approved = request.clone();
-    approved["approval"] = json!({"identity":actual.token.as_bytes(), "extra":reply["files"]});
+    approved["approval"] =
+        json!({"identity":actual.token.as_bytes(), "extra":reply["files"], "bytes":reply["bytes"]});
     assert_eq!(oracle.call(&approved)["maySend"], true);
     let mut old_approval = approved.clone();
     old_approval["approval"]["identity"] = json!([999]);
@@ -536,8 +588,9 @@ fn snapshot_bytes_are_unique_and_intentional_commits_are_exempt() {
     let aliases = report(&mut node);
     assert_eq!(aliases.files.len(), 1);
     assert_eq!(
-        aliases.bytes, 0,
-        "a new path reuses intentional content bytes"
+        aliases.bytes,
+        "same contents".len() as u64,
+        "a copy of content that stays where it was costs its bytes"
     );
     compare_model(&mut node, &[]);
     repo.jj(&["bookmark", "create", "saved", "-r", "@"]);
@@ -554,6 +607,154 @@ fn snapshot_bytes_are_unique_and_intentional_commits_are_exempt() {
         "automatically moving that bookmark does not approve later content"
     );
     compare_model(&mut node, &[]);
+}
+
+#[test]
+fn a_move_costs_paths_but_no_bytes_and_restoring_old_content_by_hand_counts() {
+    let env = TestEnv::new();
+    let repo = env.init_repo("alpha");
+    let mut node = start(&repo);
+    repo.write_file("data/big", "large committed contents");
+    repo.write_file("gone", "deleted long ago");
+    repo.jj(&["commit", "-m", "Data"]);
+    fs::remove_file(repo.path().join("gone")).unwrap();
+    repo.jj(&["commit", "-m", "Delete"]);
+    // The hub has all of it, as after a sync.
+    node.settle().unwrap();
+    let synced = node.canonical_heads().unwrap();
+    fs::write(
+        repo.repo_path().join("musubi/accepted_base"),
+        synced[0].0.hex(),
+    )
+    .unwrap();
+    fs::create_dir(repo.path().join("moved")).unwrap();
+    fs::rename(repo.path().join("data/big"), repo.path().join("moved/big")).unwrap();
+    repo.jj(&["status"]);
+    let moved = report(&mut node);
+    assert_eq!(
+        moved
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.bytes))
+            .collect::<Vec<_>>(),
+        [("moved/big", 0)],
+        "a moved file is a new path to content its parent had"
+    );
+    compare_model(&mut node, &[]);
+    repo.write_file("gone", "deleted long ago");
+    repo.jj(&["status"]);
+    let restored = report(&mut node);
+    assert!(
+        restored
+            .files
+            .iter()
+            .any(|f| f.path == "gone" && f.bytes == "deleted long ago".len() as u64),
+        "content restored by hand counts, though history once had it"
+    );
+    compare_model(&mut node, &[]);
+}
+
+/// A merge working copy's tree has what jj made by merging its parents' files, which neither
+/// parent has: that isn't charged, though an edit made on top of it is.
+#[test]
+fn what_jj_merges_in_a_merge_working_copy_is_not_charged() {
+    let env = TestEnv::new();
+    let repo = env.init_repo("alpha");
+    let mut node = start(&repo);
+    repo.write_file("f", "1\n2\n3\n4\n5\n");
+    repo.jj(&["commit", "-m", "Base"]);
+    repo.jj(&["bookmark", "create", "base", "-r", "@-"]);
+    repo.write_file("f", "one\n2\n3\n4\n5\n");
+    repo.jj(&["commit", "-m", "A"]);
+    repo.jj(&["bookmark", "create", "a", "-r", "@-"]);
+    repo.jj(&["new", "base"]);
+    repo.write_file("f", "1\n2\n3\n4\nfive\n");
+    repo.jj(&["commit", "-m", "B"]);
+    repo.jj(&["bookmark", "create", "b", "-r", "@-"]);
+    repo.jj(&["new", "a", "b"]);
+    assert_eq!(
+        fs::read_to_string(repo.path().join("f")).unwrap(),
+        "one\n2\n3\n4\nfive\n"
+    );
+    let merged = report(&mut node);
+    assert!(merged.files.is_empty(), "{:?}", merged.files);
+    compare_model(&mut node, &[]);
+    repo.write_file("g", "edited on the merge");
+    repo.jj(&["status"]);
+    let edited = report(&mut node);
+    assert_eq!(
+        edited
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect::<Vec<_>>(),
+        ["g"]
+    );
+    compare_model(&mut node, &[]);
+}
+
+/// Pending commits are found through jj's index at the accepted basis, which must hold
+/// exactly what musubi sends for the operations up to it: every commit they refer to, and
+/// those commits' ancestors. jj builds that index itself, so a jj release could change it.
+#[test]
+fn jjs_index_at_an_operation_is_what_the_operations_up_to_it_refer_to() {
+    let env = TestEnv::new();
+    let repo = env.init_repo("alpha");
+    let mut node = start(&repo);
+    repo.write_file("a", "one");
+    repo.jj(&["commit", "-m", "One"]);
+    repo.write_file("a", "two");
+    repo.jj(&["describe", "-m", "Two"]);
+    repo.jj(&["abandon", "@-"]);
+    repo.jj(&["undo"]);
+    repo.write_file("b", "three");
+    repo.jj(&["new", "-m", "Three"]);
+    let restore = repo.jj(&[
+        "op",
+        "log",
+        "--no-graph",
+        "-T",
+        "id.short() ++ \"\\n\"",
+        "-n",
+        "4",
+    ]);
+    let restore = restore.lines().last().unwrap().to_owned();
+    repo.jj(&["op", "restore", &restore]);
+    repo.write_file("c", "four");
+    repo.jj(&["status"]);
+    node.settle().unwrap();
+    let heads = node.canonical_heads().unwrap();
+    let all_ops = node.canonical.ancestors_until(&heads, |_| false).unwrap();
+    let root = node.loader.store().root_commit_id().clone();
+    let mut universe = node
+        .publication_commit_closure(node.required_commits(&all_ops).unwrap())
+        .unwrap();
+    universe.remove(&root);
+    let mut checked = 0;
+    for id in &all_ops {
+        let Some(local) = node.local_of(id) else {
+            continue;
+        };
+        let upto = node
+            .canonical
+            .ancestors_until(std::slice::from_ref(id), |_| false)
+            .unwrap();
+        let sent = node
+            .publication_commit_closure(node.required_commits(&upto).unwrap())
+            .unwrap();
+        let index = node.repo_at(&local).unwrap();
+        for commit in &universe {
+            assert_eq!(
+                index.index().has_id(commit).block_on().unwrap(),
+                sent.contains(commit),
+                "commit {} at operation {}",
+                commit.hex(),
+                local.0.hex()
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked > 5, "only {checked} operations have local images");
 }
 
 #[test]
@@ -1399,9 +1600,7 @@ fn raw_tree_walk_includes_directory_sides_of_file_directory_conflicts() {
     repo.jj(&["new", file.trim(), dir.trim()]);
     let node = start(&repo);
     let current = CommitId::try_from_hex(commit_id(&repo, "@").trim()).unwrap();
-    let files = node
-        .publication_files([current], &Closure::default(), &Closure::default())
-        .unwrap();
+    let (files, _) = node.publication_trees(&current).unwrap();
     assert!(
         files
             .iter()

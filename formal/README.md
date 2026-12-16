@@ -28,7 +28,8 @@ other terms are those of [design.md, "Vocabulary"](../docs/internals/design.md#v
   are, and the promises users are made of it (`Musubi/Realize.lean`; [design.md,
   "Translation"](../docs/internals/design.md#translation)).
 - [Snapshot publication budgets](#snapshot-publication-budgets), exact approval and cleanup of
-  selected unpublished operations (`Musubi/Publication.lean`; [design.md, "Snapshot publication
+  selected unpublished operations (`Musubi/PublicationDelta.lean`, `Musubi/Publication.lean`;
+  [design.md, "Snapshot publication
   budgets"](../docs/internals/design.md#snapshot-publication-budgets)).
 
 The models of chunked transfers, per-machine refs, presence, copies, workspace names, snapshot
@@ -114,7 +115,8 @@ deleted with them. Rebuilding one on `Exec` is a separate project.
 | `Musubi/Copies.lean` | Copy identity, moves, duplicates, and recovery at the durable write boundaries of leave, join and a fresh join. |
 | `Musubi/Names.lean` | The candidate prefixes a machine's workspaces can be shown under, and the first one free. |
 | `Musubi/Identity.lean` | Names copies record (`musubi.name`), how long each has held its name, and the names a machine shows the copies present under, with `#guard` tests of them. |
-| `Musubi/Publication.lean` | Cumulative snapshot accounting, exact approval, selected operation cleanup, and checks of the prepared result before installation. |
+| `Musubi/PublicationDelta.lean` | What pending commits add: each one's versions new against its parents, their merge and its earlier versions, the safety of charging only those, and how that compares with the definition it replaced. |
+| `Musubi/Publication.lean` | Pending commits, priors and intentional versions from jj's operation facts, exact approval, selected operation cleanup, and checks of the prepared result before installation. |
 | `Musubi/OpHeads.lean` | What musubi decides about op heads it moves, as a pure function for the oracle and the code: `same` (`plan::same`); and what it reads of operations. |
 | `Musubi/OpHeadsJson.lean` | The oracle's `opHeads` request. |
 | `Musubi/OpHeadsRace.lean` | A small model of the op heads among jj commands, `jj op abandon`, `jj op integrate` and musubi's moves, and its theorems. |
@@ -822,30 +824,49 @@ jj's merges as a table each request carries, and the oracle answers refs request
 
 ## Snapshot publication budgets
 
-`Publication.lean` counts the unique extra paths and content bytes that outgoing operation
-history adds, excluding files in commits the hub already knows and files of intentional
-commits, and decides whether a plan may be sent (`maySend`).
+`PublicationDelta.lean` says what pending commits add. A pending commit is one the outgoing
+operations retain that the hub doesn't have and that isn't intentional history. It adds the
+file versions of its tree that none of its parents' trees, jj's merge of them, or its earlier
+versions have: those its operations recorded it was rewritten from, and those of its change
+visible at the accepted basis. A version an intentional commit the hub lacks has at the same
+path isn't charged. Bytes count each object once, and not at all for an object a free parent
+or earlier version had where the commit no longer does, as a move leaves it.
 
-- `protected_not_charged`, `known_not_charged`, `protected_content_free`: no file of an
-  intentional or known commit is charged.
+- `coverage`: every version a retained commit has is charged, or a free commit has it, or jj's
+  merge of a pending commit's parents made it. `old_subset` and `extra_free` compare with the
+  definition this replaced, which subtracted every version free history had anywhere: it
+  charged nothing more apart from merge-made content, and the new one charges more only
+  versions free history had somewhere else.
+- `delta_mem_tree`: a charged version is in a pending commit's tree, so pruning the operations
+  that retain it clears it. `quiet_fits`: pending commits that add nothing are never held.
+  `delta_congr`: the charge reads only the pending commits, their parents, merged parents and
+  earlier versions, and the intentional commits' trees. `delta_mono`: fewer pending commits
+  or more intentional ones never charge more. `freeObjects_free`: a free object is one free
+  history has.
+
+`Publication.lean` derives the pending commits, earlier versions and intentional versions from
+jj's operation facts, and decides whether a plan may be sent (`maySend`).
+
+- `charged_coverage`: `coverage` holds for these, given the native contracts in `Native`.
+  `protected_not_pending`, `known_not_pending`: intentional and known commits aren't pending.
 - `changed_plan_held`: a plan over the limits cannot be sent under the approval of a different
   plan.
 - Cleanup freezes source intent, contracts operation parents with `Contract.cpar` and adds a
   checkpoint that references every intentional commit version. `cleanup_keeps_current_view`,
   `cleanup_keeps_context` and `cleanup_keeps_unselected` (a surviving operation keeps its
-  required commits and intent) say what stays. `cleanup_requires_intentional` and
-  `cleanup_keeps_intentional_files`: every intentional commit and its files are still
-  referenced. `survivor_parent_survives`, `survivor_ancestry`: contraction keeps survivor
-  ancestry.
+  required commits and intent) say what stays. `cleanup_requires_intentional`: every
+  intentional commit is still referenced. `survivor_parent_survives`, `survivor_ancestry`:
+  contraction keeps survivor ancestry.
 - `applyCleanup` installs a prepared result only if its checks pass: `stale_cleanup_refused`
   (the expected heads differ), `uncertain_cleanup_refused` (`intentKnown` is false), and
-  `installed_keeps_view_context`, `installed_keeps_intentional_files` for what it installs.
+  `installed_keeps_view_context`, `installed_keeps_intentional` for what it installs.
 
 The oracle evaluates these same definitions, with native jj fixtures comparing exact sets and
 applied effects; see [conformance](../docs/internals/conformance.md#snapshot-publication).
 
 An unknown native command record sets `intentKnown` false, which refuses cleanup and still allows
-exact publication approval. The full object closure, jj transaction facts, selected revision
-decoding, opaque canonical context and guarded physical identity mapping are native contracts,
+exact publication approval. The commits' trees, ancestry and versions visible at the basis, which
+commits jj's index at the basis holds, jj transaction facts, selected revision decoding, opaque
+canonical context and guarded physical identity mapping are native contracts,
 not theorems about jj. The convergence results require publication holds to be resolved,
 disabled or approved eventually; they do not prove progress through a deliberate hold.

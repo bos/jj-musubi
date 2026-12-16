@@ -48,6 +48,16 @@ pub enum PublicationError {
     UnreferencedIntent,
     #[error("the initial join's source history is missing")]
     MissingJoinSource,
+    /// jj's commit index couldn't be read.
+    #[error("cannot read jj's commit index: {0}")]
+    Index(String),
+    /// Outgoing work refers to a commit jj's index at the op heads lacks, so what it adds
+    /// can't be counted.
+    #[error(
+        "outgoing work refers to commit {0}, which jj's commit index lacks; run `jj debug \
+         reindex`"
+    )]
+    Unindexed(String),
     /// Encoding JSON that musubi itself built, which doesn't fail in practice.
     #[error("{0}")]
     Json(serde_json::Error),

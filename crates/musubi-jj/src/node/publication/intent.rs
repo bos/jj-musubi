@@ -6,10 +6,13 @@
 use std::collections::BTreeSet;
 use std::collections::HashSet;
 
+use futures::TryStreamExt as _;
 use jj_lib::backend::CommitId;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::op_store::Operation;
 use jj_lib::op_store::View;
+use jj_lib::repo::Repo as _;
+use jj_lib::revset::ResolvedRevsetExpression;
 use pollster::FutureExt as _;
 use serde::Deserialize;
 use serde::Serialize;
@@ -20,6 +23,7 @@ use super::content::ContentGraph;
 use crate::node::PublicationError;
 use crate::op_attrs::OpAttrs;
 use crate::op_id::CanonicalOp;
+use crate::op_id::LocalOp;
 
 pub const CHECKPOINT_ATTRIBUTE: &str = "musubi.publication-checkpoint";
 pub(crate) const INTENT_ATTRIBUTE: &str = "musubi.publication-intent";
@@ -301,7 +305,7 @@ impl<'a> Intent<'a> {
             .local_of(join)
             .ok_or(PublicationError::MissingJoinSource)?;
         let store = self.node.loader.op_store();
-        let mut stack = vec![source.0];
+        let mut stack = vec![source.0.clone()];
         let mut seen = HashSet::new();
         let mut roots = BTreeSet::new();
         let mut uncertain = vec![];
@@ -336,10 +340,56 @@ impl<'a> Intent<'a> {
             }
         }
         let view = self.node.canonical.read_operation_view(join)?;
-        let required = ContentGraph::new(self.node.loader.store(), &self.node.repo_path)
-            .commits(view_roots(&view))?;
-        roots.retain(|id| required.contains(id));
+        let roots = self.within(&source, roots, view_roots(&view))?;
         Ok((roots, uncertain))
+    }
+
+    /// Those of `roots` that `heads` reach, found through jj's index at `local`, which has
+    /// every commit the operations up to it refer to: walking the commits themselves would
+    /// read the whole history.
+    fn within(
+        &self,
+        local: &LocalOp,
+        roots: BTreeSet<CommitId>,
+        heads: BTreeSet<CommitId>,
+    ) -> Result<BTreeSet<CommitId>, NodeError> {
+        let repo = self.node.repo_at(local)?;
+        let index = repo.index();
+        let has = |id: &CommitId| {
+            index
+                .has_id(id)
+                .block_on()
+                .map_err(|err| PublicationError::Index(err.to_string()))
+        };
+        let mut indexed = vec![];
+        for id in &heads {
+            if !has(id)? {
+                // Not as jj records it: walk the commits instead.
+                let required = ContentGraph::new(self.node.loader.store(), &self.node.repo_path)
+                    .commits(heads)?;
+                return Ok(roots
+                    .into_iter()
+                    .filter(|id| required.contains(id))
+                    .collect());
+            }
+            indexed.push(id.clone());
+        }
+        let mut candidates = vec![];
+        for id in roots {
+            if has(&id)? {
+                candidates.push(id);
+            }
+        }
+        let expression = ResolvedRevsetExpression::commits(candidates)
+            .intersection(&ResolvedRevsetExpression::commits(indexed).ancestors());
+        let found: Vec<CommitId> = expression
+            .evaluate_unoptimized(repo.as_ref(), &[])
+            .map_err(|err| PublicationError::Index(err.to_string()))?
+            .stream()
+            .try_collect()
+            .block_on()
+            .map_err(|err| PublicationError::Index(err.to_string()))?;
+        Ok(found.into_iter().collect())
     }
 
     #[cfg(test)]

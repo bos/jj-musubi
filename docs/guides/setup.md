@@ -54,6 +54,14 @@ the hub hasn't answered by the time a machine stops waiting, the command says so
 keeps trying; `musubi status` shows how it goes. See
 [A busy hub](../troubleshooting.md#a-busy-hub).
 
+As a rule of thumb, give the hub's machine about 350 bytes of available memory for each object
+in the repo's history, so 3.5 GB for 10 million objects. In a copy of the repo, `git --git-dir
+"$(jj git root)" count-objects -v` shows the count as `in-pack`. Once the hub has the history, it
+repacks it and writes a bitmap index, which makes clones fast, and needs that memory to do so.
+A hub short of it, by `free`'s `available` column or its service's memory limit, skips the
+repack and tries again later. It keeps working, but each `clone` or `join` that needs the whole
+history is slower. Give the machine more memory, and the hub repacks on its own.
+
 ## Connect over ssh
 
 The hub may not know the hostname under which other machines can reach it (e.g. if you're

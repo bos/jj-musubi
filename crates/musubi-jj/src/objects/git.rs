@@ -33,6 +33,7 @@ use super::bundle::BundleWriter;
 use super::bundle::PackRecord;
 use super::bundle::Record;
 use super::git_extras::CommitExtras;
+use super::memory;
 use super::power;
 use crate::files;
 use crate::git_command::GitError;
@@ -64,6 +65,14 @@ const BITMAP_AFTER: u64 = 10_000;
 
 /// How long a hub without a bitmap index waits before looking into writing one again.
 const BITMAP_RETRY: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// What `git gc --auto` would find to do. Too many packs make git repack everything, which
+/// holds a record of each object in memory; too many loose objects, only them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Due {
+    packs: bool,
+    loose: bool,
+}
 
 /// Why a repository lacks history that musubi would need to send: everything an operation
 /// requires, which the hub accepts only whole.
@@ -292,12 +301,23 @@ impl GitObjects {
     /// never deletes an object, reachable or not: jj's `refs/jj/keep` refs need not cover
     /// every commit an operation refers to, and a hub's refs cover only its head. git may
     /// finish in the background. On battery it waits for an import on mains power.
+    ///
+    /// A hub short of the memory to repack everything, as too many packs make git do, leaves
+    /// that for a later import (see `memory::repack_fits`), as it does writing a bitmap
+    /// index. It still gathers up loose objects, which takes little.
     pub fn maintain(&self, hub: bool) -> Result<(), ObjectError> {
-        // Asked last: on macOS, it starts a process.
-        if !self.gc_due(hub) || power::on_battery() {
+        let due = self.gc_due(hub);
+        if (!due.packs && !due.loose) || power::on_battery() {
             return Ok(());
         }
-        self.gc_auto(hub)
+        let mut repack = true;
+        if hub && due.packs && !self.repack_fits_memory() {
+            if !due.loose {
+                return Ok(());
+            }
+            repack = false;
+        }
+        self.gc_auto(hub, repack)
     }
 
     /// Whether `git gc --auto` would find work, by git's own measures, so that git starts
@@ -305,9 +325,12 @@ impl GitObjects {
     /// `gc.auto` loose objects, which git estimates from `objects/17`, one of the 256
     /// directories they spread across. A hub's `gc.auto` is git's default, as
     /// [`Self::gc_auto`] sets it. Where the config can't be read, git decides.
-    fn gc_due(&self, hub: bool) -> bool {
+    fn gc_due(&self, hub: bool) -> Due {
         let Ok(repo) = gix::open(self.git_dir()) else {
-            return true;
+            return Due {
+                packs: false,
+                loose: true,
+            };
         };
         let config = repo.config_snapshot();
         let threshold = if hub {
@@ -316,7 +339,7 @@ impl GitObjects {
             config.integer("gc.auto").unwrap_or(GC_AUTO)
         };
         if threshold <= 0 {
-            return false;
+            return Due::default();
         }
         let objects = self.git_dir().join("objects");
         let entries = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
@@ -330,9 +353,7 @@ impl GitObjects {
                     && !path.with_extension("keep").exists()
             })
             .count();
-        if pack_limit > 0 && i64::try_from(packs).unwrap_or(i64::MAX) > pack_limit {
-            return true;
-        }
+        let packs = pack_limit > 0 && i64::try_from(packs).unwrap_or(i64::MAX) > pack_limit;
         let loose = entries(&objects.join("17"))
             .filter(|entry| {
                 let name = entry.file_name();
@@ -340,11 +361,31 @@ impl GitObjects {
                 name.len() == 38 && name.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
             })
             .count();
-        i64::try_from(loose).unwrap_or(i64::MAX) > (threshold + 255) / 256
+        Due {
+            packs,
+            loose: i64::try_from(loose).unwrap_or(i64::MAX) > (threshold + 255) / 256,
+        }
     }
 
-    fn gc_auto(&self, hub: bool) -> Result<(), ObjectError> {
+    /// Whether a `git gc` seems to be running here: a `gc.pid` lock under 12 hours old. git
+    /// takes a lock over after that, or sooner where its process is gone, which this doesn't
+    /// check, so use it only where a wrong answer costs nothing: a message.
+    fn gc_running(&self) -> bool {
+        fs::metadata(self.git_dir().join("gc.pid"))
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|at| {
+                at.elapsed()
+                    .is_ok_and(|age| age < std::time::Duration::from_secs(12 * 3600))
+            })
+    }
+
+    /// Runs `git gc --auto`. With `repack` false, a number of packs past `gc.autoPackLimit`
+    /// doesn't make it repack them all.
+    fn gc_auto(&self, hub: bool, repack: bool) -> Result<(), ObjectError> {
         let mut args = NEVER_PRUNE.to_vec();
+        if !repack {
+            args.extend(["-c", "gc.autoPackLimit=0"]);
+        }
         let gc_auto = format!("gc.auto={GC_AUTO}");
         if hub {
             // Much of a hub's history is unreachable to git: keep it in a cruft pack rather
@@ -449,10 +490,21 @@ impl GitObjects {
             return Ok(());
         }
         fs::write(&checked, b"")?;
-        if self.packed_objects()? >= BITMAP_AFTER {
+        let objects = self.packed_objects()?;
+        if objects >= BITMAP_AFTER
+            && memory::repack_fits(self.git_dir(), objects, self.gc_running())
+        {
             self.gc_for_bitmap()?;
         }
         Ok(())
+    }
+
+    /// Whether the machine has the memory for a full repack of what the repository holds. Where
+    /// the packs can't be counted, it does.
+    fn repack_fits_memory(&self) -> bool {
+        self.packed_objects().map_or(true, |objects| {
+            memory::repack_fits(self.git_dir(), objects, self.gc_running())
+        })
     }
 
     fn has_bitmap(&self) -> Result<bool, ObjectError> {
@@ -475,14 +527,29 @@ impl GitObjects {
         Ok(false)
     }
 
-    /// How many objects the repository's packs hold.
+    /// How many objects the repository's packs hold, from the object count that ends the
+    /// fan-out table at the start of each pack's index, without starting git or walking
+    /// anything: a thousand-pack repository takes a thousand small reads.
     fn packed_objects(&self) -> Result<u64, ObjectError> {
-        let output = self.run(&["count-objects", "-v"], None)?;
-        Ok(String::from_utf8_lossy(&output)
-            .lines()
-            .find_map(|line| line.strip_prefix("in-pack: "))
-            .and_then(|count| count.trim().parse().ok())
-            .unwrap_or(0))
+        let dir = self.git_dir().join("objects/pack");
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(err) => return Err(err.into()),
+        };
+        let mut total = 0u64;
+        for entry in entries {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "idx") {
+                match pack_index_count(&path) {
+                    Ok(count) => total += count,
+                    // A gc finished meanwhile and took the pack away.
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
+        }
+        Ok(total)
     }
 
     /// Starts a full `git gc` that writes a bitmap index, without waiting for it. git's own
@@ -652,6 +719,29 @@ fn detach(command: &mut Command) {
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+}
+
+/// The number of objects a pack index lists: the last of the 256 cumulative counts at its
+/// start, after the 8-byte header of version 2 (version 1 has none). A file that isn't an
+/// index counts nothing: a pack being written, or a stray name.
+fn pack_index_count(path: &Path) -> io::Result<u64> {
+    use std::io::Read as _;
+
+    let mut head = [0u8; 8 + 256 * 4];
+    let mut file = fs::File::open(path)?;
+    // A short file has no table.
+    if file.read_exact(&mut head).is_err() {
+        return Ok(0);
+    }
+    let fanout = if head[..4] == [0xff, b't', b'O', b'c'] {
+        &head[8..]
+    } else {
+        &head[..256 * 4]
+    };
+    let last = &fanout[255 * 4..256 * 4];
+    Ok(u64::from(u32::from_be_bytes(
+        last.try_into().expect("4 bytes"),
+    )))
 }
 
 /// `fetch.unpackLimit`'s default: received packs with fewer objects are unpacked.
@@ -1221,7 +1311,7 @@ mod tests {
         run(&["init", "--quiet"]);
         let git_dir = dir.path().join(".git");
         let objects = GitObjects::new(Path::new("git"), &git_dir);
-        assert!(!objects.gc_due(false));
+        assert_eq!(objects.gc_due(false), Due::default());
         // git estimates loose objects from one directory of the 256: here, more than 2 in it
         // stand for more than 512.
         run(&["config", "gc.auto", "512"]);
@@ -1230,24 +1320,93 @@ mod tests {
         for name in ["0".repeat(38), "1".repeat(38), "not-an-object".to_owned()] {
             fs::write(seventeen.join(name), "").unwrap();
         }
-        assert!(!objects.gc_due(false));
+        assert_eq!(objects.gc_due(false), Due::default());
         fs::write(seventeen.join("2".repeat(38)), "").unwrap();
-        assert!(objects.gc_due(false));
+        // Loose objects alone want no full repack.
+        assert_eq!(
+            objects.gc_due(false),
+            Due {
+                packs: false,
+                loose: true
+            }
+        );
         // A hub's own `gc.auto` gives way to git's default.
-        assert!(!objects.gc_due(true));
+        assert_eq!(objects.gc_due(true), Due::default());
         run(&["config", "gc.auto", "0"]);
-        assert!(!objects.gc_due(false));
+        assert_eq!(objects.gc_due(false), Due::default());
         // Packs past `gc.autoPackLimit`, unless kept.
         fs::remove_dir_all(&seventeen).unwrap();
         run(&["config", "--unset", "gc.auto"]);
         run(&["config", "gc.autoPackLimit", "1"]);
         let packs = git_dir.join("objects/pack");
         fs::write(packs.join("pack-a.pack"), "").unwrap();
-        assert!(!objects.gc_due(false));
+        assert_eq!(objects.gc_due(false), Due::default());
         fs::write(packs.join("pack-b.pack"), "").unwrap();
-        assert!(objects.gc_due(false));
+        assert_eq!(
+            objects.gc_due(false),
+            Due {
+                packs: true,
+                loose: false
+            }
+        );
         fs::write(packs.join("pack-b.keep"), "").unwrap();
-        assert!(!objects.gc_due(false));
+        assert_eq!(objects.gc_due(false), Due::default());
+    }
+
+    /// The objects in packs are counted from their indexes, as `git count-objects` counts them.
+    #[test]
+    fn packed_objects_are_counted_from_the_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = init(dir.path());
+        run(&["init", "--quiet"]);
+        let git_dir = dir.path().join(".git");
+        let objects = GitObjects::new(Path::new("git"), &git_dir);
+        // Nothing packed yet.
+        assert_eq!(objects.packed_objects().unwrap(), 0);
+        for i in 0..5 {
+            fs::write(dir.path().join(format!("f{i}")), format!("file {i}\n")).unwrap();
+        }
+        run(&["add", "."]);
+        run(&["commit", "--quiet", "-m", "five files"]);
+        run(&["repack", "--quiet", "-a", "-d"]);
+        // Five blobs, a tree and a commit.
+        assert_eq!(objects.packed_objects().unwrap(), 7);
+        let counted = run(&["count-objects", "-v"]);
+        assert!(counted.contains("in-pack: 7"), "{counted}");
+        // A second pack adds to it.
+        fs::write(dir.path().join("more"), "more\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "--quiet", "-m", "more"]);
+        run(&["repack", "--quiet", "-d"]);
+        assert_eq!(objects.packed_objects().unwrap(), 10);
+        let counted = run(&["count-objects", "-v"]);
+        assert!(counted.contains("in-pack: 10"), "{counted}");
+    }
+
+    #[test]
+    fn a_pack_index_of_either_version_has_its_count_at_the_end_of_its_fan_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let fanout = |last: u32| -> Vec<u8> {
+            let mut table = vec![0u8; 256 * 4];
+            table[255 * 4..].copy_from_slice(&last.to_be_bytes());
+            table
+        };
+        let v2 = dir.path().join("v2.idx");
+        let mut bytes = vec![0xff, b't', b'O', b'c', 0, 0, 0, 2];
+        bytes.extend(fanout(12_700_000));
+        fs::write(&v2, &bytes).unwrap();
+        assert_eq!(pack_index_count(&v2).unwrap(), 12_700_000);
+        let v1 = dir.path().join("v1.idx");
+        // Its entries, 28 bytes for each object, follow, then two 20-byte checksums.
+        let mut bytes = fanout(7);
+        bytes.extend([0; 7 * 28 + 40]);
+        fs::write(&v1, bytes).unwrap();
+        assert_eq!(pack_index_count(&v1).unwrap(), 7);
+        // Too short to hold a table: nothing, as for a file being written.
+        let short = dir.path().join("short.idx");
+        fs::write(&short, [0xff, b't', b'O', b'c']).unwrap();
+        assert_eq!(pack_index_count(&short).unwrap(), 0);
+        assert!(pack_index_count(&dir.path().join("missing.idx")).is_err());
     }
 
     /// musubi's git runs no hooks: here, `gc --auto`'s `pre-auto-gc`, with a second pack
@@ -1288,7 +1447,48 @@ mod tests {
         fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
         // Not `maintain`, which on battery wouldn't run gc at all.
-        objects.gc_auto(false).unwrap();
+        objects.gc_auto(false, true).unwrap();
         assert!(!ran.exists(), "git ran the pre-auto-gc hook");
+    }
+
+    /// A hub that can't afford to repack everything still runs `gc --auto`, which then leaves
+    /// the packs be, however many.
+    #[test]
+    fn gc_without_a_repack_leaves_the_packs_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let objects = GitObjects::init_bare(
+            Path::new("git"),
+            &dir.path().join("repo.git"),
+            GitHash::Sha1,
+        )
+        .unwrap();
+        for (key, value) in [
+            ("gc.autoPackLimit", "1"),
+            ("gc.auto", "1"),
+            ("gc.autoDetach", "false"),
+        ] {
+            objects.run(&["config", key, value], None).unwrap();
+        }
+        let pack = dir.path().join("repo.git/objects/pack/pack");
+        for content in ["one", "two", "three"] {
+            let id = objects
+                .run(&["hash-object", "-w", "--stdin"], Some(content.into()))
+                .unwrap();
+            objects
+                .run(&["pack-objects", "-q", pack.to_str().unwrap()], Some(id))
+                .unwrap();
+        }
+        let packs = || {
+            fs::read_dir(dir.path().join("repo.git/objects/pack"))
+                .unwrap()
+                .flatten()
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "pack"))
+                .count()
+        };
+        assert_eq!(packs(), 3);
+        objects.gc_auto(false, false).unwrap();
+        assert_eq!(packs(), 3);
+        objects.gc_auto(false, true).unwrap();
+        assert_eq!(packs(), 1);
     }
 }

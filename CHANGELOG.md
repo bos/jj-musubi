@@ -227,6 +227,12 @@
 - When `musubi sync --outgoing` says cleanup is unavailable, it now names the operation that
   jj recorded too little of, and says to approve the work instead (#184).
 
+- A hub without the memory to repack a large repo's history skips the repack, logs "not
+  repacking" and tries again later, instead of pushing the machine into swap, where syncs timed
+  out (#184). Clones of that history are slower until the machine has the memory: about 350
+  bytes available for each object ([Choose the hub
+  machine](docs/guides/setup.md#choose-the-hub-machine)). Nothing to do on upgrading.
+
 ## 0.47.1
 
 This is the initial release.

@@ -110,6 +110,10 @@ If it goes on, check the hub's machine: whether `musubi hub` is running, what it
 a large repo needs memory and disk to match; see
 [Choose the hub machine](guides/setup.md#choose-the-hub-machine).
 
+If clones of a large repo are slow, look in the hub's log for "not repacking". It means the
+machine lacks the memory to repack the history, which the rule of thumb in that guide gives.
+Clones speed up once the machine has it, with nothing to do in musubi.
+
 ## The daemon
 
 Run `musubi daemon start` to resume background syncing, or `musubi daemon install` to start it now

@@ -28,8 +28,15 @@ if [ "$actual" != "$sha256" ]; then
     exit 1
 fi
 
+# GitHub's Windows images have 7z but no longer unzip.
 case $asset in
-    *.zip) unzip -q "$work/$asset" -d "$work/x" ;;
+    *.zip)
+        if command -v unzip >/dev/null; then
+            unzip -q "$work/$asset" -d "$work/x"
+        else
+            7z x -bso0 -bsp0 -o"$(native_path "$work/x")" "$(native_path "$work/$asset")"
+        fi
+        ;;
     *) tar -xzf "$work/$asset" -C "$work/x" ;;
 esac
 find "$work/x" -type f \( -name "$binary" -o -name "$binary.exe" \) -exec cp {} "$bin" \;

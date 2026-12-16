@@ -203,7 +203,8 @@ pub enum NodeError {
          applied the hive's latest operations here, so jj keeps working. {advice}"
     )]
     Unmergeable {
-        /// This machine's operations the hive doesn't have, newest first.
+        /// This machine's operations the hive doesn't have, newest first, but those musubi
+        /// wrote of its own accord (`is_musubi_operation`), never the ones to revert.
         ours: Vec<LocalOp>,
         /// The operation to revert: the newest of this machine's that the hive doesn't have
         /// whose revert lets jj merge the hive's operation, or failing one, the oldest whose
@@ -221,8 +222,8 @@ pub enum NodeError {
          fails, `jj op log` and a plain `jj op revert` included. {advice}"
     )]
     UnmergeableHeads {
-        /// The op heads that are this machine's own operations, not realizations, merges or
-        /// checkpoints, newest first.
+        /// The op heads that are this machine's own operations, not realizations, merges,
+        /// checkpoints or musubi's (`is_musubi_operation`), newest first.
         ours: Vec<LocalOp>,
         /// This machine's op head whose revert, on top of it, lets jj merge the others, if
         /// one is found.

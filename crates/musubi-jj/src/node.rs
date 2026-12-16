@@ -96,6 +96,31 @@ pub(crate) use view::RESERVED_WORKSPACES;
 /// The operation attribute naming the canonical operation a realization represents.
 pub const CANONICAL_ATTRIBUTE: &str = "musubi.canonical";
 
+/// How the description of every operation musubi writes of its own accord, rather than
+/// realizing another machine's, begins. No `jj` command describes an operation so, which is
+/// how [`is_musubi_operation`] tells them from the user's.
+const MUSUBI_DESCRIPTION_PREFIX: &str = "musubi: ";
+
+/// The description of an operation musubi writes of its own accord: `what` it does.
+pub fn musubi_description(what: impl std::fmt::Display) -> String {
+    format!("{MUSUBI_DESCRIPTION_PREFIX}{what}")
+}
+
+/// Whether musubi wrote `op` of its own accord ([`musubi_description`]), as when it shows
+/// other machines' workspaces again: never one to tell the user to revert where jj can't
+/// merge the hive's operations. They add, remove and move working copies, abandoning or
+/// bringing back commits, and jj rebases only an abandoned commit's descendants, onto its
+/// ancestors; the one commit musubi rebases itself, a hidden working copy of this machine's
+/// while the hive has forgotten it, goes onto the rewrites of its parents. So none makes a
+/// loop of rebases. Reverting one can untie a loop only by abandoning a commit the loop runs
+/// through, which rebases another machine's work off it, and musubi writes some of them
+/// again on its next sync, as it does to show those workspaces.
+pub(crate) fn is_musubi_operation(op: &jj_lib::operation::Operation) -> bool {
+    op.metadata()
+        .description
+        .starts_with(MUSUBI_DESCRIPTION_PREFIX)
+}
+
 /// Where the sync adapter keeps the head this machine pushed that the hub took, once it knows.
 pub const ACCEPTED_PUSH: &str = "accepted_push";
 

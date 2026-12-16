@@ -39,6 +39,16 @@ Follow the symptom:
   directory, with no "/" in the new name; if you didn't, or no longer need it, run `jj
   workspace forget <name>`, which leaves its directory and files on disk. musubi checks for
   such workspaces once, on the first sync after upgrading, until 2027-02-25.
+- **jj cannot merge this machine's operations with the hive's:** your work here and another
+  machine's can't be combined, as when each of you rebased a commit onto the other's.
+  jj-musubi holds back the other machines' work here until you undo yours; jj keeps working
+  meanwhile. Run the `jj op revert <id>` the message names, which undoes that operation of
+  yours, then `musubi sync`. If it names another, revert that too. If it names none, run `jj
+  op log` and revert the newest operation of yours that rewrote commits, such as a `jj
+  rebase`: not one shown with another machine's workspace, as `laptop/default`, nor one
+  described as `musubi: …`. Once the sync succeeds, redo what you still want, as the rebase.
+  A change you rewrote again since the reverted operation may be left divergent: `jj log`
+  shows both commits, and `jj abandon` removes the one you don't want.
 - **Another sync error:** follow the command's hint, fix the cause, then run `musubi sync`.
   If it persists, [collect the logs](#report-a-problem).
 

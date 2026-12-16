@@ -20,6 +20,7 @@ use pollster::FutureExt as _;
 use super::super::NodeError;
 use super::super::NodeRepo;
 use super::super::catch_jj_panic;
+use super::super::is_musubi_operation;
 use super::super::view::PerMachine;
 use crate::op_attrs::OpAttrs;
 use crate::op_id::CanonicalOp;
@@ -202,9 +203,13 @@ impl NodeRepo {
         if theirs.is_empty() {
             return Ok((superseded, theirs));
         }
-        // This machine's operations that the hive doesn't have: one of them conflicts.
+        // This machine's operations that the hive doesn't have: one of them conflicts. Not
+        // musubi's own (`is_musubi_operation`): reverting one that shows other machines'
+        // workspaces again can let jj merge, taking a working copy as abandoned and rebasing
+        // another machine's work off it, but musubi shows it again before the next sync.
         let roots = realized_op.parents().block_on()?;
         let ours: Vec<LocalOp> = op_walk::walk_ancestors_range(&theirs, &roots)
+            .try_filter(|op| std::future::ready(!is_musubi_operation(op)))
             .map_ok(|op| LocalOp(op.id().clone()))
             .try_collect()
             .block_on()?;
@@ -362,8 +367,9 @@ impl NodeRepo {
     /// commits a rebase beside them that loops with one of them (#172). Every `jj` command
     /// here then fails or panics, `jj op log` and a plain `jj op revert` included, so the
     /// error names the operation to revert at itself: the newest op head of this machine's
-    /// own, not a realization, a merge or a checkpoint, whose revert, on top of it, jj can
-    /// merge with the other heads. Failing one, it lists this machine's own op heads.
+    /// own, not a realization, a merge, a checkpoint or musubi's, whose revert, on top of
+    /// it, jj can merge with the other heads. Failing one, it lists this machine's own op
+    /// heads.
     pub(in crate::node) fn unmergeable_heads(
         &self,
         heads: &[LocalOp],
@@ -375,7 +381,11 @@ impl NodeRepo {
                 continue;
             };
             let attrs = OpAttrs(&op.metadata().attributes);
-            if op.parent_ids().len() == 1 && !attrs.has_original_parents() && !attrs.is_checkpoint()
+            // Not musubi's own, as in `check_mergeable`.
+            if op.parent_ids().len() == 1
+                && !attrs.has_original_parents()
+                && !attrs.is_checkpoint()
+                && !is_musubi_operation(&op)
             {
                 own.push(op);
             }
@@ -542,6 +552,12 @@ impl NodeRepo {
                 describe(op),
                 &op.0.hex()[..12]
             ),
+            // Only musubi's own operations, none of which makes a loop: a bug. (Callers
+            // listing op heads instead, as `advance` does, always pass some.)
+            None if ours.is_empty() => "None of this machine's operations the hive doesn't \
+                                        have is one of yours to revert, which is a bug: please \
+                                        report it with this message"
+                .to_owned(),
             None => {
                 let mut listed: Vec<String> = ours.iter().take(SHOWN).map(describe).collect();
                 if ours.len() > SHOWN {

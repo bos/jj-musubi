@@ -13,6 +13,7 @@ use pollster::FutureExt as _;
 
 use super::NodeError;
 use super::NodeRepo;
+use super::musubi_description;
 use crate::canonical::Work;
 use crate::op_id::CanonicalOp;
 use crate::op_id::LocalOp;
@@ -141,11 +142,11 @@ impl NodeRepo {
             format_forget_after(configured),
         );
         let description = match configured {
-            Some(after) => format!(
-                "musubi: forget this copy once unused for {}",
+            Some(after) => musubi_description(format_args!(
+                "forget this copy once unused for {}",
                 format_forget_after(Some(after))
-            ),
-            None => "musubi: never forget this copy".to_owned(),
+            )),
+            None => musubi_description("never forget this copy"),
         };
         tx.commit(description).block_on()?;
         Ok(true)

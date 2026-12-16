@@ -30,6 +30,7 @@ use super::PublicationCache;
 use super::PublicationReport;
 use super::intent::view_roots;
 use crate::node::PublicationError;
+use crate::node::musubi_description;
 use crate::op_attrs::OpAttrs;
 use crate::op_id::CanonicalOp;
 use crate::op_id::LocalOp;
@@ -741,7 +742,7 @@ impl NodeRepo {
                 tx.set_attribute(key, value);
             }
             let staged = tx
-                .write("musubi: prune unpublished snapshots")
+                .write(musubi_description("prune unpublished snapshots"))
                 .block_on()?
                 .leave_unpublished();
             let mut operation = staged.operation().store_operation().clone();

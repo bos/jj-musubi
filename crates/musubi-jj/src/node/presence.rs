@@ -17,6 +17,7 @@ use pollster::FutureExt as _;
 use super::NodeError;
 use super::NodeRepo;
 use super::index_err;
+use super::musubi_description;
 use crate::canonical::Work;
 use crate::op_id::CanonicalOp;
 use crate::op_id::LocalOp;
@@ -126,7 +127,12 @@ impl NodeRepo {
             .filter(|(_, key)| workspaces::split_key(key.as_str()).is_some_and(|(m, _)| m == copy))
             .map(|(name, _)| name)
             .collect();
-        forget_workspaces(&repo, &names, copy, &format!("musubi: forget {display}"))?;
+        forget_workspaces(
+            &repo,
+            &names,
+            copy,
+            &musubi_description(format_args!("forget {display}")),
+        )?;
         Ok(true)
     }
 
@@ -140,7 +146,7 @@ impl NodeRepo {
     ) -> Result<Vec<String>, NodeError> {
         self.forget_copies_where(
             |copy| !keep.contains(copy),
-            "musubi: forget copies of another hive",
+            &musubi_description("forget copies of another hive"),
         )
     }
 
@@ -195,7 +201,7 @@ impl NodeRepo {
         }
         tx.repo_mut().rebase_descendants().block_on()?;
         tx.set_attribute(FORGET_ATTRIBUTE.to_owned(), self.machine.key().to_owned());
-        tx.commit("musubi: leave").block_on()?;
+        tx.commit(musubi_description("leave")).block_on()?;
         Ok(Some(own.into_iter().collect()))
     }
 
@@ -215,8 +221,10 @@ impl NodeRepo {
                     .map_err(index_err)?;
             }
         }
-        tx.commit("musubi: keep this copy's working copies after leaving")
-            .block_on()?;
+        tx.commit(musubi_description(
+            "keep this copy's working copies after leaving",
+        ))
+        .block_on()?;
         Ok(())
     }
 

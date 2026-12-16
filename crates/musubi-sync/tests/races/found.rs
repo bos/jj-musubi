@@ -183,3 +183,36 @@ fn a_loop_committed_by_a_command_in_flight_names_a_revert_that_works() {
     hive.sync();
     hive.assert_converged();
 }
+
+/// Found by the search (Search run 48669524685, 2026-12-10). Beta moves alpha's A onto
+/// beta's working copy; alpha, not yet having that, moves B, the working copy's parent, and so
+/// the working copy, onto A: a loop. Alpha then forgets beta's workspace, which abandons its
+/// empty working copy there. Before each sync, alpha's node shows the workspace again
+/// ("musubi: show other machines' workspaces"), bringing the abandoned commit back, and the
+/// loop with it. Reverting that operation would let jj merge, but only because beta's working
+/// copy is abandoned again, and the next sync shows it again: the advice must name the rebase,
+/// a revert of which sticks, and following it, alpha catches up.
+#[test]
+fn a_loop_through_a_forgotten_workspace_names_the_rebase() {
+    let mut hive = Fixture::new(&["alpha", "beta"]);
+    hive.repo(0).jj(&["new", "root()", "-m", "A"]);
+    hive.repo(0).jj(&["new"]);
+    hive.repo(1).jj(&["new", "root()", "-m", "B"]);
+    hive.repo(1).jj(&["new"]);
+    hive.sync();
+    let a = hive.commit_id(1, "A");
+    let b = hive.commit_id(0, "B");
+    hive.repo(1).jj(&["rebase", "-s", &a, "-o", "@"]);
+    hive.hive.sync(1).unwrap();
+    hive.repo(0).jj(&["rebase", "-s", &b, "-o", &a]);
+    let rebase = hive
+        .repo(0)
+        .jj(&["op", "log", "--no-graph", "-n1", "-T", "id.short(12)"]);
+    hive.repo(0).jj(&["workspace", "forget", "beta/beta"]);
+    let err = format!("{:#}", hive.hive.sync(0).unwrap_err());
+    let advice = format!("`jj op revert {rebase}`");
+    assert!(err.contains(&advice), "expected {advice}: {err}");
+    hive.repo(0).jj(&["op", "revert", &rebase]);
+    hive.sync();
+    hive.assert_converged();
+}

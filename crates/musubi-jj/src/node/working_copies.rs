@@ -19,6 +19,7 @@ use super::NodeError;
 use super::NodeRepo;
 use super::index_err;
 use super::is_visible;
+use super::musubi_description;
 use crate::op_id::LocalOp;
 
 impl NodeRepo {
@@ -99,7 +100,7 @@ impl NodeRepo {
             return Ok(false);
         }
         tx.repo_mut().rebase_descendants().block_on()?;
-        tx.commit("musubi: show other machines' workspaces")
+        tx.commit(musubi_description("show other machines' workspaces"))
             .block_on()?;
         Ok(true)
     }
@@ -222,7 +223,7 @@ impl NodeRepo {
                 rebased.join(", ")
             ));
         }
-        tx.commit(format!("musubi: {}", description.join("; ")))
+        tx.commit(musubi_description(description.join("; ")))
             .block_on()?;
         abandoned.extend(rewritten);
         abandoned.extend(rebased);

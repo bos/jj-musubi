@@ -28,6 +28,7 @@ use pollster::FutureExt as _;
 use super::NodeError;
 use super::NodeRepo;
 use super::index_err;
+use super::musubi_description;
 use crate::objects::Backend;
 use crate::op_attrs::OpAttrs;
 use crate::op_id::CanonicalOp;
@@ -415,7 +416,9 @@ impl NodeRepo {
         }
         tx.repo_mut().rebase_descendants().block_on()?;
         let repo = tx
-            .commit("musubi: forget the workspaces of machines of another hive")
+            .commit(musubi_description(
+                "forget the workspaces of machines of another hive",
+            ))
             .block_on()?;
         Ok(LocalOp(repo.op_id().clone()))
     }

@@ -9,6 +9,7 @@ use pollster::FutureExt as _;
 
 use super::NodeError;
 use super::NodeRepo;
+use super::musubi_description;
 use crate::op_id::LocalOp;
 use crate::presence::NAME_ATTRIBUTE;
 use crate::presence::WORK_ATTRIBUTE;
@@ -70,8 +71,10 @@ impl NodeRepo {
         let mut tx = repo.start_transaction();
         tx.set_attribute(WORK_ATTRIBUTE.to_owned(), key);
         tx.set_attribute(NAME_ATTRIBUTE.to_owned(), configured.clone());
-        tx.commit(format!("musubi: name this machine {configured}"))
-            .block_on()?;
+        tx.commit(musubi_description(format_args!(
+            "name this machine {configured}"
+        )))
+        .block_on()?;
         Ok(true)
     }
 }

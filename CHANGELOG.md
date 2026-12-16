@@ -196,6 +196,12 @@
 - A copy the hive has forgotten no longer brings itself back by recording a changed
   `musubi.forget-after`; it records it once its own work brings it back (#67).
 
+- When jj can't merge this machine's operations with another machine's, after `jj workspace
+  forget` of that machine's workspace, the sync error could tell you to revert musubi's own
+  "show other machines' workspaces" operation, which musubi wrote again on the next sync, so
+  reverting it never helped. It now names your own operation, such as the conflicting rebase,
+  and never one of musubi's.
+
 ## 0.47.1
 
 This is the initial release.

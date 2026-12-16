@@ -23,6 +23,7 @@ use musubi_hub::hub_dir::JoinChoice;
 use musubi_hub::hub_dir::JoinRequest;
 use musubi_hub::hub_dir::Joined;
 use musubi_jj::node::NodeRepo;
+use musubi_jj::node::musubi_description;
 use musubi_jj::objects::Backend;
 use musubi_jj::presence::BadForgetAfter;
 use musubi_jj::workspaces::Machine;
@@ -530,7 +531,7 @@ pub(crate) fn become_node(
     let mut node = located.open()?;
     let machine = node.machine().name().to_owned();
     let key = node.machine().key().to_owned();
-    let description = format!("musubi: {machine} joins the hive");
+    let description = musubi_description(format_args!("{machine} joins the hive"));
     if full_history {
         node.mark_joined_with_remotes(&description, joined.hive.id.as_str(), remotes)?;
     } else {

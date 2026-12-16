@@ -72,10 +72,11 @@ fn unused_copies_are_forgotten_after_their_forget_after() {
     hive.assert_converged();
 }
 
-/// Changing a copy's `musubi.forget-after` is its work: recorded, it shows the copy again,
-/// and the copy is forgotten by the new value.
+/// Changing a copy's `musubi.forget-after` is its work, which a forgotten copy's daemon
+/// mustn't do: it would bring the copy back, as for the machine's other repos. The copy
+/// records the new value once its own work brings it back, and is forgotten by it.
 #[test]
-fn changing_forget_after_is_work() {
+fn a_forgotten_copy_records_its_forget_after_only_once_it_comes_back() {
     let mut hive = Fixture::new(&["alpha", "beta"]);
     let beta = hive.machine_key(1);
     set_forget_after(&hive, 1, "1h");
@@ -89,8 +90,17 @@ fn changing_forget_after_is_work() {
     );
     hive.sync();
     assert!(!hive.shown_machines().contains(&beta));
+
     set_forget_after(&hive, 1, "never");
+    assert!(!hive.node(1).record_forget_after().unwrap());
     hive.sync();
+    hive.sync();
+    assert!(!hive.shown_machines().contains(&beta));
+
+    hive.commit(1, "b", "beta returns");
+    // The sync's idle rounds record it, and nothing is left to.
+    hive.sync();
+    assert!(!hive.node(1).record_forget_after().unwrap());
     hive.sync();
     assert!(hive.shown_machines().contains(&beta));
     assert!(

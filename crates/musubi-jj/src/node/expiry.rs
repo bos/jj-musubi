@@ -120,16 +120,18 @@ impl NodeRepo {
 
     /// Records this copy's `musubi.forget-after` in the hive, if it isn't what the copy last
     /// recorded, or, where it has recorded nothing, never: an operation that is this copy's
-    /// work, and changes nothing else. Returns whether it wrote one.
+    /// work, and changes nothing else. Writes nothing while the hive has forgotten the copy:
+    /// the record, being work, would bring it back, as `record_name` explains. The copy
+    /// records it once its own work brings it back. Returns whether it wrote one.
     pub fn record_forget_after(&mut self) -> Result<bool, NodeError> {
         let configured = self.configured_forget_after()?;
         let repo = self.merged_repo()?;
         let canonical = self.canonicalize(&LocalOp(repo.op_id().clone()))?;
         let presence = self.presence(&canonical)?;
         let key = self.machine.key().to_owned();
-        if presence.forget_after(&key) == configured
-            && (presence.has_forget_after(&key) || configured.is_none())
-        {
+        let recorded = presence.forget_after(&key) == configured
+            && (presence.has_forget_after(&key) || configured.is_none());
+        if !presence.is_present(&key) || recorded {
             return Ok(false);
         }
         let mut tx = repo.start_transaction();

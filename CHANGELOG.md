@@ -191,6 +191,11 @@
   `jj --at-op <id> op revert <id>`. That undoes only that operation; the other machine's
   rebase stays.
 
+### Fixed
+
+- A copy the hive has forgotten no longer brings itself back by recording a changed
+  `musubi.forget-after`; it records it once its own work brings it back (#67).
+
 ## 0.47.1
 
 This is the initial release.

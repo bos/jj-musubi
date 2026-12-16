@@ -16,7 +16,16 @@ use jj_cli::config::default_config_layers;
 use jj_cli::ui::Ui;
 use jj_lib::config::ConfigLayer;
 use jj_lib::config::StackedConfig;
+use jj_lib::git_backend::GitBackend;
 use jj_lib::settings::UserSettings;
+use jj_lib::simple_backend::SimpleBackend;
+use jj_lib::store_factories::read_store_type;
+use musubi_jj::objects::Backend;
+
+/// Read the commit backend where jj's default workspace loader reads it.
+fn commit_backend(repo_path: &Path) -> Option<String> {
+    read_store_type("commit", repo_path.join("store").join("type")).ok()
+}
 
 /// jj's config outside any repository: its defaults, the system's and the user's config, and
 /// what the environment sets.
@@ -57,26 +66,42 @@ pub fn set_user_config(name: &str, value: &str) -> anyhow::Result<()> {
 /// from the workspace at `workspace_root`: the system's and the user's config, the
 /// repository's, and the workspace's.
 pub fn load(workspace_root: &Path, repo_path: &Path) -> anyhow::Result<UserSettings> {
-    load_with(workspace_root, repo_path, None)
+    load_for(
+        repo_path,
+        Some(workspace_root),
+        commit_backend(repo_path),
+        None,
+    )
 }
 
 /// Loads repo settings before selecting a workspace.
 pub(super) fn load_repo(repo_path: &Path) -> anyhow::Result<UserSettings> {
-    load_for(repo_path, None, None)
+    load_for(repo_path, None, commit_backend(repo_path), None)
 }
 
-/// [`load`], with `overrides` above every other layer, as `jj --config` gives them.
-pub fn load_with(
+/// Resolve `--when.commit-backends` before the clone has a store, as jj does for a new
+/// workspace. Both Git object formats use the same backend name in jj config.
+pub fn load_for_clone(
     workspace_root: &Path,
-    repo_path: &Path,
+    backend: Backend,
     overrides: Option<ConfigLayer>,
 ) -> anyhow::Result<UserSettings> {
-    load_for(repo_path, Some(workspace_root), overrides)
+    let name = match backend {
+        Backend::Git(_) => GitBackend::NAME,
+        Backend::Simple => SimpleBackend::NAME,
+    };
+    load_for(
+        &workspace_root.join(".jj/repo"),
+        Some(workspace_root),
+        Some(name.to_owned()),
+        overrides,
+    )
 }
 
 fn load_for(
     repo_path: &Path,
     workspace_root: Option<&Path>,
+    backend: Option<String>,
     overrides: Option<ConfigLayer>,
 ) -> anyhow::Result<UserSettings> {
     let ui = Ui::null();
@@ -84,7 +109,7 @@ fn load_for(
     if let Some(layer) = overrides {
         raw.as_mut().add_layer(layer);
     }
-    env.reset_repo_path(repo_path);
+    env.reset_repo_path(repo_path, backend);
     env.reload_repo_config(&ui, &mut raw)
         .map_err(|err| anyhow::anyhow!("loading repo config: {err:?}"))?;
     if let Some(workspace_root) = workspace_root {
@@ -119,7 +144,7 @@ pub fn unchanged(before: &UserSettings, after: &UserSettings) -> bool {
 pub fn repo_config_path(repo_path: &Path) -> anyhow::Result<Option<PathBuf>> {
     let ui = Ui::null();
     let mut env = ConfigEnv::from_environment();
-    env.reset_repo_path(repo_path);
+    env.reset_repo_path(repo_path, commit_backend(repo_path));
     env.repo_config_path(&ui)
         .map_err(|err| anyhow::anyhow!("finding the repo config: {err:?}"))
 }

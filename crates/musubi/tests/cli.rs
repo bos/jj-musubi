@@ -2867,8 +2867,13 @@ fn the_daemon_picks_up_new_repositories() {
     }
 
     // Existing user settings win, with no repository identity overrides left behind.
-    beta.jj(&["config", "set", "--user", "user.name", "Existing Beta"]);
+    beta.jj(&["config", "unset", "--user", "user.name"]);
     beta.jj(&["config", "set", "--user", "user.email", "beta@example.com"]);
+    let user = env.root().join("config-beta.toml");
+    let mut config = fs::read_to_string(&user).unwrap();
+    config
+        .push_str("\n[[--scope]]\n--when.commit-backends = ['git']\nuser.name = 'Existing Beta'\n");
+    fs::write(user, config).unwrap();
     // An existing empty destination is safe to use too.
     fs::create_dir(env.root().join("beta-second")).unwrap();
     let mut clone = beta.program(musubi());
@@ -2889,10 +2894,39 @@ fn the_daemon_picks_up_new_repositories() {
         !config.contains("user"),
         "clone should use beta's existing identity: {config}"
     );
-    let mut name = beta.program(Path::new("jj"));
-    name.current_dir(env.root().join("beta-second"))
-        .args(["config", "get", "user.name"]);
-    assert_eq!(run(&env, &logs, name).trim(), "Existing Beta");
+    let jj_in_clone = |args: &[&str]| {
+        let mut command = beta.program(Path::new("jj"));
+        command
+            .args(args)
+            .current_dir(env.root().join("beta-second"));
+        run(&env, &logs, command)
+    };
+    assert_eq!(
+        jj_in_clone(&["config", "get", "user.name"]).trim(),
+        "Existing Beta"
+    );
+    // A later config read can see the backend on disk even if clone missed it before
+    // initialization. Check the author of the very first working-copy commit too.
+    let initial = jj_in_clone(&[
+        "op",
+        "log",
+        "--no-graph",
+        "-T",
+        r#"if(description == "add workspace 'default'", id)"#,
+    ]);
+    assert_eq!(
+        jj_in_clone(&[
+            "log",
+            "--at-op",
+            &initial,
+            "--no-graph",
+            "-r",
+            "@",
+            "-T",
+            "author.name()"
+        ]),
+        "Existing Beta"
+    );
     let beta_second = env.repo_handle("beta-second");
     assert!(log(&beta_second).contains("second project"));
     // As the hive's, though beta's jj would make SHA-1.

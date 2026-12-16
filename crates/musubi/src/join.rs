@@ -1009,8 +1009,8 @@ pub fn clone(
     std::fs::create_dir_all(destination)
         .with_context(|| format!("making {}", destination.display()))?;
     let workspace = dunce::canonicalize(destination)?;
-    let repo_path = workspace.join(".jj/repo");
-    let destination_settings = settings::load(&workspace, &repo_path)?;
+    let load = |overrides| settings::load_for_clone(&workspace, info.backend, overrides);
+    let destination_settings = load(None)?;
     validate_forget_after(destination_settings.config(), lease, &workspace)?;
     let defaults = clone_config::missing(destination_settings.config(), &info.clone_config)?;
     // The defaults count for the initial working-copy commit too, as `jj --config` would.
@@ -1018,7 +1018,7 @@ pub fn clone(
     for (name, value) in defaults {
         overrides.set_value(&name, value)?;
     }
-    let settings = settings::load_with(&workspace, &repo_path, Some(overrides))?;
+    let settings = load(Some(overrides))?;
     // Contacting the hub may have taken long enough for another process to fill it.
     check_clone_destination(destination)?;
     init_copy(&settings, &workspace, info.backend)

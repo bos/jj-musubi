@@ -214,6 +214,10 @@
   working-copy commit beside yours, with `import git head` in `jj op log` (#190). A repo this
   happened to keeps both; `jj abandon` the one that isn't `@`.
 
+- A sync whose request to the hub timed out said only "request timed out". It now says the hub
+  didn't answer in time and may still be busy, as with a large first sync, and that the daemon
+  keeps trying ([A busy hub](docs/troubleshooting.md#a-busy-hub), #184).
+
 ## 0.47.1
 
 This is the initial release.

@@ -255,11 +255,20 @@ pub fn sync_quietly(ui: &Ui, start: &Path, socket: &Socket) -> anyhow::Result<(S
                 HELD_HINT,
             ));
         }
+        Some(Err(message)) if message == daemon::HUB_UNANSWERED => {
+            return Err(crate::ui::with_hint(anyhow::anyhow!("{message}"), RETRYING));
+        }
         Some(Err(message)) => anyhow::bail!("{message}"),
         None => match sync_directly(ui, &located) {
             Ok(synced) => synced,
             Err(err) if daemon::publication_held(&err) => {
                 return Err(crate::ui::with_hint(err, HELD_HINT));
+            }
+            Err(err) if daemon::describe(&err) == daemon::HUB_UNANSWERED => {
+                return Err(crate::ui::with_hint(
+                    anyhow::anyhow!("{}", daemon::HUB_UNANSWERED),
+                    "`musubi sync` tries again.",
+                ));
             }
             // As the daemon would: the hive is over.
             Err(err) if HiveGone::of(&err) == Some(HiveGone::Removed) => {

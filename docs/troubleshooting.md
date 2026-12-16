@@ -19,6 +19,7 @@ Follow the symptom:
 
 - **The daemon isn't running or serving this copy:** see [The daemon](#the-daemon).
 - **The hub is unreachable:** see [Reaching the hub](#reaching-the-hub).
+- **The hub didn't answer in time:** see [A busy hub](#a-busy-hub).
 - **Sending is held:** see [Accidental files and cleanup](#accidental-files-and-cleanup).
 - **This repository lost history the hive has:**
   [rescue work in a new copy](#rescue-work-in-a-new-copy).
@@ -95,6 +96,19 @@ build. For a missing hive on a replaced hub, follow
 
 Once the cause is fixed, run `musubi sync`. The daemon also retries automatically;
 a large first sync can take time and shows progress in a terminal.
+
+### A busy hub
+
+When a command or `musubi status` says "the hub didn't answer in time; it may still be busy, as
+with a large first sync", the hub was reached but didn't answer within the time a machine waits.
+Working out the first sync of a large history can take the hub longer than that, above all on a
+machine short of memory. Nothing is lost: the daemon keeps asking, and `musubi status` says
+"synced ... ago" once a sync gets through. Leave the hub running meanwhile.
+
+If it goes on, check the hub's machine: whether `musubi hub` is running, what its
+[log](reference/configuration.md#logging) says, and whether the machine is swapping. A hub for
+a large repo needs memory and disk to match; see
+[Choose the hub machine](guides/setup.md#choose-the-hub-machine).
 
 ## The daemon
 

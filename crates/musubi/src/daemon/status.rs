@@ -65,7 +65,7 @@ impl Status {
     }
 
     fn set_error(&mut self, error: Option<&anyhow::Error>) {
-        self.error = error.map(|err| format!("{err:#}"));
+        self.error = error.map(describe);
         self.paused = error.is_some_and(history_lost);
         self.publication_held = error.is_some_and(publication_held);
     }
@@ -94,6 +94,25 @@ pub fn publication_held(error: &anyhow::Error) -> bool {
     error
         .chain()
         .any(|cause| cause.is::<musubi_jj::node::PublicationHeld>())
+}
+
+/// What a sync that failed for a request to the hub timing out says. The hub may be working
+/// out a large reply, which it gives when asked again, so the daemon retries.
+pub const HUB_UNANSWERED: &str =
+    "the hub didn't answer in time; it may still be busy, as with a large first sync";
+
+/// What a sync that failed with `error` says, in its status and to whoever asked for it. A
+/// timeout under context, such as why ssh can't reach the hub, says what the context says.
+pub fn describe(error: &anyhow::Error) -> String {
+    let timeout = error
+        .chain()
+        .next()
+        .and_then(|outer| outer.downcast_ref::<musubi_transport::TransportError>());
+    if matches!(timeout, Some(musubi_transport::TransportError::Timeout)) {
+        HUB_UNANSWERED.to_owned()
+    } else {
+        format!("{error:#}")
+    }
 }
 
 pub fn now() -> u64 {
@@ -166,5 +185,29 @@ impl SharedStatus {
         if let Some(located) = copy {
             status.sync.save(&located.repo_path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use musubi_transport::TransportError;
+
+    use super::HUB_UNANSWERED;
+    use super::describe;
+
+    /// A request to the hub timing out says that the hub didn't answer, rather than the
+    /// transport's bare "request timed out". Under context, such as why ssh can't reach the
+    /// hub, it keeps the context, which says more. Other errors say what they say.
+    #[test]
+    fn a_timeout_says_the_hub_did_not_answer() {
+        let timeout = || anyhow::Error::new(TransportError::Timeout);
+        assert_eq!(describe(&timeout()), HUB_UNANSWERED);
+        let explained = timeout().context("ssh: connection refused");
+        assert_eq!(
+            describe(&explained),
+            "ssh: connection refused: request timed out"
+        );
+        let other = anyhow::Error::new(TransportError::Disconnected).context("pushing");
+        assert_eq!(describe(&other), "pushing: disconnected");
     }
 }

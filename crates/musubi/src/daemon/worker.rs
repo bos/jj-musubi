@@ -435,12 +435,12 @@ async fn retrying(
         {
             Ok(()) => return,
             Err(err) => {
-                let message = format!("{err:#}");
                 if err.downcast_ref::<Suspended>().is_some() {
-                    tracing::warn!("{message}; looking again in {:?}", backoff.peek());
+                    tracing::warn!("{err:#}; looking again in {:?}", backoff.peek());
                 } else {
-                    tracing::error!("{message}; retrying in {:?}", backoff.peek());
+                    tracing::error!("{err:#}; retrying in {:?}", backoff.peek());
                 }
+                let message = super::describe(&err);
                 // Into the copy, if it is where its entry says; never into what is there
                 // instead.
                 status.record(copy().as_ref(), |status| status.failed(&err));
@@ -930,7 +930,7 @@ impl<'a> Session<'a> {
         }
         let reply = match &result {
             Ok(_) => Ok(synced.clone()),
-            Err(err) => Err(format!("{err:#}")),
+            Err(err) => Err(super::describe(err)),
         };
         self.status.record(Some(&self.located), |status| {
             status.synced(result.as_ref().err(), &synced);

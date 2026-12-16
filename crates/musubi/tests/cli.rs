@@ -1270,12 +1270,15 @@ fn hub_join_sync_clone_and_list() {
         "[remote \"origin\"]\n url = https://example.org/other.git\n",
     )
     .unwrap();
+    // git matches `gitdir:` as a glob pattern, in which a backslash escapes the next
+    // character, so a Windows path must be written with forward slashes.
     let include = format!(
         "includeIf.gitdir:{}.path",
         dunce::canonicalize(env.root())
             .unwrap()
             .join("conflicting-parent/clone/.git")
-            .display()
+            .to_string_lossy()
+            .replace('\\', "/")
     );
     alpha.git(&["config", "--global", &include, included.to_str().unwrap()]);
     let err = musubi_fails(

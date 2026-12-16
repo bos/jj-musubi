@@ -9,12 +9,12 @@
 const JJ_STORE_PROTOS_VERSION: &str = "0.48.0";
 
 #[allow(dead_code)]
-pub(crate) mod simple_op_store {
+pub mod simple_op_store {
     include!("jj_store_protos/simple_op_store.rs");
 }
 
 #[allow(dead_code)]
-pub(crate) mod simple_store {
+pub mod simple_store {
     include!("jj_store_protos/simple_store.rs");
 }
 

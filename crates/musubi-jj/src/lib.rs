@@ -13,7 +13,10 @@ pub mod objects;
 mod op_attrs;
 pub mod op_id;
 pub mod presence;
+#[cfg(not(fuzzing))]
 mod protobuf;
+#[cfg(fuzzing)]
+pub mod protobuf;
 pub mod ref_locks;
 pub mod remote_url;
 mod translation_map;

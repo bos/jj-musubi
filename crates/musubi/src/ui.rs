@@ -325,6 +325,24 @@ pub fn with_hint(err: anyhow::Error, hint: impl Into<String>) -> anyhow::Error {
     })
 }
 
+/// Formats an error for a diagnostic retained after its structured hints would otherwise be
+/// lost, as a reconnecting transport's last connection problem is.
+pub fn message_with_hints(err: &anyhow::Error) -> String {
+    let mut message = format!("{err:#}");
+    if let Some(hinted) = err.chain().find_map(|cause| cause.downcast_ref::<Hinted>()) {
+        for hint in &hinted.hints {
+            message.push_str("\nHint: ");
+            match hint {
+                ErrorHint::PlainText(text) => message.push_str(text),
+                ErrorHint::Formatted(recorded) => {
+                    message.push_str(&String::from_utf8_lossy(recorded.data()));
+                }
+            }
+        }
+    }
+    message
+}
+
 /// `text`, a path, say, quoted as a shell needs it to take it as one word, for a command a
 /// hint names: unquoted if no shell would take any of its characters for anything else.
 pub fn shell_word(text: &str) -> String {

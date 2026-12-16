@@ -218,6 +218,10 @@
   didn't answer in time and may still be busy, as with a large first sync, and that the daemon
   keeps trying ([A busy hub](docs/troubleshooting.md#a-busy-hub), #184).
 
+- `musubi sync --approve` with a token that a jj command has made stale, as one a shell prompt
+  or an editor runs, now says what changed and prints the command to approve the work as it is
+  now (#184).
+
 ## 0.47.1
 
 This is the initial release.

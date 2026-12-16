@@ -45,7 +45,7 @@ const DISCARDING: &str = "discarding-history";
 /// the order [`NodeRepo::discard_shared_history`] removes it: first the machine key, whose work
 /// the history holds, so that the repository is never left with the key and part of the
 /// history, which a join would carry into a hive as that key's (docs/internals/copies.md, R6).
-const SHARED_HISTORY: [&str; 10] = [
+const SHARED_HISTORY: [&str; 11] = [
     "machine",
     "joins",
     "translation",
@@ -55,6 +55,7 @@ const SHARED_HISTORY: [&str; 10] = [
     super::ACCEPTED_PUSH,
     super::publication::OFFERS_FILE,
     super::APPROVAL_FILE,
+    super::OFFERED_FILE,
     // Compatibility until 2027-02-25: see `NodeRepo::refuse_retired_keys`.
     super::legacy::RETIRED_KEYS,
 ];

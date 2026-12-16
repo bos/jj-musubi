@@ -73,6 +73,8 @@ pub use presence::RemovedWorkspace;
 pub use publication::APPROVAL_FILE;
 pub use publication::CHECKPOINT_ATTRIBUTE;
 pub(crate) use publication::INTENT_ATTRIBUTE;
+pub use publication::OFFERED_FILE;
+pub use publication::OfferedReport;
 pub use publication::PublicationCache;
 pub use publication::PublicationCleanup;
 pub use publication::PublicationFile;

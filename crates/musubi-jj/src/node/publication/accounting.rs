@@ -76,6 +76,11 @@ pub struct PublicationReport {
     pub operations: Vec<PublicationOperation>,
     pub limits: PublicationLimits,
     pub cleanup_available: bool,
+    /// Every pending operation, by its local jj id where it has one, sorted, so that a later
+    /// report can say which operations are new.
+    pub pending: Vec<String>,
+    /// The hive operation the report counts from.
+    pub basis: String,
     #[serde(skip)]
     pub(super) content: BTreeSet<FileVersion>,
 }
@@ -273,7 +278,11 @@ pub(super) fn report(
         hash.update(id);
     }
     let token = hash.finalize().to_hex().to_string();
+    let mut pending = pending_ids;
+    pending.sort();
     let report = PublicationReport {
+        pending,
+        basis: base.0.hex(),
         content: all,
         token,
         bytes,

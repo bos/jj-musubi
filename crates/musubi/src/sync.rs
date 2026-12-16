@@ -1,10 +1,13 @@
 //! Explicit syncs, through the daemon when possible, and their progress reports.
 
+use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context as _;
+use musubi_jj::node::OfferedReport;
+use musubi_jj::node::PublicationReport;
 use musubi_sync::progress::Activity;
 use musubi_sync::progress::Progress;
 use musubi_sync::remote::HiveGone;
@@ -125,16 +128,37 @@ pub fn publication(
         return Ok(());
     }
     let report = node.outgoing_publication(&mut cache)?;
+    let approved = musubi_jj::node::publication_approved(&located.repo_path, &report);
     if let Some(token) = approve {
-        anyhow::ensure!(
-            musubi_jj::node::approve_publication(&located.repo_path, &report, token)?,
-            "outgoing work changed; run `musubi sync --outgoing` before approving it"
-        );
+        // Nothing is held, or what is held was approved already: there's nothing to approve.
+        if report.held()
+            && !approved
+            && !musubi_jj::node::approve_publication(&located.repo_path, &report, token)?
+        {
+            let changed = OfferedReport::load(&located.repo_path)
+                .filter(|offered| offered.token == token)
+                .map(|offered| what_changed(&offered, &report))
+                .filter(|changed| !changed.is_empty());
+            // The new token only with what changed: approving it unseen approves that.
+            return Err(match changed {
+                Some(changed) => crate::ui::with_hint(
+                    anyhow::anyhow!("outgoing work changed since that report: {changed}"),
+                    format!(
+                        "Run `musubi sync --outgoing` to see it, or `musubi sync --approve {}` to \
+                         send it as it is now.",
+                        report.token
+                    ),
+                ),
+                None => crate::ui::with_hint(
+                    anyhow::anyhow!("outgoing work changed since that report"),
+                    "Run `musubi sync --outgoing` to see it and approve it again.",
+                ),
+            });
+        }
         drop(lock);
         return sync(ui, start, socket);
     }
     let mut out = ui.stdout();
-    let approved = musubi_jj::node::publication_approved(&located.repo_path, &report);
     let state = if report.held() && approved {
         "Approved for sending"
     } else if report.held() {
@@ -186,6 +210,8 @@ pub fn publication(
             "\nSend this work: musubi sync --approve {}",
             report.token
         )?;
+        // Only so that approving it later can say what changed meanwhile.
+        OfferedReport::save(&located.repo_path, &report).ok();
     }
     if report.cleanup_available {
         writeln!(
@@ -199,6 +225,38 @@ pub fn publication(
         )?;
     }
     Ok(())
+}
+
+/// What changed in outgoing work between `offered` and `now`, in brief, or nothing if
+/// nothing it keeps tells.
+fn what_changed(offered: &OfferedReport, now: &PublicationReport) -> String {
+    let then: BTreeSet<&String> = offered.pending.iter().collect();
+    let current: BTreeSet<&String> = now.pending.iter().collect();
+    let mut changes = vec![];
+    let new = current.difference(&then).count();
+    if new > 0 {
+        changes.push(counted(new, "new jj operation"));
+    }
+    let gone = then.difference(&current).count();
+    if gone > 0 {
+        changes.push(format!("{} no longer outgoing", counted(gone, "operation")));
+    }
+    if offered.basis != now.basis {
+        changes.push("the hive's history moved on".to_owned());
+    }
+    if offered.limits != now.limits {
+        changes.push("the limits changed".to_owned());
+    }
+    if offered.files != now.files.len() || offered.bytes != now.bytes {
+        changes.push(format!(
+            "now {} ({} bytes), not {} ({} bytes)",
+            counted(now.files.len(), "file"),
+            now.bytes,
+            offered.files,
+            offered.bytes
+        ));
+    }
+    changes.join("; ")
 }
 
 /// Syncs once, in this process.

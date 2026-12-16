@@ -40,6 +40,8 @@ pub use accounting::PublicationLimits;
 pub use accounting::PublicationOperation;
 pub use accounting::PublicationReport;
 pub use approval::APPROVAL_FILE;
+pub use approval::OFFERED_FILE;
+pub use approval::OfferedReport;
 pub use approval::approve_publication;
 pub use approval::publication_approved;
 pub use approval::publication_lock;

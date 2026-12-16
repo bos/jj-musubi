@@ -6111,6 +6111,20 @@ fn publication_budget_inspection_cleanup_and_override() {
         .lines()
         .find_map(|line| line.strip_prefix("Send this work: musubi sync --approve "))
         .unwrap();
+    // A token approves only the report it came with: any jj command that changes the outgoing
+    // work since, as a shell prompt's might, makes it stale, saying what changed.
+    alpha.write_file("large-51", &"z".repeat(64));
+    alpha.jj(&["status"]);
+    let stale = musubi_fails(&env, &logs, &alpha, &["sync", "--approve", token]);
+    insta::assert_snapshot!(stale, @"
+    Error: outgoing work changed since that report: 1 new jj operation; now 52 files (64 bytes), not 51 (64 bytes)
+    Hint: Run `musubi sync --outgoing` to see it, or `musubi sync --approve [token]` to send it as it is now.
+    ");
+    let token = stale
+        .split("`musubi sync --approve ")
+        .nth(1)
+        .and_then(|rest| rest.split('`').next())
+        .unwrap();
     musubi_in(&env, &logs, &alpha, &["sync", "--approve", token]);
     insta::assert_snapshot!(musubi_in(&env, &logs, &alpha, &["sync", "--outgoing"]), @"Within publication budget: snapshots retain 0 files, 0 bytes beyond intentional history.");
     alpha.write_file("pending", &"p".repeat(64));

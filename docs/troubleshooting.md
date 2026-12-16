@@ -205,6 +205,11 @@ musubi sync --outgoing
 Follow [Snapshot limits and cleanup](guides/snapshots.md) to exclude accidental files, prune
 their snapshots, or approve wanted history. Restarting the daemon doesn't clear a hold.
 
+If `musubi sync --approve` says "outgoing work changed since that report", a jj command recorded
+an operation after `musubi sync --outgoing` printed the token. A shell prompt or an editor that
+runs jj in the repo does so whenever files change. The error says what changed, and its hint
+gives the command that approves the work as it is now.
+
 Before removing operations, cleanup snapshots current edits and deletions in the invoking
 workspace. If cleanup is refused, it discards no operations, but that snapshot may remain. Follow
 its hint to update a stale workspace or restore access to a missing one, then retry. If a

@@ -111,8 +111,12 @@ musubi sync --approve <approval-token>
 ```
 
 The token approves the outgoing history you inspected, with the limits in effect at that time.
-New snapshots or incoming changes can invalidate it. If `musubi` asks you to inspect again, run
-`musubi sync --outgoing` and use the new token.
+Any jj command that records an operation in the repo meanwhile makes it stale, including one
+that a shell prompt, an editor or
+[automatic snapshots](working-across-machines.md#record-saves-automatically) run for you, as do
+changes arriving from the hub. `musubi sync --approve` then says what changed and prints the
+command that approves the work as it is now; run `musubi sync --outgoing` first if you want to
+see it.
 
 If the sync fails or the hub is offline, the approval still holds: the daemon can retry sending
 the same history. The outgoing report will say "Approved for sending".

@@ -209,7 +209,8 @@ kani *args:
     # ulimit on memory, so stop the run once it holds more than KANI_MEMORY_MB.
     limit=${KANI_MEMORY_MB:-4096}
     set -m # The run in a process group of its own, to add up and stop.
-    cargo kani --workspace {{ args }} &
+    # The CLI has no proofs and pulls in futures 0.1, which Kani cannot compile.
+    cargo kani --workspace --exclude jj-musubi {{ args }} &
     run=$!
     # Out of the terminal's foreground group, the run misses its Ctrl-C: pass it on, and stop
     # the run however this ends.

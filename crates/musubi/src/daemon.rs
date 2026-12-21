@@ -60,7 +60,6 @@ mod tests {
     use super::process::LOG_LIMIT;
     use super::process::isolate;
     use super::trim_log;
-    use super::worker::Command;
     use super::worker::pause;
 
     /// Backoff expires at its deadline, but a sync or losing the command sender wakes it
@@ -84,20 +83,21 @@ mod tests {
         }
         let now = tokio::time::Instant::now();
         let (reply, mut answer) = oneshot::channel();
+        let (another, mut second) = oneshot::channel();
         {
             let wait = pause(delay, &mut received, &mut waiting);
             tokio::pin!(wait);
             assert!(futures::poll!(&mut wait).is_pending());
-            commands.send(Command::Sync(reply)).unwrap();
+            commands.send(reply).unwrap();
+            commands.send(another).unwrap();
             assert!(!wait.await);
         }
         assert_eq!(tokio::time::Instant::now(), now);
-        assert_eq!(waiting.len(), 1);
-        waiting
-            .pop()
-            .unwrap()
-            .send(Err("retrying".to_owned().into()))
-            .unwrap();
+        assert_eq!(waiting.len(), 2);
+        for reply in waiting.drain(..) {
+            reply.send(Err("retrying".to_owned().into())).unwrap();
+        }
+        assert_eq!(second.try_recv().unwrap().unwrap_err().message, "retrying");
         assert_eq!(answer.try_recv().unwrap().unwrap_err().message, "retrying");
         let wait = pause(delay, &mut received, &mut waiting);
         tokio::pin!(wait);

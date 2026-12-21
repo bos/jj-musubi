@@ -489,10 +489,13 @@ command during a real sync and checks that the copy leaves before applying the h
 with an attempt that panics once, as jj-lib can on input it can't handle, on the paused clock.
 The loop must back off and try again rather than end the thread, which would leave the copy
 unserved until the daemon restarts, and the copy's status must say what the panic said. It does
-not run a real sync. `a_log_line_that_cant_be_written_is_dropped` runs the binary with stderr
-on `/dev/full`, as the daemon's log is when its disk fills: tracing-subscriber's fallback for a
-line it can't write is an `eprintln!`, which panics there, so a copy's worker panicked as it
-logged a warning. The command must not exit with a panic's status. That test is Linux-only.
+not run a real sync. `queued_sync_requests_share_a_bounded_attempt` checks that callers
+already queued share a failed attempt and that requests beyond the cap or arriving during the
+attempt receive the next result. `a_log_line_that_cant_be_written_is_dropped` runs the binary with
+stderr on `/dev/full`, as the daemon's log is when its disk fills: tracing-subscriber's
+fallback for a line it can't write is an `eprintln!`, which panics there, so a copy's worker
+panicked as it logged a warning. The command must not exit with a panic's status. That test is
+Linux-only.
 
 `copies_leave_a_removed_hive` checks that copies leave a hive removed from the hub, keeping their
 work, and that `musubi leave` then takes such a copy out as any other. Before taking its final

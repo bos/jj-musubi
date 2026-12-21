@@ -65,16 +65,14 @@ use crate::watch::Watcher;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+const MAX_SYNC_WAITERS: usize = 64;
 const REPORT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a repository that syncs is checked for whether gc is due.
 const GC_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// How often a sync that takes long logs what it is doing, as a first sync of much does.
 const LONG_SYNC_LOG_INTERVAL: Duration = Duration::from_secs(30);
 
-pub(super) enum Command {
-    /// Sync now, and say how it went.
-    Sync(oneshot::Sender<SyncResult>),
-}
+pub(super) type SyncReply = oneshot::Sender<SyncResult>;
 
 /// Whether the command waiting on a copy's first sync, which `musubi join`, `create` and
 /// `clone` ask for ([`crate::control::Request::Join`]), can still stop it.
@@ -270,7 +268,7 @@ impl FirstSync {
 
 /// The server's handle to one copy. Its channel, state and thread stay together until stopped.
 pub(super) struct Worker {
-    commands: mpsc::UnboundedSender<Command>,
+    requests: mpsc::UnboundedSender<SyncReply>,
     /// Stopping abandons any sync in progress, as a crash the protocol recovers from.
     stop: watch::Sender<bool>,
     status: SharedStatus,
@@ -282,7 +280,7 @@ pub(super) struct Worker {
 impl Worker {
     /// Serves `key`'s copy, its first sync stoppable as `first` says.
     pub(super) fn start(key: String, hubs: Arc<Hubs>, first: FirstSync) -> Self {
-        let (commands, receiver) = mpsc::unbounded_channel();
+        let (requests, receiver) = mpsc::unbounded_channel();
         let (stop, stopped) = watch::channel(false);
         let initial = held_copy(&key)
             .and_then(|located| Status::load(&located.repo_path))
@@ -299,7 +297,7 @@ impl Worker {
                 .expect("spawning a thread")
         };
         Self {
-            commands,
+            requests,
             stop,
             status,
             progress,
@@ -315,8 +313,8 @@ impl Worker {
     /// Enqueues the request while the registry is locked; waiting for it needs no registry lock.
     pub(super) fn request_sync(&self) -> Result<oneshot::Receiver<SyncResult>, String> {
         let (reply, result) = oneshot::channel();
-        self.commands
-            .send(Command::Sync(reply))
+        self.requests
+            .send(reply)
             .map_err(|_| "the daemon stopped serving this repository".to_owned())?;
         Ok(result)
     }
@@ -352,7 +350,7 @@ impl Worker {
 /// repository handles are used from one thread.
 fn serve(
     key: &str,
-    commands: mpsc::UnboundedReceiver<Command>,
+    requests: mpsc::UnboundedReceiver<SyncReply>,
     stop: watch::Receiver<bool>,
     status: &SharedStatus,
     progress: &Progress,
@@ -375,7 +373,7 @@ fn serve(
     runtime.block_on(async {
         let mut stop = stop;
         tokio::select! {
-            () = serve_retrying(key, commands, status, progress, hubs, first) => {}
+            () = serve_retrying(key, requests, status, progress, hubs, first) => {}
             () = snapshotting(key, status) => {}
             () = stopped(&mut stop) => {}
             // Ending the sync wherever it waits, as a crash would. Safe, as nothing of the
@@ -416,40 +414,41 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
 /// restarts. The sync of the copy fails with what it said, as any other does.
 async fn serve_retrying(
     key: &str,
-    commands: mpsc::UnboundedReceiver<Command>,
+    requests: mpsc::UnboundedReceiver<SyncReply>,
     status: &SharedStatus,
     progress: &Progress,
     hubs: &Hubs,
     first: &FirstSync,
 ) {
     retrying(
-        commands,
+        requests,
         status,
         || held_copy(key),
-        async |commands, waiting| {
-            serve_async(key, commands, status, progress, waiting, hubs, first).await
+        async |requests, waiting| {
+            serve_async(key, requests, status, progress, waiting, hubs, first).await
         },
     )
     .await;
 }
 
-/// Calls `serve` until it ends without failing, or nothing can send commands any more, backing
+/// Calls `serve` until it ends without failing, or nothing can send requests any more, backing
 /// off after each failure, a panic included. `copy` finds the copy being served, if it is
 /// where its entry says.
 async fn retrying(
-    mut commands: mpsc::UnboundedReceiver<Command>,
+    mut requests: mpsc::UnboundedReceiver<SyncReply>,
     status: &SharedStatus,
     copy: impl Fn() -> Option<Located>,
     mut serve: impl AsyncFnMut(
-        &mut mpsc::UnboundedReceiver<Command>,
-        &mut Vec<oneshot::Sender<SyncResult>>,
+        &mut mpsc::UnboundedReceiver<SyncReply>,
+        &mut Vec<SyncReply>,
     ) -> anyhow::Result<()>,
 ) {
     let mut waiting = vec![];
     let mut backoff = Backoff::new(Duration::from_secs(1), MAX_BACKOFF);
     loop {
+        collect_waiters(&mut requests, &mut waiting);
         let started = now();
-        match catching("the sync", serve(&mut commands, &mut waiting))
+        match catching("the sync", serve(&mut requests, &mut waiting))
             .await
             .and_then(|served| served)
         {
@@ -471,7 +470,7 @@ async fn retrying(
         if succeeded {
             backoff.reset();
         }
-        if pause(backoff.next(), &mut commands, &mut waiting).await {
+        if pause(backoff.next(), &mut requests, &mut waiting).await {
             return;
         }
     }
@@ -512,30 +511,41 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
         .unwrap_or("a panic")
 }
 
-/// Waits `delay`, answering commands meanwhile. Returns whether nothing can send commands
-/// any more; a sync request ends the wait early.
+/// Waits `delay` or takes a batch of sync requests. Returns whether the channel closed.
 pub(super) async fn pause(
     delay: Duration,
-    commands: &mut mpsc::UnboundedReceiver<Command>,
-    waiting: &mut Vec<oneshot::Sender<SyncResult>>,
+    requests: &mut mpsc::UnboundedReceiver<SyncReply>,
+    waiting: &mut Vec<SyncReply>,
 ) -> bool {
-    let sleep = tokio::time::sleep(delay);
-    tokio::pin!(sleep);
     tokio::select! {
-        () = &mut sleep => false,
-        command = commands.recv() => match command {
-            None => true,
-            Some(Command::Sync(reply)) => {
-                waiting.push(reply);
-                false
-            }
-        },
+        () = tokio::time::sleep(delay) => false,
+        ready = next_batch(requests, waiting) => !ready,
     }
+}
+
+/// Wait for requests, both in backoff and in a running session. A busy sender cannot
+/// delay the sync indefinitely. False means the last sender is gone.
+async fn next_batch(
+    requests: &mut mpsc::UnboundedReceiver<SyncReply>,
+    waiting: &mut Vec<SyncReply>,
+) -> bool {
+    let room = MAX_SYNC_WAITERS - waiting.len();
+    requests.recv_many(waiting, room).await;
+    !waiting.is_empty()
+}
+
+/// A poll or another trigger already called for an attempt. Add any queued callers
+/// without waiting for more. Cancelling a pending `recv_many` takes nothing.
+fn collect_waiters(
+    requests: &mut mpsc::UnboundedReceiver<SyncReply>,
+    waiting: &mut Vec<SyncReply>,
+) {
+    let _ = next_batch(requests, waiting).now_or_never();
 }
 
 /// Answers every command waiting for a sync with `reply`, and forgets them. A command that has
 /// stopped waiting is no one to tell.
-fn answer_all(waiting: &mut Vec<oneshot::Sender<SyncResult>>, reply: &SyncResult) {
+fn answer_all(waiting: &mut Vec<SyncReply>, reply: &SyncResult) {
     for waiter in waiting.drain(..) {
         waiter.send(reply.clone()).ok();
     }
@@ -606,16 +616,16 @@ fn identity(_path: &Path) -> Option<(u64, u64)> {
 
 async fn serve_async(
     key: &str,
-    commands: &mut mpsc::UnboundedReceiver<Command>,
+    requests: &mut mpsc::UnboundedReceiver<SyncReply>,
     status: &SharedStatus,
     progress: &Progress,
-    waiting: &mut Vec<oneshot::Sender<SyncResult>>,
+    waiting: &mut Vec<SyncReply>,
     hubs: &Hubs,
     first: &FirstSync,
 ) -> anyhow::Result<()> {
     // No entry: the copy left, or its hive was removed.
     let Some(mut session) =
-        Session::open(key, commands, status, progress, waiting, hubs, first).await?
+        Session::open(key, requests, status, progress, waiting, hubs, first).await?
     else {
         return Ok(());
     };
@@ -625,6 +635,9 @@ async fn serve_async(
             Flow::Again => continue,
             Flow::Done => return Ok(()),
         };
+        // Attach the batch before the copy and settings checks. Requests arriving during
+        // this attempt can have changes of their own for the next one to see.
+        collect_waiters(session.requests, session.waiting);
         session.check_copy()?;
         match session.wait_for_hub().await {
             Flow::On(()) => {}
@@ -645,7 +658,7 @@ enum Flow<T> {
     On(T),
     /// Back to waiting for a reason to sync.
     Again,
-    /// Serving is over: the copy left its hive, or nothing can send commands any more.
+    /// Serving is over: the copy left its hive, or nothing can send requests any more.
     Done,
 }
 
@@ -665,9 +678,9 @@ struct Attempt {
 /// Fields drop in the order they are declared: the watches, subscription and driver before
 /// the connection they use, as when they were locals declared in the opposite order.
 struct Session<'a> {
-    commands: &'a mut mpsc::UnboundedReceiver<Command>,
+    requests: &'a mut mpsc::UnboundedReceiver<SyncReply>,
     status: &'a SharedStatus,
-    waiting: &'a mut Vec<oneshot::Sender<SyncResult>>,
+    waiting: &'a mut Vec<SyncReply>,
     gc_checked: Option<std::time::Instant>,
     /// Why the hub was out of reach when last asked, to log once rather than at every retry.
     unreachable: Option<String>,
@@ -716,10 +729,10 @@ impl<'a> Session<'a> {
     /// entry.
     async fn open(
         key: &str,
-        commands: &'a mut mpsc::UnboundedReceiver<Command>,
+        requests: &'a mut mpsc::UnboundedReceiver<SyncReply>,
         status: &'a SharedStatus,
         progress: &Progress,
-        waiting: &'a mut Vec<oneshot::Sender<SyncResult>>,
+        waiting: &'a mut Vec<SyncReply>,
         hubs: &Hubs,
         first: &FirstSync,
     ) -> anyhow::Result<Option<Self>> {
@@ -746,7 +759,7 @@ impl<'a> Session<'a> {
         let poll = polling();
         tracing::info!("serving in hive {}", hive.display_name());
         Ok(Some(Self {
-            commands,
+            requests,
             status,
             waiting,
             gc_checked: None,
@@ -812,13 +825,12 @@ impl<'a> Session<'a> {
                     }
                 }
             }
-            command = self.commands.recv() => match command {
-                None => return Ok(Flow::Done),
-                Some(Command::Sync(reply)) => {
-                    self.waiting.push(reply);
-                    "a request".to_owned()
+            ready = next_batch(self.requests, self.waiting) => {
+                if !ready {
+                    return Ok(Flow::Done);
                 }
-            },
+                "a request".to_owned()
+            }
         };
         Ok(Flow::On(trigger))
     }
@@ -858,7 +870,7 @@ impl<'a> Session<'a> {
             // Nothing failed here, so nothing need start over; and the connection coming
             // back always ends the wait, since no sync ran that could lose it again.
             let stopped = tokio::select! {
-                stopped = pause(self.backoff.next(), self.commands, self.waiting) => stopped,
+                stopped = pause(self.backoff.next(), self.requests, self.waiting) => stopped,
                 () = self.reconnections.next() => false,
             };
             return if stopped { Flow::Done } else { Flow::Again };
@@ -1055,7 +1067,7 @@ impl<'a> Session<'a> {
         // straight back, again and again.
         self.reconnections.seen();
         let stopped = tokio::select! {
-            stopped = pause(self.backoff.next(), self.commands, self.waiting) => stopped,
+            stopped = pause(self.backoff.next(), self.requests, self.waiting) => stopped,
             () = self.reconnections.next(), if !self.woke_early => {
                 self.woke_early = true;
                 false
@@ -1285,12 +1297,58 @@ mod tests {
         assert_eq!(closed.stop("asked", never).await, Ok(Cancelled::Answered));
     }
 
+    /// Queued callers share the result of trying to serve the copy. Excess requests and
+    /// requests arriving during the attempt belong to a later attempt.
+    #[tokio::test(start_paused = true)]
+    async fn queued_sync_requests_share_a_bounded_attempt() {
+        let (requests, receiver) = mpsc::unbounded_channel();
+        let mut answers: Vec<_> = (0..=MAX_SYNC_WAITERS)
+            .map(|_| {
+                let (reply, answer) = oneshot::channel();
+                requests.send(reply).unwrap();
+                answer
+            })
+            .collect();
+        let (reply, answer) = oneshot::channel();
+        let mut late = Some(reply);
+        answers.push(answer);
+        let status = SharedStatus::new(Status::default());
+        let mut attempts = 0;
+        retrying(
+            receiver,
+            &status,
+            || None,
+            async |_, _| {
+                attempts += 1;
+                match attempts {
+                    1 => anyhow::bail!("hub offline"),
+                    2 => {
+                        requests.send(late.take().unwrap()).unwrap();
+                        anyhow::bail!("hub still offline");
+                    }
+                    3 => anyhow::bail!("hub unavailable"),
+                    _ => Ok(()),
+                }
+            },
+        )
+        .await;
+
+        for (index, mut answer) in answers.into_iter().enumerate() {
+            let expected = match index {
+                MAX_SYNC_WAITERS => "hub still offline",
+                index if index < MAX_SYNC_WAITERS => "hub offline",
+                _ => "hub unavailable",
+            };
+            assert_eq!(answer.try_recv().unwrap().unwrap_err().message, expected);
+        }
+    }
+
     /// A worker whose sync panics, as jj-lib does on some input, serves the copy again once it
     /// has backed off, rather than ending its thread and leaving the copy unserved; and
     /// the status says what the panic said. A sync that ends without failing ends the loop.
     #[tokio::test(start_paused = true)]
     async fn a_sync_that_panics_is_tried_again() {
-        let (_commands, receiver) = mpsc::unbounded_channel();
+        let (_requests, receiver) = mpsc::unbounded_channel();
         let status = SharedStatus::new(Status::default());
         let mut attempts = 0;
         let mut says = None;

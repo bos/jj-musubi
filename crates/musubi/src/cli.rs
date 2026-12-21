@@ -341,6 +341,8 @@ pub enum Command {
     /// `daemon.log` in musubi's state directory, under systemd to the journal, or under SMF to
     /// its log in /var/svc/log.
     ///
+    /// It checks for new operations every 30 seconds even if file watching is unavailable.
+    ///
     /// After detecting that the machine has woken, it ends old ssh connections and clears
     /// the delay from failed ssh attempts.
     ///

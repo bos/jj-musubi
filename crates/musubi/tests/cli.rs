@@ -2212,6 +2212,8 @@ fn the_daemon_picks_up_new_repositories() {
     commands start it in the background when they need it, logging to `daemon.log` in musubi's state
     directory, under systemd to the journal, or under SMF to its log in /var/svc/log.
 
+    It checks for new operations every 30 seconds even if file watching is unavailable.
+
     After detecting that the machine has woken, it ends old ssh connections and clears the delay from
     failed ssh attempts.
 
@@ -3398,6 +3400,8 @@ chmod +x "{exe}.new" && mv "{exe}.new" "{exe}"
     Without a subcommand, it runs the daemon in the foreground, logging to standard error. Other
     commands start it in the background when they need it, logging to `daemon.log` in musubi's state
     directory, under systemd to the journal, or under SMF to its log in /var/svc/log.
+
+    It checks for new operations every 30 seconds even if file watching is unavailable.
 
     After detecting that the machine has woken, it ends old ssh connections and clears the delay from
     failed ssh attempts.

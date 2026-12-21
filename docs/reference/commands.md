@@ -151,6 +151,9 @@ a minute. Reports expire after a day without contact.
 | `daemon restart` | Stop the daemon and start it again, as after upgrading jj-musubi. |
 | `daemon` | Run the daemon in the foreground, logging to the terminal. |
 
+The daemon watches each repo for new operations. If it can't set up a watch, it still checks
+every 30 seconds and syncs when the hub announces new work or you run `musubi sync`.
+
 `create`, `join`, and `clone` start a missing daemon and wait for the first sync. `sync` uses
 the daemon if running, or syncs directly with a warning. Each shows progress on a terminal.
 

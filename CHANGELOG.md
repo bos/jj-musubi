@@ -11,6 +11,9 @@
 - Killing a command just as the daemon starts its first sync now cancels that sync too.
   If the repo can't leave the hive, the daemon keeps syncing it.
 
+- A daemon that runs out of filesystem watches still syncs. It checks for local work every
+  30 seconds and skips redundant checks after a long sync.
+
 - Rename a machine with `jj config set --user musubi.machine-name <name>`: every repo on it
   takes the new name at its next sync, and the other machines and `musubi list` show it after
   theirs. Leaving and joining again is no longer the way to rename a copy. `--machine` on

@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 /// A directory watched for changes: files added to it, or one file in it going.
 pub struct Watcher {
     _watcher: notify::RecommendedWatcher,
-    events: mpsc::UnboundedReceiver<()>,
+    events: mpsc::Receiver<()>,
 }
 
 impl Watcher {
@@ -56,12 +56,12 @@ impl Watcher {
         dir: &Path,
         wanted: impl Fn(&notify::Event) -> bool + Send + 'static,
     ) -> anyhow::Result<Self> {
-        let (sender, events) = mpsc::unbounded_channel();
+        let (sender, events) = mpsc::channel(1);
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                 if event.is_ok_and(|event| wanted(&event)) {
-                    // The daemon stopped listening; nothing to notify.
-                    sender.send(()).ok();
+                    // A pending wake covers every change until the daemon looks again.
+                    sender.try_send(()).ok();
                 }
             })
             .context("creating filesystem watcher")?;
@@ -74,13 +74,11 @@ impl Watcher {
         })
     }
 
-    /// Waits for the next change, then swallows any already-queued ones: one look covers
-    /// them all.
+    /// Waits for one or more changes.
     pub async fn changed(&mut self) {
         if self.events.recv().await.is_none() {
             std::future::pending::<()>().await;
         }
-        while self.events.try_recv().is_ok() {}
     }
 }
 

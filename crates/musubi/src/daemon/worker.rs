@@ -681,7 +681,7 @@ struct Session<'a> {
     /// copy moved is news only there, until the poll: the op heads watch, on the old path,
     /// sees nothing on macOS, and on Linux sees heads under paths that no longer exist.
     moves: Option<Watcher>,
-    watcher: Watcher,
+    watcher: Option<Watcher>,
     reconnections: musubi_transport::Reconnections,
     notices: musubi_transport::Subscription,
     driver: NodeDriver,
@@ -695,6 +695,20 @@ struct Session<'a> {
     hive: HiveConfig,
     located: Located,
     entry: Entry,
+}
+
+/// One poll sees all the work that arrived during a long sync or a disconnection.
+fn polling() -> tokio::time::Interval {
+    let mut poll = tokio::time::interval(POLL_INTERVAL);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    poll
+}
+
+/// Running out of filesystem watches costs prompt notification, but polling still works.
+fn watch_heads(repo_path: &Path) -> Option<Watcher> {
+    Watcher::op_heads(repo_path)
+        .inspect_err(|err| tracing::debug!("polling for new operations: {err:#}"))
+        .ok()
 }
 
 impl<'a> Session<'a> {
@@ -723,13 +737,13 @@ impl<'a> Session<'a> {
         let transport = &connection.transport;
         let notices = transport.subscribe(&hive.head_subject()).await?;
         let reconnections = transport.reconnections();
-        let watcher = Watcher::op_heads(&located.repo_path)?;
+        let watcher = watch_heads(&located.repo_path);
         let moves = crate::settings::config_id_dir(&entry.config_id).and_then(|dir| {
             Watcher::moves(&dir)
                 .inspect_err(|err| tracing::debug!("{err:#}"))
                 .ok()
         });
-        let poll = tokio::time::interval(POLL_INTERVAL);
+        let poll = polling();
         tracing::info!("serving in hive {}", hive.display_name());
         Ok(Some(Self {
             commands,
@@ -767,8 +781,13 @@ impl<'a> Session<'a> {
             return Ok(Flow::On("a request".to_owned()));
         }
         let trigger = tokio::select! {
-            _ = self.poll.tick() => "the poll interval".to_owned(),
-            () = self.watcher.changed() => "a local operation".to_owned(),
+            _ = self.poll.tick() => {
+                if self.watcher.is_none() {
+                    self.watcher = watch_heads(&self.located.repo_path);
+                }
+                "the poll interval".to_owned()
+            }
+            () = crate::watch::changed(self.watcher.as_mut()) => "a local operation".to_owned(),
             () = crate::watch::changed(self.moves.as_mut()) => match copy::moved_to(&self.entry) {
                 // Served where it is now, once found again.
                 Some(path) => {
@@ -866,7 +885,7 @@ impl<'a> Session<'a> {
                 .with_new_config(settings.config().clone())?;
             self.driver
                 .reopen(self.located.open_with_settings(&settings)?)?;
-            self.watcher = Watcher::op_heads(&self.located.repo_path)?;
+            self.watcher = watch_heads(&self.located.repo_path);
             self.opened = now_identity;
         }
         Ok(())
@@ -1023,10 +1042,7 @@ impl<'a> Session<'a> {
         }
         // So too may the watcher, if the directory it watches was replaced, as by restoring
         // a backup: one watching a deleted directory never wakes.
-        match Watcher::op_heads(&self.located.repo_path) {
-            Ok(new) => self.watcher = new,
-            Err(err) => tracing::debug!("cannot watch afresh: {err:#}"),
-        }
+        self.watcher = watch_heads(&self.located.repo_path);
         self.retry = true;
         // The connection coming back while it waits, as after the machine slept, ends the
         // wait, but only once: a sync that itself loses the connection would otherwise come
@@ -1148,6 +1164,25 @@ fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A missing watch leaves the timer running. A long first sync doesn't queue a
+    /// separate fetch for each missed period.
+    #[tokio::test(start_paused = true)]
+    async fn polling_skips_missed_intervals() {
+        let dir = musubi_testutil::tempdir();
+        let mut watcher = watch_heads(dir.path());
+        assert!(watcher.is_none());
+        let mut poll = polling();
+        poll.tick().await;
+        tokio::time::advance(POLL_INTERVAL * 20).await;
+        assert!(
+            crate::watch::changed(watcher.as_mut())
+                .now_or_never()
+                .is_none()
+        );
+        poll.tick().await;
+        assert!(poll.tick().now_or_never().is_none());
+    }
 
     /// Every transition and gate decision, including carrying an application through the
     /// end of a command, as the Lean oracle gives it.

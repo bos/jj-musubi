@@ -126,7 +126,7 @@ fn attempt(storage: &mut Storage, expected: u8, objects: u8) {
     .answer(storage);
 
     kani::cover!(
-        result.is_err() && before == (1, 1) && storage.objects & 2 != 0,
+        result.is_err() && before == (Head { seq: 1, head: 1 }) && storage.objects & 2 != 0,
         "an error retains uploaded objects before acceptance"
     );
     assert!(storage.closed(storage.head));

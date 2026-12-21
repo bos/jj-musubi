@@ -108,14 +108,13 @@ impl HubStorage for HubAdapter {
         let canonical = self.store.canonical();
         let mut entries = Vec::with_capacity(ids.len());
         let ids: Vec<CanonicalOp> = ids.into_iter().map(CanonicalOp).collect();
-        for id in &ids {
-            entries.push(OpEntry {
-                id: id.0.clone(),
-                parents: canonical.parents(id)?.into_iter().map(|op| op.0).collect(),
-            });
-        }
         let bundle = temp_bundle(&self.tmp)?;
-        canonical.export_operations(&ids, &bundle)?;
+        canonical.export_with_parents(&ids, &bundle, |id, parents| {
+            entries.push(OpEntry {
+                id: id.clone(),
+                parents,
+            });
+        })?;
         Ok((entries, Attachment::bundle(bundle)))
     }
 

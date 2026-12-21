@@ -13,6 +13,7 @@ use jj_lib::op_store::ViewId;
 
 use super::CanonicalError;
 use super::CanonicalStore;
+use super::encoded_parents;
 use super::is_root_view;
 use super::validate::Admitted;
 use super::validate::admit;
@@ -167,12 +168,23 @@ impl CanonicalStore {
     /// views' normal forms (see `normal_view_bytes`), as the reader assumes when it
     /// takes the view one delta made as the base of the next.
     pub fn export_operations(&self, ops: &[CanonicalOp], out: &Path) -> Result<(), CanonicalError> {
+        self.export_with_parents(ops, out, |_, _| {})
+    }
+
+    /// As [`Self::export_operations`], reporting the parents of each operation.
+    /// A fetch announces those same parents in bundle order.
+    pub fn export_with_parents(
+        &self,
+        ops: &[CanonicalOp],
+        out: &Path,
+        mut exported: impl FnMut(&OperationId, Vec<OperationId>),
+    ) -> Result<(), CanonicalError> {
         let mut writer = BundleWriter::create(out)?;
         writer.begin_compressed()?;
         let mut sent = HashSet::new();
         // The views of the operations written so far, which are usually the next ones'
         // parents.
-        let mut views: HashMap<CanonicalOp, ViewId> = HashMap::new();
+        let mut views: HashMap<OperationId, ViewId> = HashMap::new();
         // The last view a delta went to, in normal form: usually the next delta's base.
         let mut last: Option<(ViewId, Vec<u8>)> = None;
         for id in ops {
@@ -180,11 +192,13 @@ impl CanonicalStore {
             let view_id = encoded_view_id(&encoded)
                 .ok_or_else(|| CanonicalError::MalformedOperation(id.0.hex()))?;
             let view_id = ViewId::from_bytes(view_id);
-            let mut parent_views = vec![];
-            for parent in self.parents(id)? {
-                parent_views.push(match views.get(&parent) {
+            let parents = encoded_parents(&encoded)
+                .ok_or_else(|| CanonicalError::MalformedOperation(id.0.hex()))?;
+            let mut parent_views = Vec::with_capacity(parents.len());
+            for parent in &parents {
+                parent_views.push(match views.get(parent) {
                     Some(view) => view.clone(),
-                    None => self.read_operation(&parent)?.view_id,
+                    None => self.shared.read_operation(parent)?.view_id,
                 });
             }
             let view = &view_id;
@@ -223,7 +237,8 @@ impl CanonicalStore {
                 }
             }
             writer.operation(id.0.as_bytes(), &encoded)?;
-            views.insert(id.clone(), view_id);
+            views.insert(id.0.clone(), view_id);
+            exported(&id.0, parents);
         }
         Ok(writer.finish()?)
     }

@@ -472,6 +472,16 @@ deadline, including the cap, then checks greeting and wake resets without rewrit
 deadlines. The sleep detector still compares real wall and monotonic clocks, since it detects
 the operating system suspending; the supervisor tests inject its wake notification.
 
+The [first sync model](conformance.md#stopping-a-first-sync) checks the gate's decisions.
+`an_abandoned_join_still_restarts` starts with the command gone and checks on the paused
+clock that stopping can still learn whether a previous worker applied anything.
+`a_copy_that_cant_leave_goes_on` polls both paths that could end a worker while its leave
+is still pending, then fails the write and checks that the worker can apply again.
+`a_failed_cleanup_after_leaving_keeps_the_gate_shut` gives the gate the error from dropping
+the entry after the membership write succeeded. These tests use no real daemon or files.
+On Unix, `stopping_a_join_during_its_first_sync_leaves_the_hive` interrupts or kills the
+command during a real sync and checks that the copy leaves before applying the hive's work.
+
 `daemon::worker::tests::a_sync_that_panics_is_tried_again` runs a copy worker's retry loop
 with an attempt that panics once, as jj-lib can on input it can't handle, on the paused clock.
 The loop must back off and try again rather than end the thread, which would leave the copy
@@ -554,7 +564,8 @@ again after the socket is deleted.
 Two CLI tests install real login services, and so run only with `MUSUBI_TEST_LOGIN_SERVICE=1`,
 which CI sets on its throwaway runners and illumos VM: never set it where musubi is installed for
 real. CI's illumos job, in an OmniOS VM, runs only the musubi crate's tests, less those in
-`copy::conformance`, which need the Lean oracle, and `moved_copies_sync_again`, which fails
+`copy::conformance` and `first_sync_conforms`, which need the Lean oracle, and
+`moved_copies_sync_again`, which fails
 there: the daemon doesn't notice a copy moved to another directory (see [copies.md](copies.md)).
 It runs as root, so the tests that use the real SMF never check real pfexec rights, a missing
 authorization, or SMF running musubi as another user; the stand-ins check what musubi does about a

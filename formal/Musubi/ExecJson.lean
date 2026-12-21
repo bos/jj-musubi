@@ -12,6 +12,7 @@ import Musubi.ParentsBefore
 import Musubi.Exec
 import Musubi.PresenceExec
 import Musubi.Copies
+import Musubi.FirstSync
 import Musubi.Chunks
 import Musubi.Identity
 import Musubi.RefsExec
@@ -730,6 +731,27 @@ def publicationReply (j : Json) : Except String Json := do
     ("afterView", nats afterState.view),
     ("afterIntentional", nats (Publication.protectedRoots afterState.operations))]
 
+/-- Every stage of a first sync, with the gate decisions and all its successors. -/
+def firstSyncReply (_ : Json) : Except String Json := do
+  let stages : List FirstSync.Stage :=
+    [.starting, .closed, .opened, .applying, .applied, .stopping, .stopped]
+  let events : List FirstSync.Event :=
+    [.start, .inheritApplied, .apply, .close, .stop, .left, .failed]
+  let name : FirstSync.Stage → String
+    | .starting => "Starting"
+    | .closed => "Closed"
+    | .opened => "Open"
+    | .applying => "Applying"
+    | .applied => "Applied"
+    | .stopping => "Stopping"
+    | .stopped => "Stopped"
+  let row (s : FirstSync.Stage) := Json.mkObj [
+    ("stage", toJson (name s)),
+    ("applied", toJson (FirstSync.applied s)),
+    ("mayApply", toJson (FirstSync.mayApply s)),
+    ("next", toJson (events.map fun e => name (FirstSync.step s e)))]
+  return Json.mkObj [("ok", toJson true), ("stages", toJson (stages.map row))]
+
 /-- The oracle's session: the node count and current state, once `reset`. -/
 abbrev Session := Option (Nat × EState)
 
@@ -738,7 +760,7 @@ or the model refusing what was decoded. -/
 def badRequestOps : List (String × (Json → Except String Json)) :=
   [("publication", publicationReply), ("chunks", chunksReply), ("refresh", refreshReply),
     ("attempts", attemptsReply), ("names", namesReply), ("copies", copiesReply),
-    ("copy-detach", copyDetachReply),
+    ("copy-detach", copyDetachReply), ("firstSync", firstSyncReply),
     ("expected", expectedReply), ("refs", refsReply), ("opHeads", OpHeads.Json.reply),
     ("realization", Realize.Json.reply)]
 

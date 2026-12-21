@@ -43,6 +43,7 @@ use super::status::SharedStatus;
 use super::status::Status;
 use super::status::now;
 use super::status::publication_held;
+use super::sync::Left;
 use super::sync::known;
 use super::sync::leave_hive;
 use super::sync::open_driver;
@@ -74,7 +75,7 @@ pub(super) enum Command {
 
 /// Whether the command waiting on a copy's first sync, which `musubi join`, `create` and
 /// `clone` ask for ([`crate::control::Request::Join`]), can still stop it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     /// Not known yet: the copy's worker is starting over for the sync.
     Starting,
@@ -85,11 +86,45 @@ enum Stage {
     Open,
     /// Too late: the copy has begun applying the hive's history, which goes on.
     Applying,
-    /// Stopped: the copy is leaving its hive.
+    /// Closed after allowing an application. A replacement worker needs to know this too.
+    Applied,
+    /// Leaving. The gate refuses to apply until the outcome is known.
     Stopping,
-    /// Stopped, and the copy left its hive. Its worker ends serving once it next waits, if it
-    /// hasn't.
+    /// The copy left its hive. End its worker.
     Stopped,
+}
+
+#[derive(Clone, Copy)]
+enum Event {
+    Start,
+    Inherit,
+    Apply,
+    Close,
+    Stop,
+    Left,
+    Failed,
+}
+
+impl Stage {
+    /// The transitions of `formal/Musubi/FirstSync.lean`. A stop reserves the gate until the
+    /// copy leaves or fails to leave. Only a successful leave ends the worker.
+    fn next(self, event: Event) -> Self {
+        match (self, event) {
+            (Self::Starting, Event::Start) => Self::Open,
+            (Self::Starting, Event::Inherit | Event::Apply) | (Self::Open, Event::Apply) => {
+                Self::Applying
+            }
+            (Self::Closed, Event::Inherit | Event::Apply) | (Self::Applying, Event::Close) => {
+                Self::Applied
+            }
+            (Self::Starting | Self::Open, Event::Close) | (Self::Stopping, Event::Failed) => {
+                Self::Closed
+            }
+            (Self::Open, Event::Stop) => Self::Stopping,
+            (Self::Stopping, Event::Left) => Self::Stopped,
+            _ => self,
+        }
+    }
 }
 
 /// A copy's first sync, as far as stopping it goes, shared by the server, the copy's worker,
@@ -103,8 +138,6 @@ struct Shared {
     /// The copy's machine key.
     key: String,
     stage: watch::Sender<Stage>,
-    /// Whether the gate has let the copy apply any of the hive's history, whatever the stage.
-    applied: AtomicBool,
 }
 
 impl FirstSync {
@@ -112,7 +145,6 @@ impl FirstSync {
         Self(Arc::new(Shared {
             key: key.to_owned(),
             stage: watch::Sender::new(stage),
-            applied: AtomicBool::new(false),
         }))
     }
 
@@ -126,59 +158,43 @@ impl FirstSync {
         Self::new(key, Stage::Starting)
     }
 
-    /// The worker has started over: the sync can be stopped, unless the copy has applied
-    /// some of the hive's history since it joined, as the worker it replaced may have, if
-    /// `applied`.
-    pub(super) fn started(&self, applied: bool) {
+    /// Takes one step under the channel lock and returns the stage before it.
+    fn step(&self, event: Event) -> Stage {
+        let mut before = None;
         self.0.stage.send_if_modified(|stage| {
-            let starting = *stage == Stage::Starting;
-            if starting {
-                *stage = if applied {
-                    Stage::Applying
-                } else {
-                    Stage::Open
-                };
-            }
-            starting
+            let old = *stage;
+            before = Some(old);
+            *stage = old.next(event);
+            *stage != old
+        });
+        before.expect("send_if_modified always runs its closure")
+    }
+
+    /// A worker we replaced may already have applied some of the hive's history.
+    pub(super) fn started(&self, applied: bool) {
+        self.step(if applied {
+            Event::Inherit
+        } else {
+            Event::Start
         });
     }
 
-    /// Whether the copy has applied any of the hive's history in this sync, stoppable or not.
-    pub(super) fn applied(&self) -> bool {
-        self.0.applied.load(Ordering::Acquire)
+    fn applied(&self) -> bool {
+        matches!(*self.0.stage.borrow(), Stage::Applying | Stage::Applied)
     }
 
-    /// The gate for the copy's sync: fails while the sync is stopped, and otherwise lets it
-    /// apply the hive's history, from when on it can't be stopped.
     fn may_apply(&self) -> anyhow::Result<()> {
-        let mut stopped = false;
-        self.0.stage.send_if_modified(|stage| match stage {
-            Stage::Stopping | Stage::Stopped => {
-                stopped = true;
-                false
-            }
-            Stage::Starting | Stage::Open => {
-                *stage = Stage::Applying;
-                true
-            }
-            Stage::Closed | Stage::Applying => false,
-        });
-        anyhow::ensure!(!stopped, "the first sync was stopped");
-        // Under no lock of the stage's, but before anything is applied, which is all that
-        // reading it after the worker's thread has finished needs.
-        self.0.applied.store(true, Ordering::Release);
+        let before = self.step(Event::Apply);
+        anyhow::ensure!(
+            !matches!(before, Stage::Stopping | Stage::Stopped),
+            "the first sync was stopped"
+        );
         Ok(())
     }
 
     /// No command can stop the sync any more, unless one has.
     pub(super) fn close(&self) {
-        self.0.stage.send_if_modified(|stage| {
-            let open = matches!(stage, Stage::Starting | Stage::Open | Stage::Applying);
-            if open {
-                *stage = Stage::Closed;
-            }
-            open
-        });
+        self.step(Event::Close);
     }
 
     /// Stops the sync, if it can be, because of `why`, taking the copy out of its hive with
@@ -195,17 +211,11 @@ impl FirstSync {
             .wait_for(|stage| *stage != Stage::Starting)
             .await
             .map_err(gone)?;
-        let stopping = self.0.stage.send_if_modified(|stage| {
-            let open = *stage == Stage::Open;
-            if open {
-                *stage = Stage::Stopping;
-            }
-            open
-        });
+        let stopping = self.step(Event::Stop) == Stage::Open;
         // At once, and not once the worker has ended, which may be after a long import, by
         // when the user may have joined again. Safe, as the copy has applied none of the
         // hive's history, and the gate lets its sync apply none now, wherever it is. Open, the
-        // stage is its worker's, the one serving the copy (`Supervisor::start`); one another
+        // stage is its worker's, the one serving the copy (`Supervisor::replace`); one another
         // command starts in its place, once it has gone, finds the copy left before it syncs,
         // since this leaves without waiting for anything.
         if stopping {
@@ -213,41 +223,45 @@ impl FirstSync {
             tracing::info!(copy = %key, "stopping the first sync, as {why}; the copy leaves its hive");
             match leave(key) {
                 Ok(()) => {
-                    self.0.stage.send_replace(Stage::Stopped);
+                    self.step(Event::Left);
+                }
+                Err(err) if err.is::<Left>() => {
+                    // The membership write committed. The stale entry fails the daemon's
+                    // membership check even if it survives until the next restart.
+                    tracing::warn!(copy = %key, "{err:#}");
+                    self.step(Event::Left);
                 }
                 // Not stopped after all: the sync goes on, as the copy is still in its hive.
                 // Its gate may have refused it meanwhile, which a retry gets past.
                 Err(err) => {
                     let err = format!("{err:#}");
                     tracing::error!(copy = %key, "the copy couldn't leave its hive: {err}");
-                    self.0.stage.send_replace(Stage::Closed);
+                    self.step(Event::Failed);
                     return Err(err);
                 }
             }
         }
-        let settled = stage
-            .wait_for(|stage| *stage != Stage::Stopping)
-            .await
-            .map_err(gone)?;
-        Ok(match &*settled {
+        Ok(match self.settled().await {
             Stage::Stopped => Cancelled::Stopped,
             Stage::Applying => Cancelled::TooLate,
             _ => Cancelled::Answered,
         })
     }
 
-    /// Whether the sync is stopped, so that nothing more of it is to be recorded.
-    fn is_stopped(&self) -> bool {
-        matches!(*self.0.stage.borrow(), Stage::Stopping | Stage::Stopped)
+    /// The worker may finish a sync while the command is writing the membership record.
+    /// Wait for the outcome before deciding whether to discard the result and exit.
+    async fn settled(&self) -> Stage {
+        let mut stage = self.0.stage.subscribe();
+        *stage
+            .wait_for(|stage| *stage != Stage::Stopping)
+            .await
+            .expect("the sender is held by self")
     }
 
     /// Resolves once the sync is stopped.
     async fn stopped(&self) {
         let mut stage = self.0.stage.subscribe();
-        stage
-            .wait_for(|stage| matches!(stage, Stage::Stopping | Stage::Stopped))
-            .await
-            .ok();
+        stage.wait_for(|stage| *stage == Stage::Stopped).await.ok();
     }
 }
 
@@ -291,10 +305,6 @@ impl Worker {
         }
     }
 
-    pub(super) fn first_sync(&self) -> FirstSync {
-        self.first.clone()
-    }
-
     pub(super) fn is_finished(&self) -> bool {
         self.thread.is_finished()
     }
@@ -308,11 +318,18 @@ impl Worker {
         Ok(result)
     }
 
-    pub(super) async fn stop(self) {
+    /// Whether this worker could have applied history, even as it stopped. A worker
+    /// already finished served the copy before it last left its hive.
+    pub(super) async fn stop(self) -> bool {
+        let live = !self.is_finished();
+        self.first.close();
         self.stop.send(true).ok();
         tokio::task::spawn_blocking(move || self.thread.join().ok())
             .await
             .ok();
+        // A cancellation that won before close may still be writing the leave.
+        self.first.settled().await;
+        live && self.first.applied()
     }
 
     pub(super) fn progress(&self) -> Activity {
@@ -909,7 +926,7 @@ impl<'a> Session<'a> {
         } = attempt;
         // The copy has left its hive: nothing of this sync is its to record, nor the hub's to
         // hear. Serving ends as soon as this waits.
-        if self.first.is_stopped() {
+        if self.first.settled().await == Stage::Stopped {
             return Ok(Flow::Done);
         }
         // The hive is over: leave it, then say so, so that whoever asked finds it left.
@@ -1132,6 +1149,53 @@ fn report(
 mod tests {
     use super::*;
 
+    /// Every transition and gate decision, including carrying an application through the
+    /// end of a command, as the Lean oracle gives it.
+    #[cfg_attr(target_os = "illumos", ignore = "no Lean on illumos")]
+    #[test]
+    fn first_sync_conforms() {
+        use serde_json::json;
+
+        use crate::copy::conformance::oracle::Oracle;
+
+        let stages = [
+            Stage::Starting,
+            Stage::Closed,
+            Stage::Open,
+            Stage::Applying,
+            Stage::Applied,
+            Stage::Stopping,
+            Stage::Stopped,
+        ];
+        let events = [
+            Event::Start,
+            Event::Inherit,
+            Event::Apply,
+            Event::Close,
+            Event::Stop,
+            Event::Left,
+            Event::Failed,
+        ];
+        let rows = stages.map(|stage| {
+            let first = FirstSync::new("k", stage);
+            let applied = first.applied();
+            let may_apply = first.may_apply().is_ok();
+            let next = events.map(|event| {
+                let first = FirstSync::new("k", stage);
+                assert_eq!(first.step(event), stage);
+                format!("{:?}", *first.0.stage.borrow())
+            });
+            json!({
+                "stage": format!("{stage:?}"),
+                "applied": applied,
+                "mayApply": may_apply,
+                "next": next,
+            })
+        });
+        let reply = Oracle::with(|oracle| oracle.call(&json!({"op": "firstSync"})));
+        assert_eq!(reply, json!({"ok": true, "stages": rows}));
+    }
+
     fn left(_: &str) -> anyhow::Result<()> {
         Ok(())
     }
@@ -1207,13 +1271,40 @@ mod tests {
         assert_eq!(says.as_deref(), Some("the sync panicked: no luck"));
     }
 
+    /// The membership write succeeded. A later error dropping the entry cannot reopen the
+    /// gate for a worker still importing a fetch.
+    #[tokio::test]
+    async fn a_failed_cleanup_after_leaving_keeps_the_gate_shut() {
+        let first = FirstSync::starting("k");
+        first.started(false);
+        let stopped = first
+            .stop("asked", |_| Err(anyhow::anyhow!("disk full").context(Left)))
+            .await;
+        assert_eq!(stopped, Ok(Cancelled::Stopped));
+        assert!(first.may_apply().is_err());
+        assert!(futures::poll!(std::pin::pin!(first.stopped())).is_ready());
+    }
+
     /// A copy that can't leave its hive goes on syncing, and the stop says why.
     #[tokio::test]
     async fn a_copy_that_cant_leave_goes_on() {
         let first = FirstSync::starting("k");
         first.started(false);
-        let stuck = |_: &str| -> anyhow::Result<()> { anyhow::bail!("stuck") };
+        let mut exit = std::pin::pin!(first.stopped());
+        let mut result = std::pin::pin!(first.settled());
+        let stuck = |_: &str| -> anyhow::Result<()> {
+            use futures::FutureExt as _;
+
+            // A sync that reaches the gate during the write must wait to decide whether
+            // to exit or retry. Neither path out of the worker may end it here.
+            assert!(first.may_apply().is_err());
+            assert!(exit.as_mut().now_or_never().is_none());
+            assert!(result.as_mut().now_or_never().is_none());
+            anyhow::bail!("stuck")
+        };
         assert_eq!(first.stop("asked", stuck).await, Err("stuck".to_owned()));
+        assert!(futures::poll!(&mut exit).is_pending());
+        assert_eq!(result.await, Stage::Closed);
         assert!(first.may_apply().is_ok());
     }
 }

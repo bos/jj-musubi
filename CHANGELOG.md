@@ -8,6 +8,9 @@
 - `musubi list` can show more hives than fit in one reply. Upgrade the hub and every machine
   together. Earlier builds cannot sync with this protocol.
 
+- Killing a command just as the daemon starts its first sync now cancels that sync too.
+  If the repo can't leave the hive, the daemon keeps syncing it.
+
 - Rename a machine with `jj config set --user musubi.machine-name <name>`: every repo on it
   takes the new name at its next sync, and the other machines and `musubi list` show it after
   theirs. Leaving and joining again is no longer the way to rename a copy. `--machine` on

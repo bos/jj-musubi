@@ -15,6 +15,7 @@ results and state with the oracle. This document owns that correspondence and it
 | `Realize.lean`: realization among jj commands and crashes | `node/realize/advance.rs` | `concurrent_tests` against jj's own merge, through the oracle, and `realize_laws` against jj | [Realization](#realization) |
 | `Expected.lean`: conflicted-ref history | `node/git.rs::expected` | `expected_history_conforms_to_model`, through the oracle | [Expected values from history](#expected-values-from-history) |
 | `Chunks.lean`: chunked blobs | `BlobStore::receive`, and `RemoteHub`'s `upload` and `download` | `receive_follows_the_prefix_model` and `transfers_follow_the_attempt_model`, through the oracle | [Chunked blobs](#chunked-blobs) |
+| `FirstSync.lean`: stopping a first sync | `daemon::worker::FirstSync` | `first_sync_conforms`, through the oracle | [Stopping a first sync](#stopping-a-first-sync) |
 | `Copies.lean`: which local repository is a joined copy | `copy::standing`, `refine` and `check` | `copy::conformance::decisions_conformance`, through the oracle | [Copies](#copies) |
 | `Publication.lean`, `PublicationDelta.lean`: per-commit snapshot budgets, scoped approval and selected cleanup | `node/publication` and the pre-upload gate | `node::publication::tests` through the oracle, and `musubi-sync` publication fixtures | [Snapshot publication](#snapshot-publication) |
 | `Identity.lean`, `Names.lean`: the names other machines' workspaces show under | `workspaces::display_names` | `workspaces::tests::names_conform`, through the oracle | [Workspace names](#workspace-names) |
@@ -1328,6 +1329,22 @@ The oracle's refresh request and reply, for ages either side of `renew`, ten min
 
 The reply has, for each age, what `Chunks.refresh` makes of it, as a chunk touches the blob:
 `0` where it renews it.
+
+## Stopping a first sync
+
+`formal/Musubi/FirstSync.lean` models one worker's gate while its command can cancel the
+first sync ([design.md, "Local integration"](design.md#local-integration)). Each step in
+`crates/musubi/src/daemon/worker.rs` takes the watch channel's lock. The daemon starts the
+worker, carrying forward any earlier grant, or tries to apply, closes the cancellation
+window, claims the right to leave, or records how the membership write went.
+
+`daemon::worker::tests::first_sync_conforms` sends `{"op":"firstSync"}` to the oracle. Its
+`stages` replies give, for each stage, its name, whether the gate has already granted
+permission, whether it now would, and its seven successors in the order above (start
+without or with a grant). The test checks both gate decisions and all 49 transitions.
+The model assumes one worker, serialized changes to its stage, and a caller reporting the
+outcome of the leave it claimed. The scheduling and file operations are for [the daemon
+tests](testing.md) to check.
 
 ## Copies
 

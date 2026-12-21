@@ -22,6 +22,17 @@ use crate::copy;
 use crate::hub::Connection;
 use crate::repo::Located;
 
+/// The record already says the copy left. A failure to drop the entry must never let a
+/// worker that was waiting for this write start applying history again.
+#[derive(Debug)]
+pub(super) struct Left;
+
+impl std::fmt::Display for Left {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the repository left its hive but its daemon entry could not be removed")
+    }
+}
+
 /// Records inactive `membership` for the repository at `located` and drops its daemon entry,
 /// as when the hub says its hive was removed. Returns false, doing nothing, if it isn't part
 /// of `hive` through the same hub (any more), as when it left it, joined another, or moved
@@ -47,7 +58,7 @@ pub fn leave_hive(
     }
     .save(&located.repo_path)?;
     if let Some(key) = key {
-        UserState::remove_entry(&key)?;
+        UserState::remove_entry(&key).map_err(|err| err.context(Left))?;
     }
     fs::remove_file(Status::path(&located.repo_path)).ok();
     Ok(true)

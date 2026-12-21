@@ -18,6 +18,7 @@ import Musubi.Expected
 import Musubi.Presence
 import Musubi.PresenceExec
 import Musubi.Copies
+import Musubi.FirstSync
 import Musubi.Names
 import Musubi.Identity
 import Musubi.Contract
@@ -39,6 +40,12 @@ elab "#assert_axioms " id:ident : command => do
     logErrorAt id m!"{name} depends on {extra.toList}"
 
 open Musubi
+
+#assert_axioms FirstSync.applied_kept
+#assert_axioms FirstSync.apply_blocks_stop
+#assert_axioms FirstSync.exit_requires_leave
+#assert_axioms FirstSync.stopped_stays
+#assert_axioms FirstSync.failed_retries
 
 #assert_axioms Publication.cleanup_keeps_current_view
 #assert_axioms Publication.cleanup_keeps_intentional

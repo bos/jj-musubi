@@ -1182,8 +1182,17 @@ operations of this machine's own, such as a merge of its op heads, so ending it 
 waits leaves the repository with none of the hive's history. Only a repository that had no
 record of a hive, or one that says it left, can stop it: stopping marks the record left. The
 copy then leaves its hive without telling it, which would take the sync that was stopped,
-keeping the key the hub took for a join again; a copy whose sync has begun applying finishes
+keeping the key the hub took for a join again. A copy whose sync has begun applying finishes
 it.
+
+The daemon starts the worker's restart task before checking whether the command went away.
+Only one command at a time replaces a copy's worker, from taking the previous worker out
+of the registry through waiting for it to finish and installing its successor. Stopping
+waits for that task to say whether the previous worker already passed the gate.
+While the copy writes its leave, the gate refuses to apply, and a worker finishing a sync
+waits for the write's outcome. A failed membership write lets the worker retry. Once the
+record says the copy left, cancellation ends the worker even if removing the daemon entry
+then fails. [Conformance](conformance.md#stopping-a-first-sync) describes the gate's model.
 
 Only the owner may reach the control socket. musubi refuses unsafe socket directories or a
 named pipe another user has claimed, and a lock prevents a second daemon from taking over the

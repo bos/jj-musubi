@@ -16,6 +16,8 @@ other terms are those of [design.md, "Vocabulary"](../docs/internals/design.md#v
 - Which repository on a machine is the copy of a key, which is a duplicate, and how a
   checkout recovers from an interrupted leave, join or fresh join
   (`Musubi/Copies.lean`; [copies.md](../docs/internals/copies.md)).
+- When a joining copy can stop its first sync (`Musubi/FirstSync.lean`;
+  [design.md, "Local integration"](../docs/internals/design.md#local-integration)).
 - The names copies record for themselves, and the names a machine shows other machines'
   workspaces under, among the copies present at an operation (`Musubi/Identity.lean`,
   `Musubi/Names.lean`; [design.md, "Which workspaces are this machine's
@@ -32,8 +34,9 @@ other terms are those of [design.md, "Vocabulary"](../docs/internals/design.md#v
   [design.md, "Snapshot publication
   budgets"](../docs/internals/design.md#snapshot-publication-budgets)).
 
-The models of chunked transfers, per-machine refs, presence, copies, workspace names, snapshot
-publication, moving op heads and realization are separate from the protocol model's state.
+The models of chunked transfers, per-machine refs, presence, copies, first syncs, workspace
+names, snapshot publication, moving op heads and realization are separate from the protocol
+model's state.
 
 No proof is left unfinished (Lean's `sorry`) and the model adds no axioms. Every main theorem
 depends only on Lean's standard `propext`, `Classical.choice` and `Quot.sound`, some on fewer.
@@ -112,6 +115,7 @@ deleted with them. Rebuilding one on `Exec` is a separate project.
 | `Musubi/Presence.lean` | Which copies a hive shows. |
 | `Musubi/PresenceExec.lean` | The presence rule, copies' names, and how long each has held its name, on a finite history, executable, for the oracle. |
 | `Musubi/RefsExec.lean` | `Refs.lean`'s slot functions on targets a test numbers, with jj's merges as a table, for the oracle. |
+| `Musubi/FirstSync.lean` | A worker's first sync, its application gate and cancellation. |
 | `Musubi/Copies.lean` | Copy identity, moves, duplicates, and recovery at the durable write boundaries of leave, join and a fresh join. |
 | `Musubi/Names.lean` | The candidate prefixes a machine's workspaces can be shown under, and the first one free. |
 | `Musubi/Identity.lean` | Names copies record (`musubi.name`), how long each has held its name, and the names a machine shows the copies present under, with `#guard` tests of them. |
@@ -123,7 +127,7 @@ deleted with them. Rebuilding one on `Exec` is a separate project.
 | `Musubi/Realize.lean` | Realization against jj: the operation store, op heads and lock, jj's merge of op heads as laws (`Jj`), your commands, musubi's publication and crashes, the six promises, and `settledE`, what the oracle answers. |
 | `Musubi/RealizeJson.lean` | The oracle's `realization` request. |
 | `Musubi/Axioms.lean` | `#assert_axioms`, which fails unless a theorem uses only the standard axioms, for every main theorem. |
-| `Oracle.lean` | The `oracle` executable: a stdin/stdout loop around `ExecJson.handle`, which also answers measure, upload, presence, copies, chunks, attempts, names, refs, expected-value, publication, op-head and realization requests. |
+| `Oracle.lean` | The `oracle` executable: a stdin/stdout loop around `ExecJson.handle`, which also answers measure, upload, presence, copies, first sync, chunks, attempts, names, refs, expected-value, publication, op-head and realization requests. |
 | `test/smoke.jsonl`, `test/smoke.expected`, `test/run_smoke.sh` | The oracle smoke test. |
 
 ## Correspondence with protocol.md
@@ -495,6 +499,18 @@ defines work and forgets). For any operation graph:
 - `umax_merge`, `umax_work`, `umax_forget`, `present_iff_umax`: what musubi keeps of each
   copy, its latest work that no forget saw (`UMax`), follows from an operation's parents'
   alone, and says whether the copy is present.
+
+### Stopping a first sync (`FirstSync.lean`)
+
+One worker's gate and the command waiting for its first sync share a stage. The model takes
+one step per change under the watch channel's lock. A worker that replaces another can start
+with permission already granted. `applied_kept` and `apply_blocks_stop` prove that every
+sequence of events after a grant retains it and rules out a successful cancellation.
+`exit_requires_leave` and `stopped_stays` prove that cancellation can end the worker only
+after the copy leaves its hive, and then the gate stays shut. `failed_retries` says a failed
+membership write lets the worker try again. Scheduling, other reasons to end a worker and
+the result of file writes are outside this model. See the [conformance
+check](../docs/internals/conformance.md#stopping-a-first-sync).
 
 ### Workspace names (`Identity.lean`, `Names.lean`)
 

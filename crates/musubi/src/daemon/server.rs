@@ -31,16 +31,24 @@ use crate::watch::Watcher;
 /// The copies being served, by machine key, and the connections to hubs they share.
 struct Supervisor {
     repos: Mutex<HashMap<String, Worker>>,
+    handoffs: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// The first syncs commands asked for, by the token each `Join` names, which its `Cancel`
     /// names too. Kept, closed, once answered: a `Cancel` that comes late finds it so.
     first_syncs: Mutex<HashMap<String, FirstSync>>,
     hubs: Arc<Hubs>,
 }
 
+enum Replacement {
+    Serve(FirstSync),
+    Stop,
+    StopIfUnregistered,
+}
+
 impl Supervisor {
     fn new(hubs: Hubs) -> Self {
         Self {
             repos: Mutex::default(),
+            handoffs: Mutex::default(),
             first_syncs: Mutex::default(),
             hubs: Arc::new(hubs),
         }
@@ -50,23 +58,15 @@ impl Supervisor {
         self.repos.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Starts serving `key`'s copy, unless it already is, its first sync stoppable as `first`
-    /// says, unless the copy has `applied` some of the hive's history. Returns whether it
-    /// started.
-    ///
-    /// Under the lock of the workers, as `remove` closes the first sync of the one it takes
-    /// away: so a first sync is open, and stopping it leaves the hive, only while the worker
-    /// serving the copy is the one its gate holds back. No other applies anything meanwhile.
-    fn start(&self, key: String, first: FirstSync, applied: bool) -> bool {
-        let mut repos = self.lock();
-        // A thread that finished, as after its hive was removed, serves nothing.
-        if repos.get(&key).is_some_and(|served| !served.is_finished()) {
-            first.close();
-            return false;
-        }
-        first.started(applied);
-        repos.insert(key.clone(), Worker::start(key, self.hubs.clone(), first));
-        true
+    /// Only one command at a time may take out a worker and install its successor.
+    /// Another copy needn't wait for this one's thread to finish a long import.
+    async fn handoff(&self, key: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.handoffs.lock().unwrap_or_else(PoisonError::into_inner);
+            locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+            locks.entry(key.to_owned()).or_default().clone()
+        };
+        lock.lock_owned().await
     }
 
     /// The first sync of `key`'s copy that the `Join` of `token` asks for, whichever of it and
@@ -91,22 +91,36 @@ impl Supervisor {
             .unwrap_or_else(|_| Err("the repository's thread stopped".to_owned()))
     }
 
-    /// Stops serving `key`'s copy, waiting for its thread to finish.
-    async fn remove(&self, key: &str) -> bool {
-        let Some(served) = self.lock().remove(key) else {
+    /// Stops the previous worker, if any, and starts its replacement if requested.
+    /// Keep the handoff until the new worker is visible. Otherwise a concurrent Join
+    /// could see an empty slot and allow cancellation after history was applied.
+    async fn replace(&self, key: &str, next: Replacement) -> bool {
+        let _handoff = self.handoff(key).await;
+        // A rejoin may have installed a new worker since cleanup noticed this entry
+        // was gone. Check again under the same lock that protects replacement.
+        if matches!(next, Replacement::StopIfUnregistered)
+            && !UserState::load().is_ok_and(|state| state.entry(key).is_none())
+        {
             return false;
+        }
+        let previous = self.lock().remove(key);
+        let removed = previous.is_some();
+        let applied = match previous {
+            Some(served) => served.stop().await,
+            None => false,
         };
-        // No command can stop the sync of a worker no longer serving the copy: the one that
-        // takes its place isn't held back by its gate.
-        served.first_sync().close();
-        served.stop().await;
-        true
+        if let Replacement::Serve(first) = next {
+            first.started(applied);
+            let worker = Worker::start(key.to_owned(), self.hubs.clone(), first);
+            self.lock().insert(key.to_owned(), worker);
+        }
+        removed
     }
 
     async fn stop_all(&self) {
         let keys: Vec<String> = self.lock().keys().cloned().collect();
         for key in keys {
-            self.remove(&key).await;
+            self.replace(&key, Replacement::Stop).await;
         }
     }
 
@@ -152,9 +166,14 @@ impl Daemon {
                     .await,
             ),
             Request::Remove { key } => {
-                if self.supervisor.remove(&key).await {
-                    tracing::info!("stopped serving {key}");
-                }
+                // A deadline must not release the handoff while the thread still runs.
+                tokio::spawn(async move {
+                    if self.supervisor.replace(&key, Replacement::Stop).await {
+                        tracing::info!("stopped serving {key}");
+                    }
+                })
+                .await
+                .ok();
                 Response::Remove(Ok(()))
             }
             Request::Sync { key } => Response::Sync(self.supervisor.sync(&key).await),
@@ -177,24 +196,19 @@ impl Daemon {
     ) -> Result<Synced, String> {
         /// Lets no command stop the first sync once this ends: answered, or dropped, as when
         /// the request's deadline passes. One that has stopped it already, has.
-        struct Closing(Option<FirstSync>);
+        struct Closing(FirstSync);
         impl Drop for Closing {
             fn drop(&mut self) {
-                if let Some(first) = &self.0 {
-                    first.close();
-                }
+                self.0.close();
             }
         }
         // Known before the restart, so that a `Cancel` meanwhile waits for it.
         let first = self.supervisor.first_sync(&key, token);
-        let _closing = Closing(Some(first.clone()));
-        let synced = async {
-            self.restart(&key, first.clone()).await;
-            self.supervisor.sync(&key).await
-        };
-        tokio::select! {
-            synced = synced => synced,
-            () = abandoned => {
+        let _closing = Closing(first.clone());
+        let restart = self.clone().restart(key.clone(), first.clone());
+        match wait_for_join(restart, self.supervisor.sync(&key), abandoned).await {
+            Some(answer) => answer,
+            None => {
                 first
                     .stop("the command waiting on it went away", leave_unsynced)
                     .await
@@ -205,46 +219,50 @@ impl Daemon {
     }
 
     async fn add(&self, key: String) -> Result<Synced, String> {
-        self.restart(&key, FirstSync::closed(&key)).await;
+        let restart = self.clone().restart(key.clone(), FirstSync::closed(&key));
+        tokio::spawn(restart).await.ok();
         self.supervisor.sync(&key).await
     }
 
-    /// Starts serving `key`'s copy, starting over if it serves it already, with its entry as
-    /// it is now, as after joining again; its first sync stoppable as `first` says.
-    async fn restart(&self, key: &str, first: FirstSync) {
-        tracing::info!("serving {key} from now on");
-        // On a task of its own, which finishes even if this request is cancelled, as when the
-        // command asking gives up: else the copy could be left unserved between stopping and
-        // starting.
-        let supervisor = self.supervisor.clone();
-        let restart = key.to_owned();
-        tokio::spawn(async move {
-            // A worker serving it already, as one a daemon starting just now does, may have
-            // applied some of the hive's history to it: then the sync can't be stopped. Not one
-            // that has finished, which served the copy before it last left its hive.
-            let before = supervisor
-                .lock()
-                .get(&restart)
-                .filter(|served| !served.is_finished())
-                .map(Worker::first_sync);
-            supervisor.remove(&restart).await;
-            // Started by another command meanwhile, no worker ever has this first sync.
-            let applied = before.is_some_and(|before| before.applied());
-            supervisor.start(restart.clone(), first, applied);
-            // An entry it took the place of, at the same path, is no longer served. Looked
-            // up afresh for each, so that one another command has just added is kept.
-            let served: Vec<String> = supervisor.lock().keys().cloned().collect();
-            for other in served.iter().filter(|other| **other != restart) {
-                let entered = UserState::load()
-                    .map(|state| state.entry(other).is_some())
-                    .unwrap_or(true);
-                if !entered {
-                    supervisor.remove(other).await;
-                }
-            }
-        })
-        .await
-        .ok();
+    /// Starts serving the copy with its current entry. Both callers spawn this as a separate
+    /// task so cancellation cannot strand the copy between stopping and starting.
+    async fn restart(self, restart: String, first: FirstSync) {
+        tracing::info!("serving {restart} from now on");
+        let supervisor = self.supervisor;
+        supervisor
+            .replace(&restart, Replacement::Serve(first))
+            .await;
+        // An entry at the same path may have lost its place to this copy.
+        let Ok(state) = UserState::load() else { return };
+        let stale: Vec<_> = supervisor
+            .lock()
+            .keys()
+            .filter(|key| **key != restart && state.entry(key).is_none())
+            .cloned()
+            .collect();
+        for key in stale {
+            supervisor
+                .replace(&key, Replacement::StopIfUnregistered)
+                .await;
+        }
+    }
+}
+
+/// Start the task before polling either branch. An already disconnected client can win
+/// the select before the sync is polled even once, and stopping needs the restart to finish.
+async fn wait_for_join<T>(
+    restart: impl Future<Output = ()> + Send + 'static,
+    sync: impl Future<Output = T>,
+    abandoned: Abandoned,
+) -> Option<T> {
+    let restarting = tokio::spawn(restart);
+    tokio::select! {
+        biased;
+        () = abandoned => None,
+        answer = async {
+            restarting.await.ok();
+            sync.await
+        } => Some(answer),
     }
 }
 
@@ -336,7 +354,10 @@ pub(super) async fn listen(
     .await?;
     for entry in copies {
         let first = FirstSync::closed(&entry.key);
-        daemon.supervisor.start(entry.key, first, false);
+        daemon
+            .supervisor
+            .replace(&entry.key, Replacement::Serve(first))
+            .await;
     }
     tracing::info!("listening on {socket}");
     // A daemon whose lock file was deleted, as by cleaning up its directory, has nothing to
@@ -421,4 +442,44 @@ pub(super) async fn listen(
     }
     tracing::info!("stopped");
     Ok(upgraded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::Cancelled;
+
+    /// During the gap between workers a join and a removal must both wait.
+    #[tokio::test]
+    async fn a_handoff_blocks_only_commands_replacing_the_same_worker() {
+        let supervisor = Supervisor::new(Hubs::new(tokio::runtime::Handle::current(), false));
+        let _handoff = supervisor.handoff("k").await;
+        let first = FirstSync::starting("k");
+        let mut join = std::pin::pin!(supervisor.replace("k", Replacement::Serve(first)));
+        let mut remove = std::pin::pin!(supervisor.replace("k", Replacement::Stop));
+        let mut cleanup = std::pin::pin!(supervisor.replace("k", Replacement::StopIfUnregistered));
+        assert!(futures::poll!(&mut cleanup).is_pending());
+        assert!(futures::poll!(&mut join).is_pending());
+        assert!(futures::poll!(&mut remove).is_pending());
+        assert!(!supervisor.replace("other", Replacement::Stop).await);
+    }
+
+    /// The client has already gone by the first poll. The restart must still release the
+    /// command waiting to stop the sync. The deadline is on Tokio's paused clock.
+    #[tokio::test(start_paused = true)]
+    async fn an_abandoned_join_still_restarts() {
+        let first = FirstSync::starting("k");
+        let starting = first.clone();
+        let answer = wait_for_join(
+            async move { starting.started(false) },
+            std::future::pending::<()>(),
+            Box::pin(std::future::ready(())),
+        )
+        .await;
+        assert!(answer.is_none());
+        let stopped = tokio::time::timeout(Duration::from_secs(1), first.stop("gone", |_| Ok(())))
+            .await
+            .expect("the restart was never started");
+        assert_eq!(stopped, Ok(Cancelled::Stopped));
+    }
 }

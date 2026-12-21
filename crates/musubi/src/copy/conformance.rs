@@ -22,7 +22,7 @@ use crate::config::Membership;
 
 #[path = "../../../musubi-core/tests/support/oracle.rs"]
 #[allow(dead_code, clippy::unwrap_used)]
-mod oracle;
+pub(crate) mod oracle;
 
 pub(crate) mod detach;
 

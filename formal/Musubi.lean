@@ -24,6 +24,7 @@ import Musubi.RefsExec
 import Musubi.Expected
 import Musubi.ExpectedExec
 import Musubi.Copies
+import Musubi.FirstSync
 import Musubi.Names
 import Musubi.Identity
 import Musubi.OpHeads

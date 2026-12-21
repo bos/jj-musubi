@@ -816,6 +816,42 @@ impl CanonicalStore {
         heads: &[CanonicalOp],
         bases: &[CanonicalOp],
     ) -> Result<Vec<CanonicalOp>, CanonicalError> {
+        let ([head], [base]) = (heads, bases) else {
+            return self.walk_difference(heads, bases);
+        };
+        let floor = self.generation(base)?;
+        if floor == 0 {
+            // Neither the root nor an absent base excludes any stored operation.
+            return self.ancestors_until(heads, |_| false);
+        }
+
+        // Every operation above the base's generation is ours to return. Peel off a
+        // single-parent chain so a push adding just that chain needs no queue or set.
+        let mut id = head.clone();
+        let mut chain = vec![];
+        for _ in floor..self.generation(head)? {
+            let mut parents = self.parents(&id)?;
+            if parents.len() != 1 {
+                break;
+            }
+            chain.push(id);
+            id = parents.pop().expect("one parent");
+        }
+        chain.reverse();
+        if id == *base {
+            return Ok(chain);
+        }
+        // At a merge or an unrelated operation, walk only what remains below the chain.
+        let mut order = self.walk_difference(&[id], bases)?;
+        order.append(&mut chain);
+        Ok(order)
+    }
+
+    fn walk_difference(
+        &self,
+        heads: &[CanonicalOp],
+        bases: &[CanonicalOp],
+    ) -> Result<Vec<CanonicalOp>, CanonicalError> {
         const HEAD: u8 = 1;
         const BASE: u8 = 2;
         struct Walk {

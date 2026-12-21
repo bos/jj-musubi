@@ -263,19 +263,18 @@ impl HubStore {
     }
 
     /// `anc*(head) \ anc*(base)`, ancestors first. When both were accepted heads this needs
-    /// no graph walk: `anc*(hist[i])` is exactly the operations accepted by sequence number
-    /// `i`, since accepted heads only ever descend from earlier ones. Otherwise it walks.
+    /// no walk of the base history. Each accepted head descends from earlier ones, so
+    /// `anc*(hist[i])` is exactly the operations accepted by sequence number `i`.
     pub fn ops_since(
         &self,
         head: &OperationId,
         base: &OperationId,
     ) -> Result<Vec<OperationId>, StoreError> {
         let (Some(head_seq), Some(base_seq)) = (self.head_seq(head), self.head_seq(base)) else {
-            let excluded: HashSet<OperationId> = self
-                .ancestors_until(std::slice::from_ref(base), |_| false)?
-                .into_iter()
-                .collect();
-            return self.ancestors_until(std::slice::from_ref(head), |id| excluded.contains(id));
+            let ops = self
+                .canonical
+                .ancestors_excluding(&[CanonicalOp(head.clone())], &[CanonicalOp(base.clone())])?;
+            return Ok(ops.into_iter().map(|op| op.0).collect());
         };
         let in_range = |id: &OperationId| {
             self.accepted

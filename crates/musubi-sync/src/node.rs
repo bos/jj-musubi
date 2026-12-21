@@ -72,8 +72,6 @@ pub struct NodeAdapter {
     /// which `read_heads` requires to stay below the op heads as it does the base.
     pushed_path: PathBuf,
     accepted_push_path: PathBuf,
-    /// `anc*(base)` for the most recent `base` asked about.
-    base_ancestry: RefCell<Option<(OpId, HashSet<OpId>)>>,
     /// The parents of operations a fetch staged that were not local, until they are
     /// realized, so that planning their realization needn't read each one again. A
     /// canonical operation never changes, so neither does an entry.
@@ -101,7 +99,6 @@ impl NodeAdapter {
             gate: None,
             clock: Box::new(SystemClock),
             tmp,
-            base_ancestry: RefCell::new(None),
             staged: HashMap::new(),
             staged_children: HashMap::new(),
             staged_commits: None,
@@ -268,32 +265,6 @@ impl NodeAdapter {
         Ok(heads)
     }
 
-    /// Makes `base_ancestry` hold `anc*(base)`, extending what it held where `base` descends
-    /// from that.
-    fn cache_ancestry(&self, base: &OpId) -> anyhow::Result<()> {
-        let store = self.repo.canonical_store();
-        let bases = [canonical(base)];
-        let mut cache = self.base_ancestry.borrow_mut();
-        let set = match cache.take() {
-            Some((cached, set)) if cached == *base => set,
-            Some((cached, mut set)) if self.canonical_is_ancestor(&cached, base)? => {
-                set.extend(op_ids(
-                    store.ancestors_until(&bases, |id| set.contains(&id.0))?,
-                ));
-                set
-            }
-            _ => {
-                let mut set: HashSet<OpId> = op_ids(store.ancestors_until(&bases, |_| false)?)
-                    .into_iter()
-                    .collect();
-                set.insert(self.root().clone());
-                set
-            }
-        };
-        *cache = Some((base.clone(), set));
-        Ok(())
-    }
-
     fn required_commits(&self, ops: &[OpId]) -> anyhow::Result<Vec<CommitId>> {
         Ok(self
             .repo
@@ -450,14 +421,11 @@ impl LocalRepo for NodeAdapter {
     }
 
     fn ops_between(&self, head: &OpId, base: &OpId) -> anyhow::Result<Vec<OpId>> {
-        // Borrowed, not copied: it is the whole accepted history.
-        self.cache_ancestry(base)?;
-        let cache = self.base_ancestry.borrow();
-        let (_, excluded) = cache.as_ref().expect("cached above");
         let store = self.repo.canonical_store();
-        Ok(op_ids(store.ancestors_until(&[canonical(head)], |id| {
-            excluded.contains(&id.0)
-        })?))
+        Ok(op_ids(store.ancestors_excluding(
+            &[canonical(head)],
+            &[canonical(base)],
+        )?))
     }
 
     fn ops_attachment(&self, ops: &[OpId]) -> anyhow::Result<Attachment> {

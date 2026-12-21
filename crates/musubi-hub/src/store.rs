@@ -104,6 +104,13 @@ pub struct HubStore {
     presences: Arc<PresenceMemo>,
 }
 
+/// Evidence gathered while walking a proposed head, before accepting it.
+pub struct Closure {
+    pub missing: Vec<String>,
+    /// Whether the walk reached the current head. Conclusive only for a complete closure.
+    pub reaches_head: bool,
+}
+
 impl HubStore {
     /// The hive's directory, whose final component is its id.
     pub fn directory(&self) -> &Path {
@@ -296,28 +303,6 @@ impl HubStore {
         Ok(parents.into_iter().map(|op| op.0).collect())
     }
 
-    /// Whether `head ∈ anc*(op)`, judged from stored operations; a missing operation counts
-    /// as having no parents. Because `accepted = anc*(head)`, an accepted operation is an
-    /// ancestor of `head`, and so descends from it only if it is `head` itself. The walk
-    /// therefore never needs to enter accepted history.
-    pub fn descends_from_head(&self, op: &OperationId) -> Result<bool, StoreError> {
-        let mut seen = HashSet::new();
-        let mut stack = vec![op.clone()];
-        while let Some(id) = stack.pop() {
-            if id == *self.head().1 {
-                return Ok(true);
-            }
-            if self.accepted.contains_key(&id)
-                || !seen.insert(id.clone())
-                || !self.canonical.has_operation(&CanonicalOp(id.clone()))
-            {
-                continue;
-            }
-            stack.extend(self.parents(&id)?);
-        }
-        Ok(false)
-    }
-
     /// The commits the stored operations `ops` require, excluding the root commit.
     pub fn required_commits(&self, ops: &[OperationId]) -> Result<BTreeSet<CommitId>, StoreError> {
         let ops: Vec<CanonicalOp> = ops.iter().cloned().map(CanonicalOp).collect();
@@ -330,7 +315,7 @@ impl HubStore {
     /// Accepted operations are closed (HubClosed), so the check covers only what is new:
     /// the walk stops at accepted operations, and so does the walk over objects, at the
     /// commits of those it reached and of the head.
-    pub fn missing_closure(&self, op: &OperationId) -> Result<Vec<String>, StoreError> {
+    pub fn check_closure(&self, op: &OperationId) -> Result<Closure, StoreError> {
         let mut missing = vec![];
         let mut reached = vec![];
         let mut boundary = BTreeSet::from([self.head().1.clone()]);
@@ -383,7 +368,12 @@ impl HubStore {
                 missing.push(err.to_string());
             }
         }
-        Ok(missing)
+        // The boundary always includes the head for object connectivity. Only
+        // `seen` tells us that the proposed operation actually descends from it.
+        Ok(Closure {
+            missing,
+            reaches_head: seen.contains(self.head().1),
+        })
     }
 }
 

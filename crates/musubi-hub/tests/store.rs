@@ -42,8 +42,16 @@ fn a_replayed_original_identity_is_refused() {
     let a = hub.canonical().write_operation(&op).unwrap();
     op.parents = vec![a.0.clone()];
     let x = hub.canonical().write_operation(&op).unwrap();
-    assert!(hub.missing_closure(&x.0).unwrap().is_empty());
+    assert!(hub.check_closure(&x.0).unwrap().missing.is_empty());
     hub.set_head(1, &x.0).unwrap();
+
+    // A complete sibling reaches an accepted ancestor, but never the current head.
+    // Using the object connectivity boundary to check ancestry would accept it.
+    op.metadata.description = "sibling".to_owned();
+    let sibling = hub.canonical().write_operation(&op).unwrap();
+    let closure = hub.check_closure(&sibling.0).unwrap();
+    assert!(closure.missing.is_empty());
+    assert!(!closure.reaches_head);
 
     // `a` again, on `x`: its recomputable original identity is `a`'s.
     let mut forged = hub.canonical().read_operation(&a).unwrap();
@@ -58,11 +66,11 @@ fn a_replayed_original_identity_is_refused() {
     hub.canonical()
         .import_operation(&forged_id, &bytes)
         .unwrap();
-    assert!(!hub.missing_closure(&forged_id.0).unwrap().is_empty());
+    assert!(!hub.check_closure(&forged_id.0).unwrap().missing.is_empty());
     drop(hub);
     let hub = HubStore::open(&path).unwrap();
     assert_eq!(hub.head().1, &x.0);
-    assert!(!hub.missing_closure(&forged_id.0).unwrap().is_empty());
+    assert!(!hub.check_closure(&forged_id.0).unwrap().missing.is_empty());
 }
 
 fn canonical_ancestry(node: &NodeRepo, head: &CanonicalOp) -> Vec<CanonicalOp> {
@@ -91,8 +99,9 @@ fn closure_and_head_persist() {
 
     let hub_dir = env.root().join("hub");
     let mut hub = HubStore::init(&hub_dir, Backend::GIT).unwrap();
-    assert!(!hub.descends_from_head(&head.0).unwrap() || *hub.head().1 == head.0);
-    assert!(!hub.missing_closure(&head.0).unwrap().is_empty());
+    let absent = hub.check_closure(&head.0).unwrap();
+    assert!(!absent.reaches_head);
+    assert!(!absent.missing.is_empty());
 
     // Operations alone are not enough: the commits are missing.
     let ops = canonical_ancestry(&node, &head);
@@ -105,8 +114,10 @@ fn closure_and_head_persist() {
         let op_bytes = node.canonical_store().operation_bytes(id).unwrap();
         hub.canonical().import_operation(id, &op_bytes).unwrap();
     }
-    assert!(hub.descends_from_head(&head.0).unwrap());
-    let missing = hub.missing_closure(&head.0).unwrap();
+    let closure = hub.check_closure(&head.0).unwrap();
+    assert!(closure.reaches_head);
+    let missing = closure.missing;
+    assert!(!missing.is_empty());
     assert!(
         missing.iter().all(|m| m.starts_with("commit ")),
         "{missing:?}"
@@ -121,7 +132,10 @@ fn closure_and_head_persist() {
     hub.object_store()
         .import(bundle.path(), &wants, &[])
         .unwrap();
-    assert_eq!(hub.missing_closure(&head.0).unwrap(), Vec::<String>::new());
+    assert_eq!(
+        hub.check_closure(&head.0).unwrap().missing,
+        Vec::<String>::new()
+    );
 
     hub.set_head(1, &head.0).unwrap();
     // Refs name the head's visible heads, for git to index.
@@ -309,7 +323,10 @@ fn closure_check_skips_accepted_history() {
         .export(&required(&node, &first_ops), &[], bundle_file.path())
         .unwrap();
     unpack_loose(bundle_file.path(), &hub_dir.join("git"));
-    assert_eq!(hub.missing_closure(&first.0).unwrap(), Vec::<String>::new());
+    assert_eq!(
+        hub.check_closure(&first.0).unwrap().missing,
+        Vec::<String>::new()
+    );
     hub.set_head(1, &first.0).unwrap();
 
     repo.write_file("b", "two");
@@ -346,7 +363,7 @@ fn closure_check_skips_accepted_history() {
     )
     .unwrap();
     assert_eq!(
-        hub.missing_closure(&second.0).unwrap(),
+        hub.check_closure(&second.0).unwrap().missing,
         Vec::<String>::new()
     );
 }

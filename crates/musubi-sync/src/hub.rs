@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use anyhow::bail;
 use jj_lib::backend::CommitId;
 use musubi_core::hub::HubStorage;
+use musubi_core::hub::PushCheck;
 use musubi_core::message::Head;
 use musubi_core::message::OpEntry;
 use musubi_hub::store::HubStore;
@@ -156,8 +157,9 @@ impl HubStorage for HubAdapter {
         Ok(Attachment::bundle(bundle))
     }
 
-    fn is_closed(&self, op: &OpId) -> anyhow::Result<bool> {
-        let missing = self.store.missing_closure(op)?;
+    fn check_push(&self, op: &OpId) -> anyhow::Result<PushCheck> {
+        let closure = self.store.check_closure(op)?;
+        let missing = closure.missing;
         if !missing.is_empty() {
             // The node hears only that the push can't be taken (`Incomplete`).
             let shown: Vec<&str> = missing.iter().take(5).map(String::as_str).collect();
@@ -167,19 +169,11 @@ impl HubStorage for HubAdapter {
                 missing.len(),
                 shown.join(", ")
             );
+            Ok(PushCheck::Incomplete)
+        } else if closure.reaches_head {
+            Ok(PushCheck::Extends)
+        } else {
+            Ok(PushCheck::Divergent)
         }
-        Ok(missing.is_empty())
-    }
-
-    fn descends(&self, ancestor: &OpId, op: &OpId) -> anyhow::Result<bool> {
-        if ancestor == self.store.head().1 {
-            return Ok(self.store.descends_from_head(op)?);
-        }
-        let canonical = self.store.canonical();
-        if *ancestor == canonical.root_operation_id().0 {
-            return Ok(true);
-        }
-        let ancestry = canonical.ancestors_until(&[CanonicalOp(op.clone())], |_| false)?;
-        Ok(ancestry.contains(&CanonicalOp(ancestor.clone())))
     }
 }

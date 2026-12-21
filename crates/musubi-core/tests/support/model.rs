@@ -9,6 +9,7 @@ use std::convert::Infallible;
 use std::rc::Rc;
 
 use musubi_core::hub::HubStorage;
+use musubi_core::hub::PushCheck;
 use musubi_core::message::Head;
 use musubi_core::message::OpEntry;
 use musubi_core::node::LocalRepo;
@@ -186,12 +187,14 @@ impl HubStorage for FakeHub {
             .collect())
     }
 
-    fn is_closed(&self, op: &Op) -> Result<bool, Infallible> {
-        Ok(self.closed(*op))
-    }
-
-    fn descends(&self, ancestor: &Op, op: &Op) -> Result<bool, Infallible> {
-        Ok(self.univ.borrow().is_ancestor(*ancestor, *op))
+    fn check_push(&self, op: &Op) -> Result<PushCheck, Infallible> {
+        Ok(if !self.closed(*op) {
+            PushCheck::Incomplete
+        } else if self.univ.borrow().is_ancestor(self.head, *op) {
+            PushCheck::Extends
+        } else {
+            PushCheck::Divergent
+        })
     }
 }
 

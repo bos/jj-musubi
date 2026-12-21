@@ -63,7 +63,7 @@ The adapter's choices follow these contracts, traced through
 | Boundary | Result and effect |
 | --- | --- |
 | `store_ops`, `store_objects` | On success, retain everything offered. On error, retain any subset offered, including none or all. Never remove existing content. |
-| `is_closed`, `descends` | Return the graph's exact answer or an error; change no state. |
+| `check_push` | Reports an incomplete closure, a divergent head, an extension or a read error. |
 | `set_head` | Error with the logical head unchanged, or success setting the requested pair. Caller obligations (closed descendant, next sequence) are assertions, never assumptions. |
 | `head` | Exact, infallible observation. |
 | Fetch-only methods | Unreachable assertions: this harness exercises only pushes. |

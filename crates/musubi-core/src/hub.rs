@@ -51,12 +51,16 @@ pub trait HubStorage {
         haves: &Self::Attachment,
     ) -> Result<Self::Attachment, Self::Error>;
 
-    /// Whether `closure(op) ⊆ ops ∪ objects`.
-    fn is_closed(&self, op: &Self::Op) -> Result<bool, Self::Error>;
+    /// Check closure and descent from the current head in one traversal.
+    fn check_push(&self, op: &Self::Op) -> Result<PushCheck, Self::Error>;
+}
 
-    /// Whether `ancestor ∈ anc*(op)`, judged from stored operations. Only asked once
-    /// `is_closed(op)` holds.
-    fn descends(&self, ancestor: &Self::Op, op: &Self::Op) -> Result<bool, Self::Error>;
+/// A complete operation can advance the head only if it reaches the current one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushCheck {
+    Incomplete,
+    Divergent,
+    Extends,
 }
 
 /// The result of handling a request.
@@ -169,23 +173,27 @@ impl<O: Clone + Eq, A> Push<'_, O, A> {
         if *self.new == head {
             return answer(CasOutcome::Idempotent, HeadKind::Accepted, seq, head);
         }
-        if head == *self.expected && !storage.is_closed(self.new)? {
-            return answer(CasOutcome::Incomplete, HeadKind::Incomplete, seq, head);
+        if head != *self.expected {
+            return answer(CasOutcome::Rejected, HeadKind::Rejected, seq, head);
         }
-        // Closed, if `head = expected`: the ancestry check needs every operation stored.
-        if head == *self.expected && storage.descends(self.expected, self.new)? {
-            storage.set_head(seq + 1, self.new)?;
-            let reply = Reply::Head {
-                kind: HeadKind::Accepted,
-                seq: seq + 1,
-                head: self.new.clone(),
-            };
-            let publish = Some(Head {
-                seq: seq + 1,
-                head: self.new.clone(),
-            });
-            return Ok((CasOutcome::Accepted, Handled { reply, publish }));
+        match storage.check_push(self.new)? {
+            PushCheck::Incomplete => {
+                answer(CasOutcome::Incomplete, HeadKind::Incomplete, seq, head)
+            }
+            PushCheck::Divergent => answer(CasOutcome::Rejected, HeadKind::Rejected, seq, head),
+            PushCheck::Extends => {
+                storage.set_head(seq + 1, self.new)?;
+                let reply = Reply::Head {
+                    kind: HeadKind::Accepted,
+                    seq: seq + 1,
+                    head: self.new.clone(),
+                };
+                let publish = Some(Head {
+                    seq: seq + 1,
+                    head: self.new.clone(),
+                });
+                Ok((CasOutcome::Accepted, Handled { reply, publish }))
+            }
         }
-        answer(CasOutcome::Rejected, HeadKind::Rejected, seq, head)
     }
 }

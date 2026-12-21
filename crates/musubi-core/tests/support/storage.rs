@@ -7,6 +7,7 @@ use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
 use musubi_core::hub::HubStorage;
+use musubi_core::hub::PushCheck;
 use musubi_core::message::{Head, OpEntry};
 use musubi_core::node::LocalRepo;
 use serde_json::{Value, json};
@@ -198,8 +199,7 @@ impl HubStorage for Fallible<FakeHub> {
     reads! {
         ops_since(head: &Op, base: &Op) -> (Vec<OpEntry<Op>>, Vec<Obj>) = "hub.ops_since";
         objects_for(ops: &[Op], base: &Op, haves: &Vec<Obj>) -> Vec<Obj> = "hub.objects_for";
-        is_closed(op: &Op) -> bool = "hub.is_closed";
-        descends(ancestor: &Op, op: &Op) -> bool = "hub.descends";
+        check_push(op: &Op) -> PushCheck = "hub.check_push";
     }
 
     fn set_head(&mut self, seq: u64, head: &Op) -> Result<(), StorageError> {

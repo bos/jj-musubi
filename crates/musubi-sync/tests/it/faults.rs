@@ -32,12 +32,14 @@ use hegel::generators::Generator as _;
 use jj_lib::backend::CommitId;
 use jj_lib::object_id::ObjectId as _;
 use musubi_core::hub::HubStorage as _;
+use musubi_core::hub::PushCheck;
 use musubi_core::message::Head;
 use musubi_core::message::HeadKind;
 use musubi_core::message::Reply;
 use musubi_core::message::Request;
 use musubi_jj::node::NodeRepo;
 use musubi_jj::objects::Backend;
+use musubi_jj::op_id::CanonicalOp;
 use musubi_sync::Attachment;
 use musubi_sync::OpId;
 use musubi_sync::blobs::BlobId;
@@ -2350,12 +2352,19 @@ fn check_head(hub: &HubService, before: &Head<OpId>) {
             before.seq
         );
         assert!(
-            adapter.descends(&before.head, &head).unwrap(),
+            adapter
+                .store()
+                .canonical()
+                .is_ancestor_of(
+                    &CanonicalOp(before.head.clone()),
+                    &CanonicalOp(head.clone())
+                )
+                .unwrap(),
             "the head moved to an operation that doesn't descend from it"
         );
     }
     assert!(
-        adapter.is_closed(&head).unwrap(),
+        adapter.check_push(&head).unwrap() == PushCheck::Extends,
         "the head's closure is incomplete"
     );
 }

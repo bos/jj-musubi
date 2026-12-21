@@ -6,6 +6,7 @@ use crate::hub::CasOutcome;
 use crate::hub::HandledBy;
 use crate::hub::HubStorage;
 use crate::hub::Push;
+use crate::hub::PushCheck;
 use crate::message::Head;
 use crate::message::HeadKind;
 use crate::message::OpEntry;
@@ -92,19 +93,15 @@ impl HubStorage for Storage {
         result
     }
 
-    fn is_closed(&self, op: &u8) -> Result<bool, ()> {
+    fn check_push(&self, op: &u8) -> Result<PushCheck, ()> {
         if self.fail() {
             Err(())
+        } else if !self.closed(*op) {
+            Ok(PushCheck::Incomplete)
+        } else if self.descends_from(self.head, *op) {
+            Ok(PushCheck::Extends)
         } else {
-            Ok(self.closed(*op))
-        }
-    }
-
-    fn descends(&self, ancestor: &u8, op: &u8) -> Result<bool, ()> {
-        if self.fail() {
-            Err(())
-        } else {
-            Ok(self.descends_from(*ancestor, *op))
+            Ok(PushCheck::Divergent)
         }
     }
 

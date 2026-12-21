@@ -51,6 +51,8 @@ use musubi_sync::service::HubService;
 use musubi_sync::wire::Envelope;
 use musubi_sync::wire::HubReply;
 use musubi_sync::wire::HubRequest;
+use musubi_sync::wire::HubWideReply;
+use musubi_sync::wire::HubWideRequest;
 use musubi_sync::wire::WireAttachment;
 use musubi_sync::wire::WireReply;
 use musubi_sync::wire::WireRequest;
@@ -1602,6 +1604,8 @@ enum BadRequest {
     /// A request that arrives as a blob, and is itself malformed or indirect.
     ThroughBlob,
     Protocol,
+    /// A listing request routed to a hive instead of the hub.
+    Listing,
     /// A real push with one of its bundles damaged.
     DamagedPush,
     /// From a peer of another version, whose name for it can be too long to quote whole.
@@ -1621,6 +1625,7 @@ fn malformed(tc: &TestCase, seen: &Seen, heads: &[Vec<u8>]) -> Vec<Vec<u8>> {
         BadRequest::GetChunk,
         BadRequest::ThroughBlob,
         BadRequest::Protocol,
+        BadRequest::Listing,
     ]);
     if !seen.pushes.is_empty() {
         kinds.push(BadRequest::DamagedPush);
@@ -1660,6 +1665,10 @@ fn malformed(tc: &TestCase, seen: &Seen, heads: &[Vec<u8>]) -> Vec<Vec<u8>> {
             return as_blob(&inner);
         }
         BadRequest::Protocol => encode(HubRequest::Protocol(protocol(tc, seen, heads))),
+        BadRequest::Listing => Envelope::encode(HubWideRequest::List {
+            after: Some(tc.draw(gs::text().max_size(64)).into()),
+        })
+        .unwrap(),
         BadRequest::DamagedPush => encode(HubRequest::Protocol(damaged_push(tc, seen))),
         BadRequest::OtherVersion => {
             let version = tc.draw(gs::integers::<u32>());
@@ -1694,6 +1703,8 @@ enum BadReply {
     Another,
     ChunkAck,
     Indirect,
+    /// A page of hives or an acknowledgement of a report sent to the wrong caller.
+    HubWide,
     /// A reply of another kind: an error, no hive, or a removed one.
     Other,
     /// From a hub of another version.
@@ -1753,6 +1764,7 @@ fn malformed_reply(tc: &TestCase, session: &Session, n: usize) -> Vec<u8> {
         BadReply::ChunkAck,
         BadReply::Indirect,
         BadReply::Other,
+        BadReply::HubWide,
         BadReply::OtherVersion,
     ]);
     let reply_kind = tc.draw(gs::sampled_from(kinds));
@@ -1773,6 +1785,25 @@ fn malformed_reply(tc: &TestCase, session: &Session, n: usize) -> Vec<u8> {
             blob: blob(tc, seen),
             len: number(tc, seen),
         }),
+        BadReply::HubWide => {
+            let reply = if tc.draw(gs::booleans()) {
+                HubWideReply::Hives {
+                    hives: vec![],
+                    more: true,
+                }
+            } else if tc.draw(gs::booleans()) {
+                let name = tc
+                    .draw(gs::booleans())
+                    .then(|| tc.draw(gs::text().max_size(64)));
+                HubWideReply::Changed(name)
+            } else {
+                HubWideReply::Reported {
+                    id: tc.draw(gs::text().max_size(64)).into(),
+                    name: tc.draw(gs::text().max_size(64)),
+                }
+            };
+            Envelope::encode(reply).unwrap()
+        }
         BadReply::Other => {
             let other_reply = tc.draw(gs::sampled_from(vec![
                 OtherReply::Error,

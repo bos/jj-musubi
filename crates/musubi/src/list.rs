@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use jj_cli::formatter::FormatterExt as _;
 use musubi_hub::hub_dir::HiveId;
-use musubi_hub::hub_dir::HiveInfo;
+use musubi_hub::hub_dir::HiveSummary;
 use musubi_sync::wire::HubWideReply;
 use musubi_sync::wire::HubWideRequest;
 
@@ -269,7 +269,7 @@ fn listed_as(hive: &Line, key: &str) -> String {
 }
 
 /// The machines in a hive, as shell completion shows them.
-pub fn machines(info: &HiveInfo) -> String {
+pub fn machines(info: &HiveSummary) -> String {
     match info.machines.as_slice() {
         [] => "no machines yet".to_owned(),
         [one] => format!("1 machine: {one}"),
@@ -302,13 +302,40 @@ fn copy_line(hive: &Line, copy: &Copy) -> Line {
     }
 }
 
-pub async fn list_hub(hub: &str) -> anyhow::Result<Vec<HiveInfo>> {
+pub async fn list_hub(hub: &str) -> anyhow::Result<Vec<HiveSummary>> {
     // Over ssh, through a ProxyCommand, connecting takes a while.
     let limit = Duration::from_secs(if hub::is_local(hub) { 3 } else { 15 });
     let connection = hub::connect(hub, limit).await?;
-    match hub::ask_over(&connection, hub, HubWideRequest::List).await? {
-        HubWideReply::Hives(hives) => Ok(hives),
-        other => anyhow::bail!("unexpected reply from the hub: {other:?}"),
+    list_over(&connection, hub).await
+}
+
+/// Read the pages over one connection, then order the complete listing by name.
+pub(crate) async fn list_over(
+    connection: &hub::Connection,
+    hub: &str,
+) -> anyhow::Result<Vec<HiveSummary>> {
+    let mut all = Vec::<HiveSummary>::new();
+    loop {
+        let after = all.last().map(|hive| hive.id.clone());
+        let reply = hub::ask_over(connection, hub, HubWideRequest::List { after }).await?;
+        let HubWideReply::Hives { hives, more } = reply else {
+            anyhow::bail!("unexpected reply from the hub: {reply:?}");
+        };
+        anyhow::ensure!(
+            !more || !hives.is_empty(),
+            "the hub sent an empty page with more to come"
+        );
+        for hive in hives {
+            anyhow::ensure!(
+                all.last().is_none_or(|last| last.id < hive.id),
+                "the hub sent hives out of order"
+            );
+            all.push(hive);
+        }
+        if !more {
+            all.sort_by(|a, b| a.name.cmp(&b.name));
+            return Ok(all);
+        }
     }
 }
 

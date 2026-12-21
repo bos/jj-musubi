@@ -1131,7 +1131,16 @@ store is set aside without that tombstone: its hive can be filled again by the m
 
 The hub keeps activity counters and the latest daemon reports in memory for `musubi top`.
 Reports identify the head a machine knows, its sync result and its release; reporting does not
-hold up a sync. None of this is durable, and a restart begins a fresh observation period.
+hold up a sync. The reply gives the hive's id and current name so a daemon can follow a
+rename. A restart begins a fresh observation period.
+
+`musubi list` and shell completion ask for hive ids, names and machine names. The hub sends
+as many whole hives as fit in one reply, in id order. When more remain the command asks again
+after the last id it saw. Renaming a hive between pages leaves its place unchanged. Each page
+reflects the hives at the time of the request. The command sorts the completed list by name.
+A rename or removal confirms the change with the hive's previous name, omitting even that
+if it won't fit. For a single hive's listing or another reply too large to send, the hub
+returns an error so the caller needn't wait for a timeout.
 
 ### Reaching a hub over ssh
 

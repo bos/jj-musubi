@@ -457,7 +457,7 @@ async fn other_hives_are_served_while_a_busy_one_is_removed() {
     let ask = |hive: &str| {
         let (client, subject) = (client.clone(), rpc_subject(hive));
         async move {
-            let request = Envelope::encode(HubWideRequest::List).unwrap();
+            let request = Envelope::encode(HubWideRequest::List { after: None }).unwrap();
             let reply = client.request(&subject, Bytes::from(request), TIMEOUT);
             Envelope::<HubReply>::decode(&reply.await.unwrap()).unwrap()
         }
@@ -492,7 +492,9 @@ async fn other_hives_are_served_while_a_busy_one_is_removed() {
         matches!(&reply, HubReply::Error(m) if !m.contains("being removed")),
         "{reply:?}"
     );
-    let HubWideReply::Hives(hives) = hub_wide(HubWideRequest::List).await else {
+    let HubWideReply::Hives { hives, more: false } =
+        hub_wide(HubWideRequest::List { after: None }).await
+    else {
         panic!("expected the hives");
     };
     assert_eq!(hives.len(), 2);
@@ -514,7 +516,7 @@ async fn other_hives_are_served_while_a_busy_one_is_removed() {
     hold.release();
     let reply = removal.await.unwrap();
     assert!(
-        matches!(&reply, HubWideReply::Hive(info) if info.id == busy),
+        matches!(&reply, HubWideReply::Changed(Some(name)) if name == "busy"),
         "{reply:?}"
     );
     assert!(matches!(held.await.unwrap(), HubReply::Error(_)));
@@ -547,7 +549,12 @@ async fn requests_their_senders_gave_up_on_go_unanswered() {
     };
     // Not a request a hive answers, but its thread works it out all the same, and counts it
     // as failed.
-    let ask = |within: Duration| send(Bytes::from(encode(HubWideRequest::List)), within);
+    let ask = |within: Duration| {
+        send(
+            Bytes::from(encode(HubWideRequest::List { after: None })),
+            within,
+        )
+    };
     let bytes = b"a chunk that took long to cross".to_vec();
     let blob = crate::blobs::BlobId::of_bytes(&bytes);
     let total = bytes.len() as u64;

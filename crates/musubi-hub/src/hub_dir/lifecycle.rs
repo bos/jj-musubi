@@ -16,7 +16,6 @@ use uuid::Uuid;
 
 use super::HIVE_FILE;
 use super::HiveId;
-use super::HiveInfo;
 use super::HubDir;
 use super::Refusal;
 use super::refusal;
@@ -134,12 +133,12 @@ impl HubDir {
 
     /// Takes a hive out of the hub, keeping its store under `removed/`. The caller has
     /// stopped serving it.
-    pub fn remove(&mut self, id: &HiveId) -> Result<(HiveInfo, RemovedStore), Refusal> {
-        let info = self.info(id).ok_or_else(|| format!("no hive {id}"))?;
+    pub fn remove(&mut self, id: &HiveId) -> Result<(String, RemovedStore), Refusal> {
+        let hive = self.hives.get(id).ok_or_else(|| format!("no hive {id}"))?;
         let removed = self.dir.join("removed");
         fs::create_dir_all(&removed).map_err(refusal)?;
         let stamp = now();
-        let hive = &self.hives[id];
+        let name = hive.meta.name.clone();
         let path = removed.join(format!("{id}-{stamp}"));
         fs::rename(&hive.dir, &path).map_err(refusal)?;
         self.hives.remove(id);
@@ -150,7 +149,7 @@ impl HubDir {
             stamp,
         });
         Ok((
-            info,
+            name,
             RemovedStore {
                 id: id.clone(),
                 path,

@@ -1117,10 +1117,10 @@ fn report(
                 if let Some(release) = release_of(&reply) {
                     crate::upgrade::consider(release);
                 }
-                if let Ok(HubWideReply::Hive(info)) = Envelope::decode(&reply)
-                    && info.id == HiveId::from(hive.hive)
+                if let Ok(HubWideReply::Reported { id, name }) = Envelope::decode(&reply)
+                    && id == HiveId::from(hive.hive)
                 {
-                    hive.note_name(&repo_path, &info.name);
+                    hive.note_name(&repo_path, &name);
                 }
             }
             Err(err) => tracing::debug!("could not report to the hub: {err}"),

@@ -10,7 +10,7 @@ use jj_cli::template_value::OpaqueTemplateValue;
 use jj_cli::templater::TemplatePropertyExt as _;
 use jj_cli::templater::TemplateRenderer;
 use jj_lib::settings::UserSettings;
-use musubi_hub::hub_dir::HiveInfo;
+use musubi_hub::hub_dir::HiveSummary;
 
 use crate::keywords::KeywordLanguage;
 use crate::ui::Ui;
@@ -55,7 +55,7 @@ impl Line {
     }
 
     /// The line of the hive `info`, on `hub`, which answered.
-    pub fn hive(hub: &str, info: &HiveInfo) -> Self {
+    pub fn hive(hub: &str, info: &HiveSummary) -> Self {
         Self {
             hub: hub.to_owned(),
             reached: true,

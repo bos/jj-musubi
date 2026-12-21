@@ -5,6 +5,9 @@
 - The hub catches up after an interruption between accepting work and recording which repos
   and machines belong to the hive. A rebuilt index excludes work the hub refused.
 
+- `musubi list` can show more hives than fit in one reply. Upgrade the hub and every machine
+  together. Earlier builds cannot sync with this protocol.
+
 - Rename a machine with `jj config set --user musubi.machine-name <name>`: every repo on it
   takes the new name at its next sync, and the other machines and `musubi list` show it after
   theirs. Leaving and joining again is no longer the way to rename a copy. `--machine` on

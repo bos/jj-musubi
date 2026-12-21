@@ -40,7 +40,7 @@ async fn hub_requests_report_missing_responders_and_refusals() {
     let err = ask_within(
         &connection,
         "test-hub",
-        HubWideRequest::List,
+        HubWideRequest::List { after: None },
         Duration::from_secs(1),
     )
     .await
@@ -53,7 +53,7 @@ async fn hub_requests_report_missing_responders_and_refusals() {
         let request = requests.next().await.unwrap();
         assert!(matches!(
             Envelope::decode(&request.payload).unwrap(),
-            HubWideRequest::List
+            HubWideRequest::List { after: None }
         ));
         server
             .publish(
@@ -70,7 +70,7 @@ async fn hub_requests_report_missing_responders_and_refusals() {
             ask_within(
                 &connection,
                 "test-hub",
-                HubWideRequest::List,
+                HubWideRequest::List { after: None },
                 Duration::from_secs(1)
             ),
             answer,
@@ -93,13 +93,86 @@ async fn hub_requests_obey_the_callers_deadline() {
         .unwrap();
     let before = tokio::time::Instant::now();
     let limit = Duration::from_secs(7);
-    let err = ask_within(&connection, "test-hub", HubWideRequest::List, limit)
-        .await
-        .unwrap_err();
+    let err = ask_within(
+        &connection,
+        "test-hub",
+        HubWideRequest::List { after: None },
+        limit,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(tokio::time::Instant::now() - before, limit);
     assert_eq!(err.to_string(), "asking the hub");
     assert!(matches!(
         err.downcast_ref::<TransportError>(),
         Some(TransportError::Timeout)
     ));
+}
+
+/// The limit fits any one summary exactly, but neither two summaries nor one complete
+/// description. Exercise the client and server together over a small transport.
+#[tokio::test]
+async fn listings_cross_pages_and_oversized_replies_report_an_error() {
+    use musubi_hub::hub_dir::HubDir;
+    use musubi_jj::objects::Backend;
+
+    let dir = musubi_testutil::tempdir();
+    let mut hubs = HubDir::open(dir.path()).unwrap();
+    let names = ["a".repeat(80), "b".repeat(80), "c".repeat(80)];
+    let mut ids =
+        ["first", "second", "third"].map(|name| hubs.create(name, Backend::Simple).unwrap());
+    ids.sort_unstable();
+    for (id, name) in ids.iter().rev().zip(&names) {
+        hubs.rename(id.as_str(), name).unwrap();
+    }
+    let limit = Envelope::encode(HubWideReply::Hives {
+        hives: hubs.summaries_after(None).take(1).collect(),
+        more: true,
+    })
+    .unwrap()
+    .len();
+    let huge = hubs.create(&"x".repeat(limit), Backend::Simple).unwrap();
+    drop(hubs);
+    let network = MemoryNetwork::new(0, limit);
+    let hub = HubServer::open(dir.path()).unwrap();
+    let (ready, listening) = oneshot::channel();
+    tokio::spawn(hub.run(Arc::new(network.connect()), move || {
+        ready.send(()).unwrap();
+    }));
+    listening.await.unwrap();
+    let connection = connection(&network, dir.path());
+    // Even the name is too large. Removing by id must still confirm the deletion.
+    let remove = HubWideRequest::Remove {
+        name: huge.to_string(),
+        immediately: true,
+    };
+    let timeout = Duration::from_secs(5);
+    let reply = ask_within(&connection, "test-hub", remove, timeout)
+        .await
+        .unwrap();
+    assert_eq!(reply, HubWideReply::Changed(None));
+
+    let listing = crate::list::list_over(&connection, "test-hub")
+        .await
+        .unwrap();
+    assert_eq!(
+        listing.into_iter().map(|h| h.name).collect::<Vec<_>>(),
+        names
+    );
+    let resolve = HubWideRequest::Resolve {
+        name: names[0].clone(),
+    };
+    let err = ask_within(&connection, "test-hub", resolve, Duration::from_secs(5))
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_string(), "the hub's answer is too large to send");
+
+    let rename = HubWideRequest::Rename {
+        name: "a".to_owned(),
+        to: "short".to_owned(),
+    };
+    let reply = ask_within(&connection, "test-hub", rename, timeout)
+        .await
+        .unwrap();
+    assert_eq!(reply, HubWideReply::Changed(Some(names[0].clone())));
 }

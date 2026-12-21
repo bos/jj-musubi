@@ -261,12 +261,20 @@ async fn one_hub_many_hives() {
     sync(&alpha, client.clone(), hive.as_str()).await;
 
     // Listing, resolving, renaming, removing.
-    let HubWideReply::Hives(hives) = hub_wide(&*client, HubWideRequest::List).await else {
+    let HubWideReply::Hives { hives, more: false } =
+        hub_wide(&*client, HubWideRequest::List { after: None }).await
+    else {
         panic!("expected hives");
     };
-    let names: Vec<&str> = hives.iter().map(|h| h.name.as_str()).collect();
+    let mut names: Vec<&str> = hives.iter().map(|h| h.name.as_str()).collect();
+    names.sort_unstable();
     assert_eq!(names, ["fork/project", "project"]);
-    let project = hives.iter().find(|h| h.name == "project").unwrap();
+    let resolve = HubWideRequest::Resolve {
+        name: "project".to_owned(),
+    };
+    let HubWideReply::Hive(project) = hub_wide(&*client, resolve).await else {
+        panic!("expected the project's URLs");
+    };
     assert!(
         project
             .urls
@@ -288,7 +296,7 @@ async fn one_hub_many_hives() {
     };
     assert!(matches!(
         hub_wide(&*client, rename).await,
-        HubWideReply::Renamed { from, hive } if from == "fork/project" && hive.name == "gamma"
+        HubWideReply::Changed(Some(from)) if from == "fork/project"
     ));
     // Only by its whole name or id, which a prefix is too easily mistaken for.
     let remove = |name: &str| HubWideRequest::Remove {
@@ -299,13 +307,14 @@ async fn one_hub_many_hives() {
         hub_wide(&*client, remove("ga")).await,
         HubWideReply::Error(m) if m.contains("no hive named ga")
     ));
-    let HubWideReply::Hive(removed) = hub_wide(&*client, remove("gamma")).await else {
-        panic!("expected the removed hive");
-    };
+    assert_eq!(
+        hub_wide(&*client, remove("gamma")).await,
+        HubWideReply::Changed(Some("gamma".to_owned()))
+    );
     // Its machines hear that it was removed.
     let reply = client
         .request(
-            &format!("musubi.{}.rpc", removed.id),
+            &format!("musubi.{}.rpc", fork.hive.id),
             Bytes::from(Envelope::encode(HubReply::Error(String::new())).unwrap()),
             TIMEOUT,
         )
@@ -454,7 +463,7 @@ async fn the_hub_keeps_account_of_its_hives() {
     // With the hive's name, which the daemon records, should the hive have been renamed.
     assert!(matches!(
         hub_wide(&*client, reported).await,
-        HubWideReply::Hive(info) if info.id == hive
+        HubWideReply::Reported { id, name } if id == hive && name == "alpha"
     ));
     let elsewhere = HubWideRequest::Report {
         hive: HiveId::from(uuid_like().to_owned()),

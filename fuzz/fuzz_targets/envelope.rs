@@ -7,6 +7,8 @@
 use std::fmt::Debug;
 
 use libfuzzer_sys::fuzz_target;
+use musubi_hub::hub_dir::HiveId;
+use musubi_hub::hub_dir::HiveSummary;
 use musubi_sync::wire::Envelope;
 use musubi_sync::wire::HeadNotice;
 use musubi_sync::wire::HubReply;
@@ -26,6 +28,34 @@ fuzz_target!(|data: &[u8]| {
             &Envelope::encode(HubWideRequest::Remove {
                 name: identity.clone(),
                 immediately: choice & 1 != 0,
+            })
+            .unwrap(),
+        );
+        let name = (choice & 1 != 0).then(|| identity.clone());
+        round_trip::<HubWideReply>(&Envelope::encode(HubWideReply::Changed(name)).unwrap());
+        let id = HiveId::from(identity.clone());
+        round_trip::<HubWideRequest>(
+            &Envelope::encode(HubWideRequest::List {
+                after: (choice & 1 != 0).then(|| id.clone()),
+            })
+            .unwrap(),
+        );
+        round_trip::<HubWideReply>(
+            &Envelope::encode(HubWideReply::Reported {
+                id: id.clone(),
+                name: identity.clone(),
+            })
+            .unwrap(),
+        );
+        round_trip::<HubWideReply>(
+            &Envelope::encode(HubWideReply::Hives {
+                hives: vec![HiveSummary {
+                    id,
+                    name: identity.clone(),
+                    machines: vec![identity.clone()],
+                    qualified: [("desk#abcd".to_owned(), identity.clone())].into(),
+                }],
+                more: choice & 1 != 0,
             })
             .unwrap(),
         );

@@ -200,6 +200,13 @@ longest-prefix ties, pushInsteadOf, multiple and explicit push URLs, and credent
 creating the clone's parent. `hub_survives_malformed_clone_preflights` checks the production
 hub-wide handler with truncated and overlong requests and verifies that they reserve nothing.
 
+`listings_cross_pages_and_oversized_replies_report_an_error` connects the listing client to a
+real hub with room for exactly one hive summary per page. It checks the command reads all
+pages and sorts them by name. A full description too large to send produces an error.
+Renames and removals succeed even if the description or the name alone wouldn't fit.
+`the_hub_keeps_account_of_its_hives` checks a report returns the hive's id and name. The
+envelope fuzzer constructs list requests, pages and report acknowledgements.
+
 `selected_defaults_fill_only_missing_values` checks default and custom clone selections,
 TOML arrays, destination precedence, and opting out. `hub_join_sync_clone_and_list` clones
 without an identity, checks the recorded name, email and selected alias are seeded, then
@@ -587,17 +594,19 @@ build"](efficient-tests.md#make-an-expensive-fixture-once-per-build)).
 - `hub_survives_malformed_requests` sends the hub requests no honest node sends: the session's
   requests and bundles cut short, corrupted or spliced; chunks at extreme offsets; malformed
   requests sent as blobs; made-up ids, some as long as a commit's, an operation's or a SHA-256
-  hash, and attachments; and envelopes from another protocol version. The hub must answer each
-  without panicking; its head must move only forward, to operations whose closure it has
-  (HubMonotone and HubClosed); and afterwards it must still answer a fetch from the root.
+  hash, and attachments. It also sends listing requests to a hive and envelopes from another
+  protocol version. The hub must answer each without panicking. Its head must move only forward
+  to operations whose closure it has (HubMonotone and HubClosed), and afterwards it must still
+  answer a fetch from the root.
 - `calls_survive_malformed_replies` gives a node, partway through one of the session's calls,
   replies no honest hub sends in place of the hub's. Half are the real reply with its numbers
   wrong: acknowledgements of any amount, chunks of any total or with the wrong data, indirect
   replies and attachments of any length. The rest are the real reply corrupted, another
-  request's reply, a reply of another kind, garbage, or a reply from another version. Requests
-  are picked by kind, so that a call's one protocol request is as likely to get one as its
-  dozens of chunks. The call must end without panicking or sending requests forever, and,
-  once the hub answers honestly again, get the reply it got in the session.
+  request's reply, a reply of another kind (including hive listings and acknowledgements of
+  reports), garbage, or a reply from another version. Requests are picked by kind, so that
+  a call's one protocol request is as likely to get one as its dozens of chunks. The call
+  must end without panicking or sending requests forever, and once the hub answers honestly
+  again, get the reply it got in the session.
 - `calls_finish_once_the_link_is_back` makes one of the session's calls through a link that
   fails at a chosen request, in one of three ways: the request and everything after it are
   lost, as when the wifi goes off; the request arrives but its reply and everything after it

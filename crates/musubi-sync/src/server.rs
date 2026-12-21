@@ -26,7 +26,6 @@ use bytes::Bytes;
 use musubi_hub::activity::Activity;
 use musubi_hub::activity::summarize;
 use musubi_hub::hub_dir::HiveId;
-use musubi_hub::hub_dir::HiveInfo;
 use musubi_hub::hub_dir::HubDir;
 use musubi_hub::hub_dir::Opened;
 use musubi_hub::hub_dir::Refusal;
@@ -144,8 +143,21 @@ impl HubServer {
                             max_payload,
                         ))
                     });
-                    let reply = match Envelope::encode(reply) {
-                        Ok(reply) => reply,
+                    let reply = match Envelope::encode(&reply) {
+                        Ok(bytes) if bytes.len() <= max_payload => bytes,
+                        // The change already took effect. Even a name can exceed the
+                        // limit when the request named the hive by id or prefix.
+                        Ok(_) if matches!(reply, HubWideReply::Changed(_)) => {
+                            Envelope::encode(HubWideReply::Changed(None)).expect("no name")
+                        }
+                        Ok(_) => {
+                            let message = fit_error(
+                                "the hub's answer is too large to send".to_owned(),
+                                max_payload,
+                            );
+                            Envelope::encode(HubWideReply::Error(message))
+                                .expect("a string encodes")
+                        }
                         Err(err) => return tracing::error!("could not encode a reply: {err:#}"),
                     };
                     if let Err(err) = transport.publish(&reply_to, Bytes::from(reply)).await {
@@ -248,7 +260,7 @@ impl HubServer {
                 .lock()
                 .prepare_clone(&hive, backend, &remote_bindings)
                 .map(HubWideReply::Hive),
-            HubWideRequest::List => Ok(HubWideReply::Hives(self.lock().list())),
+            HubWideRequest::List { after } => self.list_page(after, max_payload),
             HubWideRequest::Resolve { name } => {
                 let hubs = self.lock();
                 hubs.resolve(&name).and_then(|id| {
@@ -256,23 +268,24 @@ impl HubServer {
                     Ok(HubWideReply::Hive(hubs.info(&id).expect("resolved")))
                 })
             }
-            HubWideRequest::Rename { name, to } => {
-                self.lock().rename(&name, &to).map(|(from, hive)| {
-                    tracing::info!("renamed hive {from} to {to}");
-                    HubWideReply::Renamed { from, hive }
-                })
-            }
-            HubWideRequest::Remove { name, immediately } => {
-                self.remove(&name, immediately).map(HubWideReply::Hive)
-            }
+            HubWideRequest::Rename { name, to } => self.lock().rename(&name, &to).map(|from| {
+                tracing::info!("renamed hive {from} to {to}");
+                HubWideReply::Changed(Some(from))
+            }),
+            HubWideRequest::Remove { name, immediately } => self
+                .remove(&name, immediately)
+                .map(|from| HubWideReply::Changed(Some(from))),
             HubWideRequest::Report { hive, report } => {
                 // Under the hub, so that a removal can't forget the hive's activity between
                 // the two: nothing takes the hub while holding the activity.
                 let hubs = self.lock();
-                match hubs.info(&hive) {
-                    Some(info) => {
+                match hubs.name_of(&hive) {
+                    Some(name) => {
                         self.activity().report(&hive, report, Instant::now());
-                        Ok(HubWideReply::Hive(info))
+                        Ok(HubWideReply::Reported {
+                            id: hive,
+                            name: name.to_owned(),
+                        })
                     }
                     None => Err(format!("no hive {hive}")),
                 }
@@ -301,9 +314,39 @@ impl HubServer {
         result.unwrap_or_else(|err| HubWideReply::Error(fit_error(err, max_payload)))
     }
 
+    /// One page in id order, so a rename between requests cannot move a hive past the
+    /// cursor. Size each entry once, stopping at the first that belongs on the next page.
+    fn list_page(&self, after: Option<HiveId>, limit: usize) -> Result<HubWideReply, Refusal> {
+        use postcard::experimental::serialized_size;
+
+        // Postcard encodes a vector as its length followed by its entries. Account for the
+        // length separately as it may need more bytes once the page grows.
+        let empty = HubWideReply::Hives {
+            hives: vec![],
+            more: false,
+        };
+        let count_size = |n: usize| serialized_size(&n).expect("a count encodes");
+        let mut size = Envelope::encode(empty)
+            .map_err(|err| err.to_string())?
+            .len()
+            - count_size(0);
+        let mut hives = vec![];
+        for hive in self.lock().summaries_after(after) {
+            size += serialized_size(&hive).map_err(|err| err.to_string())?;
+            if size + count_size(hives.len() + 1) > limit {
+                if hives.is_empty() {
+                    return Err("one hive's listing is too large to send".to_owned());
+                }
+                return Ok(HubWideReply::Hives { hives, more: true });
+            }
+            hives.push(hive);
+        }
+        Ok(HubWideReply::Hives { hives, more: false })
+    }
+
     /// Removes the hive whose name or id is exactly `name`, once its thread has finished
     /// what it has queued and closed its store.
-    fn remove(&self, name: &str, immediately: bool) -> Result<HiveInfo, Refusal> {
+    fn remove(&self, name: &str, immediately: bool) -> Result<String, Refusal> {
         let (id, worker) = {
             let mut workers = self.workers();
             let id = self.lock().resolve_exact(name)?;
@@ -322,19 +365,18 @@ impl HubServer {
             drop(worker.requests);
             worker.thread.join().ok();
         }
-        let (info, store) = self.lock().remove(&id)?;
+        let (removed, store) = self.lock().remove(&id)?;
         self.activity().forget(&id);
-        tracing::info!("removed hive {}", info.name);
+        tracing::info!("removed hive {removed}");
         drop(removing);
         if immediately {
             store.purge().map_err(|err| {
                 format!(
-                    "hive {} was removed, but the hub couldn't delete its history: {err:#}",
-                    info.name
+                    "hive {removed} was removed, but the hub couldn't delete its history: {err:#}"
                 )
             })?;
         }
-        Ok(info)
+        Ok(removed)
     }
 }
 

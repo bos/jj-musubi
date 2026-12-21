@@ -136,7 +136,16 @@ pub struct JoinRequest {
     pub machine: String,
 }
 
-/// A hive, as `musubi list` shows it.
+/// What `musubi list` and shell completion need about a hive.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HiveSummary {
+    pub id: HiveId,
+    pub name: String,
+    pub machines: Vec<String>,
+    pub qualified: BTreeMap<String, String>,
+}
+
+/// A hive, including what a new clone needs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HiveInfo {
     pub id: HiveId,
@@ -419,6 +428,28 @@ impl HubDir {
         self.hives.contains_key(&id).then_some(id)
     }
 
+    /// The current name returned to a machine reporting a sync.
+    pub fn name_of(&self, id: &HiveId) -> Option<&str> {
+        Some(&self.hives.get(id)?.meta.name)
+    }
+
+    /// Hives after `after` in id order, without copying URLs or clone settings.
+    pub fn summaries_after(&self, after: Option<HiveId>) -> impl Iterator<Item = HiveSummary> {
+        use std::ops::Bound::{Excluded, Unbounded};
+
+        self.hives
+            .range((after.map_or(Unbounded, Excluded), Unbounded))
+            .map(|(id, hive)| {
+                let (machines, qualified) = display_machines(&hive.index.machines);
+                HiveSummary {
+                    id: id.clone(),
+                    name: hive.meta.name.clone(),
+                    machines,
+                    qualified,
+                }
+            })
+    }
+
     pub fn info(&self, id: &HiveId) -> Option<HiveInfo> {
         let hive = self.hives.get(id)?;
         Some(
@@ -447,8 +478,8 @@ impl HubDir {
     }
 
     /// Renames the hive `name` names, as [`Self::resolve`] finds it, `to`. Returns the name it
-    /// had, and the hive as it is now.
-    pub fn rename(&mut self, name: &str, to: &str) -> Result<(String, HiveInfo), Refusal> {
+    /// had.
+    pub fn rename(&mut self, name: &str, to: &str) -> Result<String, Refusal> {
         let id = self.resolve(name)?;
         let from = self.hives[&id].meta.name.clone();
         if from != to {
@@ -459,7 +490,7 @@ impl HubDir {
             write_meta(&hive.dir, &meta).map_err(refusal)?;
             hive.meta = meta;
         }
-        Ok((from, self.info(&id).expect("resolved")))
+        Ok(from)
     }
 
     /// Where a hive's worker should resume indexing, including after it panicked.
@@ -882,15 +913,21 @@ impl HiveInfo {
     /// This hive with `machines`, by key, shown as `musubi list` shows them: told apart by
     /// their keys where they are alike, as every copy tells them apart.
     fn named(mut self, machines: &BTreeMap<String, String>) -> Self {
-        let shown = workspaces::display_names(machines, |_| false);
-        self.qualified = shown
-            .iter()
-            .filter(|(key, label)| machines[*key] != **label)
-            .map(|(key, label)| (key.clone(), label.clone()))
-            .collect();
-        self.machines = shown.into_values().collect();
+        (self.machines, self.qualified) = display_machines(machines);
         self
     }
+}
+
+fn display_machines(
+    machines: &BTreeMap<String, String>,
+) -> (Vec<String>, BTreeMap<String, String>) {
+    let shown = workspaces::display_names(machines, |_| false);
+    let qualified = shown
+        .iter()
+        .filter(|(key, label)| machines[*key] != **label)
+        .map(|(key, label)| (key.clone(), label.clone()))
+        .collect();
+    (shown.into_values().collect(), qualified)
 }
 
 /// What a join request's [`JoinChoice`] comes to among the hub's hives, once checked: the
@@ -1235,10 +1272,8 @@ mod tests {
         let dir = musubi_testutil::tempdir();
         let mut hubs = HubDir::open(dir.path()).unwrap();
         hubs.create("alpha", Backend::GIT).unwrap();
-        let (from, info) = hubs.rename("alp", "beta").unwrap();
-        assert_eq!((from.as_str(), info.name.as_str()), ("alpha", "beta"));
-        let (from, info) = hubs.rename("be", "beta").unwrap();
-        assert_eq!((from.as_str(), info.name.as_str()), ("beta", "beta"));
+        assert_eq!(hubs.rename("alp", "beta").unwrap(), "alpha");
+        assert_eq!(hubs.rename("be", "beta").unwrap(), "beta");
         let empty = "a hive name can't be empty".to_owned();
         assert_eq!(hubs.resolve("").unwrap_err(), empty);
         assert_eq!(hubs.resolve_exact("").unwrap_err(), empty);

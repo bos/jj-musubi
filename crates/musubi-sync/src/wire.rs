@@ -26,6 +26,7 @@ use musubi_hub::activity::HubActivity;
 use musubi_hub::activity::Report;
 use musubi_hub::hub_dir::HiveId;
 use musubi_hub::hub_dir::HiveInfo;
+use musubi_hub::hub_dir::HiveSummary;
 use musubi_hub::hub_dir::JoinRequest;
 use musubi_hub::hub_dir::Joined;
 use serde::Deserialize;
@@ -35,7 +36,7 @@ use crate::Attachment;
 use crate::blobs::BlobId;
 use crate::blobs::BlobStore;
 
-pub const PROTOCOL_VERSION: u32 = 30;
+pub const PROTOCOL_VERSION: u32 = 31;
 pub const JJ_LIB_VERSION: &str = "0.48.0";
 /// This release of musubi, as every message says, and `musubi --version`: for a build deployed
 /// from source, followed by when it was deployed and its commit (`build.rs`).
@@ -181,7 +182,10 @@ pub fn rpc_token(subject: &str) -> Option<&str> {
 pub enum HubWideRequest {
     /// Find the hive a repository belongs to, creating it if need be.
     Join(JoinRequest),
-    List,
+    /// Hives in id order. Resume after the last id on the preceding page.
+    List {
+        after: Option<HiveId>,
+    },
     /// Look up a hive by name, name prefix, or id.
     Resolve {
         name: String,
@@ -213,15 +217,19 @@ pub enum HubWideRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HubWideReply {
     Joined(Joined),
-    Hives(Vec<HiveInfo>),
-    /// The hive, as it is now, after a request about it: after a [`HubWideRequest::Report`],
-    /// so that a daemon learns its new name.
-    Hive(HiveInfo),
-    /// The hive a [`HubWideRequest::Rename`] named, as it is now, and the name it had.
-    Renamed {
-        from: String,
-        hive: HiveInfo,
+    Hives {
+        hives: Vec<HiveSummary>,
+        more: bool,
     },
+    /// Let the reporting daemon follow a rename without sending the hive's clone settings,
+    /// recorded URLs and machine names after every sync.
+    Reported {
+        id: HiveId,
+        name: String,
+    },
+    Hive(HiveInfo),
+    /// Renamed or removed. Include the previous name if it fits in the reply.
+    Changed(Option<String>),
     Activity(HubActivity),
     Error(String),
 }

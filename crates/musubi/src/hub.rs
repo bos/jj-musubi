@@ -623,20 +623,21 @@ pub async fn remove(
     let reply = ask(
         &hub,
         HubWideRequest::Remove {
-            name: hive,
+            name: hive.clone(),
             immediately,
         },
     )
     .await?;
-    if let HubWideReply::Hive(info) = reply {
-        let mut out = ui.stdout();
-        write!(out, "Removed hive ")?;
-        write!(out.labeled("hive"), "{}", info.name)?;
-        if immediately {
-            write!(out, " and deleted its history from the hub")?;
-        }
-        writeln!(out)?;
+    let HubWideReply::Changed(name) = reply else {
+        anyhow::bail!("unexpected reply from the hub: {reply:?}");
+    };
+    let mut out = ui.stdout();
+    write!(out, "Removed hive ")?;
+    write!(out.labeled("hive"), "{}", name.unwrap_or(hive))?;
+    if immediately {
+        write!(out, " and deleted its history from the hub")?;
     }
+    writeln!(out)?;
     Ok(())
 }
 
@@ -649,23 +650,25 @@ pub async fn rename(
 ) -> anyhow::Result<()> {
     let hub = config::UserState::hub(hub.as_deref())?;
     let request = HubWideRequest::Rename {
-        name: hive.clone(),
-        to: new_name,
+        name: hive,
+        to: new_name.clone(),
     };
     let reply = ask(&hub, request).await?;
-    let HubWideReply::Renamed { from, hive } = reply else {
+    let HubWideReply::Changed(from) = reply else {
         anyhow::bail!("unexpected reply from the hub: {reply:?}");
     };
     let mut out = ui.stdout();
-    if from == hive.name {
+    if from.as_ref() == Some(&new_name) {
         write!(out, "Hive ")?;
-        write!(out.labeled("hive"), "{from}")?;
+        write!(out.labeled("hive"), "{new_name}")?;
         writeln!(out, " already has that name")?;
     } else {
         write!(out, "Renamed hive ")?;
-        write!(out.labeled("hive"), "{from}")?;
-        write!(out, " to ")?;
-        writeln!(out.labeled("hive"), "{}", hive.name)?;
+        if let Some(from) = from {
+            write!(out.labeled("hive"), "{from} ")?;
+        }
+        write!(out, "to ")?;
+        writeln!(out.labeled("hive"), "{new_name}")?;
     }
     Ok(())
 }

@@ -1,5 +1,5 @@
 //! What a hub remembers about each hive for matching repositories to it: every remote URL
-//! a copy has recorded when joining, and every root commit it has stored. Both only grow.
+//! a join recorded and every root commit in accepted history. Both only grow.
 //! With them, the machines at the accepted head, with their names there, for `musubi list`.
 //! The index is a cache, updated as heads are accepted and rebuilt from the store's
 //! operations and objects when it is missing or can't be read, as one an earlier release
@@ -30,11 +30,14 @@ pub struct HiveIndex {
     pub urls: BTreeSet<String>,
     /// Every scoped name binding recorded by accepted joins. Multiple values are a conflict.
     pub remote_bindings: BTreeMap<String, BTreeSet<RemoteBinding>>,
-    /// Hex ids of stored commits whose only parent is the root commit.
+    /// Hex ids of accepted commits whose only parent is the root commit.
     pub roots: BTreeSet<String>,
     /// The machines named at the accepted head, by key, each with its name there, as every
     /// copy names them (`Presence::named_with`).
     pub machines: BTreeMap<String, String>,
+    /// The accepted head through which the index is complete. An older file without this
+    /// field needs rebuilding anyway: it could include operations from rejected pushes.
+    pub(crate) through: String,
 }
 
 impl HiveIndex {
@@ -47,22 +50,33 @@ impl HiveIndex {
         files::replace(&hive_dir.join(FILE), &json)
     }
 
-    /// The index of everything `store` holds.
+    /// The index of accepted history. Even a rejected push can have stored its operations.
     pub fn rebuild(store: &HubStore) -> Result<Self, StoreError> {
+        Self::since(store, &store.canonical().root_operation_id().0)
+    }
+
+    /// Brings a saved index up to date, starting afresh if the store went back past it.
+    pub(crate) fn catch_up(&mut self, store: &HubStore) -> Result<(), StoreError> {
+        if let Some(head) = OperationId::try_from_hex(&self.through)
+            && store.is_accepted(&head)
+        {
+            if store.head().1 != &head {
+                self.update(store, &head)?;
+            }
+        } else {
+            *self = Self::rebuild(store)?;
+        }
+        Ok(())
+    }
+
+    /// What the operations accepted since `since` brought, with all machines at the head.
+    pub fn since(store: &HubStore, since: &OperationId) -> Result<Self, StoreError> {
         let mut index = Self::default();
-        let ops: Vec<OperationId> = store
-            .canonical()
-            .operation_ids()?
-            .into_iter()
-            .map(|op| op.0)
-            .collect();
-        index.add(store, &ops, &[])?;
-        index.machines = head_machines(store)?;
+        index.update(store, since)?;
         Ok(index)
     }
 
-    /// Adds what the operations accepted since `since` brought.
-    pub fn update(&mut self, store: &HubStore, since: &OperationId) -> Result<(), StoreError> {
+    fn update(&mut self, store: &HubStore, since: &OperationId) -> Result<(), StoreError> {
         let ops = store.ops_since(store.head().1, since)?;
         let haves: Vec<CommitId> = store
             .required_commits(std::slice::from_ref(since))?
@@ -70,6 +84,7 @@ impl HiveIndex {
             .collect();
         self.add(store, &ops, &haves)?;
         self.machines = head_machines(store)?;
+        self.through = store.head().1.hex();
         Ok(())
     }
 

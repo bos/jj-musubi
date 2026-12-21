@@ -614,11 +614,13 @@ build"](efficient-tests.md#make-an-expensive-fixture-once-per-build)).
 with real jj repositories and storage. Its per-worker, test-only hook panics once after a push
 has accepted a head, before the server counts the request, updates the hive index,
 or sends the reply and notice. The error leaves the accepted head in place: a fetch to the same
-thread must reopen its service and find that head with its closure intact. Counting successful
-service opens makes removing the panic path's reset fail even if retaining the service happens to
-work. Honest
-syncs then copy both earlier and later work to another repository, all subsequent published heads
-have their closure, and another hive sharing the hub directory and activity still syncs. This
+thread must reopen its service and find that head with its closure intact. Both that fetch
+and restarting the hub from a copy made just after the panic must catch the index up to the
+accepted head. Losing that head on disk must drop its roots from the rebuilt index, even with
+all the operations and objects still stored. Counting successful service opens makes removing
+the panic path's reset fail even if retaining the service happens to work. Honest syncs then
+copy both earlier and later work to another repository, all subsequent published heads have
+their closure, and another hive sharing the hub directory and activity still syncs. This
 boundary does not interrupt an import or a write, poison a lock held inside jj, or exercise the
 separate catch around activity summarization. It promises neither rollback nor power-cut
 durability.

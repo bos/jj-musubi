@@ -392,6 +392,26 @@ impl HubStore {
 /// once it pruned them.
 const RECORDS_PRUNED: &str = "pruned ";
 
+/// Whether the last line names the head the index covers. Opening the store reads all
+/// accepted history, so leave that to the worker where the persisted index is current.
+pub(crate) fn at_head(dir: &Path, indexed: &str) -> bool {
+    use std::io::Read as _;
+    use std::io::Seek as _;
+    use std::io::SeekFrom;
+
+    let mut tail = [0; 130]; // A space, a 64-byte operation id in hex and a newline.
+    indexed.len() == 128
+        && fs::File::open(dir.join("heads"))
+            .and_then(|mut file| {
+                file.seek(SeekFrom::End(-130))?;
+                file.read_exact(&mut tail)
+            })
+            .is_ok()
+        && tail[0] == b' '
+        && tail[1..129] == *indexed.as_bytes()
+        && tail[129] == b'\n'
+}
+
 /// Reads the log of accepted heads. A line torn by a power cut makes it corrupt: the hive
 /// is made again rather than recovered (see "Replacing the hub" in docs/internals/design.md).
 fn read_heads(dir: &Path) -> Result<Vec<OperationId>, StoreError> {

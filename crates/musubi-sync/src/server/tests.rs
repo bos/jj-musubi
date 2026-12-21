@@ -312,6 +312,7 @@ async fn a_worker_reopens_its_service_after_a_panic() {
     let mut notices = client.subscribe(&head_subject(&hive)).await.unwrap();
     let mut alpha_driver = driver(&alpha, client.clone(), &hive);
 
+    let empty = HiveIndex::load(&hive_dir).unwrap();
     // The real push imports objects and operations and appends a head before the hook fires.
     let err = alpha_driver.sync().await.unwrap_err();
     assert!(format!("{err:#}").contains(INJECTED), "{err:#}");
@@ -322,6 +323,33 @@ async fn a_worker_reopens_its_service_after_a_panic() {
     let store = HubStore::open(&hive_dir).unwrap();
     assert_eq!(store.head(), (accepted.0, &accepted.1));
     assert!(store.missing_closure(&accepted.1).unwrap().is_empty());
+
+    // A hub restarting here finds a readable index still at the root. A second restart
+    // after losing that acceptance leaves the upload on disk, as a rejected push would.
+    let restart = env.root().join("restart");
+    let copy = restart.join(&hive);
+    musubi_testutil::copy_tree(&hive_dir, &copy);
+    assert_eq!(HiveIndex::load(&copy).unwrap(), empty);
+    let rebuilt = HiveIndex::rebuild(&store).unwrap();
+    assert!(!rebuilt.roots.is_empty());
+    HubDir::open(&restart).unwrap();
+    assert_eq!(HiveIndex::load(&copy).unwrap(), rebuilt);
+    // Remaking a damaged hive keeps its discovery hints, but no machine is
+    // present at the root. Roll back a separate copy below without a remake.
+    let damaged = env.root().join("damaged");
+    let remade = damaged.join(&hive);
+    musubi_testutil::copy_tree(&copy, &remade);
+    std::fs::remove_file(remade.join("heads")).unwrap();
+    HubDir::open(&damaged).unwrap();
+    let index = HiveIndex::load(&remade).unwrap();
+    assert!(index.machines.is_empty());
+    assert_eq!(index.roots, rebuilt.roots);
+
+    let heads = copy.join("heads");
+    let log = std::fs::read_to_string(&heads).unwrap();
+    std::fs::write(&heads, log.split_inclusive('\n').next().unwrap()).unwrap();
+    HubDir::open(&restart).unwrap();
+    assert_eq!(HiveIndex::load(&copy).unwrap(), empty);
 
     // An error reply must not promise rollback: fetch the accepted head on the SAME worker.
     let fetch = HubRequest::Protocol(Request::Fetch {
@@ -346,6 +374,8 @@ async fn a_worker_reopens_its_service_after_a_panic() {
     // the catch path discarded it. Removing `let_go` must fail this assertion.
     assert_eq!(recovery.opens.load(Ordering::SeqCst), 2);
     assert!(notices.next().now_or_never().is_none());
+    // Reopening just the worker also catches up, even with no new push.
+    assert_eq!(HiveIndex::load(&hive_dir).unwrap(), rebuilt);
 
     let mut gamma_driver = driver(&gamma, client.clone(), &other_hive);
     gamma_driver.sync().await.unwrap();

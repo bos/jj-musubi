@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Context as _;
+use jj_lib::object_id::ObjectId as _;
 use uuid::Uuid;
 
 use super::HIVE_FILE;
@@ -57,11 +58,16 @@ impl HubDir {
         if staging.exists() {
             fs::remove_dir_all(&staging)?;
         }
-        HubStore::init(&staging, hive.meta.backend)?;
+        let store = HubStore::init(&staging, hive.meta.backend)?;
+        let mut index = hive.index.clone();
+        // Keep what joins match on. No machines are present at the new root.
+        index.machines.clear();
+        index.through = store.head().1.hex();
+        drop(store);
         // Linked, not written again: a file new to the disk is what a power cut empties, and
         // a hive whose own file won't parse stops the hub starting.
         fs::hard_link(hive.dir.join(HIVE_FILE), staging.join(HIVE_FILE))?;
-        hive.index.save(&staging)?;
+        index.save(&staging)?;
         fs::rename(&hive.dir, &aside)?;
         if let Err(err) = fs::rename(&staging, &hive.dir) {
             fs::rename(&aside, &hive.dir).ok();
@@ -73,6 +79,7 @@ impl HubDir {
             hive.meta.name,
             aside.display()
         );
+        self.hives.get_mut(id).expect("remade").index = index;
         self.corrupt.push(SetAside {
             id: id.clone(),
             path: aside,

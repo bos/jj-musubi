@@ -10,7 +10,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 use std::time::Instant;
 
+use anyhow::Context as _;
 use jj_lib::backend::CommitId;
+use jj_lib::object_id::ObjectId as _;
+use jj_lib::op_store::OperationId;
 use musubi_jj::files;
 use musubi_jj::objects::Backend;
 use musubi_jj::remote_url::RemoteBinding;
@@ -210,7 +213,7 @@ fn refusal(err: impl std::fmt::Display) -> Refusal {
 }
 
 impl HubDir {
-    /// Opens the hub directory `dir`, which must exist, rebuilding any missing index.
+    /// Opens the hub directory `dir`, which must exist, bringing its indexes up to date.
     pub fn open(dir: &Path) -> anyhow::Result<Self> {
         finish_remakes(dir)?;
         let mut hives = BTreeMap::new();
@@ -232,10 +235,10 @@ impl HubDir {
             };
             let meta: HiveMeta = toml::from_str(&text)
                 .map_err(|err| anyhow::anyhow!("{}: {err}", meta_path.display()))?;
-            let index = HiveIndex::load(&hive_dir).unwrap_or_else(|| {
+            let index = HiveIndex::load(&hive_dir).unwrap_or_default();
+            if !store::at_head(&hive_dir, &index.through) {
                 unindexed.push(id.clone());
-                HiveIndex::default()
-            });
+            }
             hives.insert(
                 id,
                 Hive {
@@ -261,10 +264,21 @@ impl HubDir {
             unemptied,
         };
         for id in unindexed {
-            let index = HiveIndex::rebuild(&hubs.open_store(&id)?)?;
+            let store = hubs.open_store(&id)?;
             let hive = hubs.hives.get_mut(&id).expect("listed above");
-            index.save(&hive.dir)?;
-            hive.index = index;
+            // A remake has already saved the index at the new root.
+            if hive.index.through == store.head().1.hex() {
+                continue;
+            }
+            let name = &hive.meta.name;
+            let path = hive.dir.display();
+            hive.index
+                .catch_up(&store)
+                .with_context(|| format!("indexing hive {name} in {path}"))?;
+            if let Err(err) = hive.index.save(&hive.dir) {
+                hive.unsaved = true;
+                tracing::warn!("couldn't save the index of hive {name} in {path}: {err}");
+            }
         }
         hubs.sweep();
         Ok(hubs)
@@ -322,7 +336,7 @@ impl HubDir {
     fn create_as(&mut self, id: &HiveId, name: &str, backend: Backend) -> anyhow::Result<()> {
         names::check_name(name).map_err(anyhow::Error::msg)?;
         let dir = self.dir.join(id.as_str());
-        HubStore::init(&dir, backend)?;
+        let store = HubStore::init(&dir, backend)?;
         let meta = HiveMeta {
             name: name.to_owned(),
             backend,
@@ -330,7 +344,7 @@ impl HubDir {
             clone_config: BTreeMap::new(),
         };
         write_meta(&dir, &meta)?;
-        let index = HiveIndex::default();
+        let index = HiveIndex::rebuild(&store)?;
         index.save(&dir)?;
         self.hives.insert(
             id.clone(),
@@ -448,6 +462,12 @@ impl HubDir {
         Ok((from, self.info(&id).expect("resolved")))
     }
 
+    /// Where a hive's worker should resume indexing, including after it panicked.
+    pub fn indexed_head(&self, id: &HiveId) -> anyhow::Result<OperationId> {
+        OperationId::try_from_hex(&self.hive(id)?.index.through)
+            .ok_or_else(|| anyhow::anyhow!("no indexed head for hive {id}"))
+    }
+
     /// Adds what newly accepted operations brought to a hive's index, and forgets the
     /// pending joins of machines that are now in it.
     pub fn update_index(&mut self, id: &HiveId, index: HiveIndex) -> anyhow::Result<()> {
@@ -470,6 +490,7 @@ impl HubDir {
             changed |= hive.index.roots.insert(root);
         }
         hive.index.machines = index.machines;
+        hive.index.through = index.through;
         // Most heads bring nothing new. Saving anyway would replace the index at every push,
         // and ext4 writes out a file that replaces another at once.
         if changed {
@@ -1061,6 +1082,7 @@ mod tests {
             &id,
             HiveIndex {
                 roots: first.roots.iter().cloned().collect(),
+                through: hubs.indexed_head(&id).unwrap().hex(),
                 ..HiveIndex::default()
             },
         )
@@ -1325,13 +1347,23 @@ mod tests {
             machines: BTreeMap::from([("alpha#00000000".to_owned(), "alpha".to_owned())]),
             roots: BTreeSet::from(["11".repeat(20)]),
             urls: BTreeSet::from(["https://example.com/a".to_owned()]),
+            through: hubs.indexed_head(&id).unwrap().hex(),
         };
         // A directory in the file's place makes the save fail, as a full disk would.
         let file = dir.path().join(id.as_str()).join("index.json");
         fs::remove_file(&file).unwrap();
         fs::create_dir(&file).unwrap();
         hubs.update_index(&id, pushed.clone()).unwrap_err();
+        // A restart also fails to save. The rebuilt index is usable and a push
+        // bringing nothing new still retries that write.
+        let mut restarted = HubDir::open(dir.path()).unwrap();
+        let rebuilt = restarted.hive(&id).unwrap().index.clone();
         fs::remove_dir(&file).unwrap();
+        restarted.update_index(&id, rebuilt.clone()).unwrap();
+        assert_eq!(
+            HiveIndex::load(&dir.path().join(id.as_str())),
+            Some(rebuilt)
+        );
         hubs.update_index(&id, pushed.clone()).unwrap();
         assert_eq!(HiveIndex::load(&dir.path().join(id.as_str())), Some(pushed));
     }

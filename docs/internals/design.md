@@ -878,14 +878,14 @@ hive's, whatever jj's `git.object-hash` says.
 2. `--hive <name>` joins that hive, but only if the repository is related to it.
 3. `musubi create <name>` creates a hive. `musubi create`, unnamed, creates one named as below,
    unless the rules that follow would join a hive, when it is refused.
-4. Otherwise, a hive is *related* if it has stored one of the repository's root commits (ever:
-   hidden ones count), or has a commit one of its remote bookmarks points to. Among related hives,
-   the one that shares a remote URL with the repository, any remote and not only `origin`, is
-   joined; if several do, joining is refused, naming them, to choose from with `--hive`. If none
-   does, joining is refused, naming the related hives, so a fork, sharing history but with remotes
-   of its own, isn't taken for the original; `musubi create` gives it a hive of its own. A
-   repository without remotes joins its one related hive, and one with remotes joins a single
-   related hive that has none. No related hive at all is refused too.
+4. Otherwise, a hive is *related* if its accepted history includes one of the repository's root
+   commits (hidden ones count), or it stores a commit one of the repository's remote bookmarks
+   points to. Among related hives, the one that shares a remote URL with the repository, any
+   remote including `origin`, is joined. If several do, joining is refused, naming them, to
+   choose from with `--hive`. If none does, joining is refused, naming the related hives, so a
+   fork, sharing history but with remotes of its own, isn't taken for the original. A repository
+   without remotes joins its one related hive, and one with remotes joins a single related hive
+   that has none. No related hive at all is refused too.
 
 URLs match as written or as the joining machine's `insteadOf` rules expand them, after
 normalization: https, ssh, scp-style, `file://`, and local paths reduce to a lowercase host,
@@ -894,14 +894,22 @@ are what is compared. Azure DevOps' https and ssh forms are made one. Each hive 
 hints recorded by explicit joins. After changing a remote to an equivalent URL, an existing copy
 can run `musubi join` again to register it.
 
-For this the hub keeps an index for each hive: the URL hints explicit joins to it recorded,
-every root commit it has stored, and the machines with workspaces at its head. The index is
-updated whenever a head is accepted, and is a cache: the hub rebuilds it from the hive's
-operations and objects when it is missing. A join also counts what the joining repository says
-it brings, its URLs and root commits, as its hive's for a couple of minutes, so that another
-copy joining before the first one's push finds the same hive. That stops once the joining
-machine's first push is accepted, which puts what it really brought in the index, or when the
-time is up, so a join that never pushes leaves nothing behind.
+The hub indexes each hive's accepted history for its root commits, the URL hints and remote
+bindings explicit joins recorded, and the machines at its head. A rejected push can leave
+operations and objects in the store. Only those reachable from an accepted head enter the index,
+even when the hub rebuilds it from scratch.
+
+The saved index names the head it covers. The hub writes it when a push changes the index, so
+it can lag the log of heads even without a crash. On startup the hub checks the last line of
+that log and indexes any heads since the saved one. A missing index or a saved head the hive
+lost calls for a full rebuild. A worker that failed between accepting and indexing a head
+catches up from the last head indexed in memory on its next successful request.
+
+A join also counts what the joining repository says it brings, its URLs and root commits, as
+its hive's for a couple of minutes, so that another copy joining before the first one's push
+finds the same hive. That stops once the joining machine's first push is accepted, which puts
+what it really brought in the index, or when the time is up, so a join that never pushes leaves
+nothing behind.
 
 A new hive is named after the remote named `origin`, else the first remote by name, else the
 repository's directory. The name follows the forge: `owner/repo` on GitHub, Codeberg, Forgejo,

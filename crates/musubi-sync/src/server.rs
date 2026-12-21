@@ -512,30 +512,40 @@ struct Hive<'a> {
 /// A hive's service, as its thread holds it between requests.
 enum Slot {
     Closed,
-    Open(Box<HubService>),
+    Open {
+        service: Box<HubService>,
+        /// Through which head the hub directory's index is complete.
+        indexed: OpId,
+    },
 }
 
 impl Slot {
     fn service(&self) -> Option<&HubService> {
         match self {
             Self::Closed => None,
-            Self::Open(service) => Some(service),
+            Self::Open { service, .. } => Some(service),
         }
     }
 
     /// The hive's service, opening its store first if need be.
-    fn open(&mut self, hive: &Hive<'_>) -> anyhow::Result<&mut HubService> {
+    fn open(&mut self, hive: &Hive<'_>) -> anyhow::Result<(&mut HubService, &mut OpId)> {
         if let Self::Closed = self {
-            *self = Self::Open(Box::new(open_service(hive)?));
+            let service = Box::new(open_service(hive)?);
+            let indexed = hive
+                .hubs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .indexed_head(hive.id)?;
+            *self = Self::Open { service, indexed };
             #[cfg(test)]
             if let Some(hooks) = hive.hooks {
                 hooks.opened();
             }
         }
-        let Self::Open(service) = self else {
+        let Self::Open { service, indexed } = self else {
             unreachable!("opened above")
         };
-        Ok(service)
+        Ok((service, indexed))
     }
 
     /// Drops the service, which a panic may have left half-changed: the next request opens
@@ -594,7 +604,7 @@ fn serve_one(
         hooks,
         ..
     } = *hive;
-    let service = slot.open(hive)?;
+    let (service, indexed) = slot.open(hive)?;
     let before = service.hub().store().head().1.clone();
     let (reply, notice) = service.handle_bytes(&message.payload, max_payload)?;
     #[cfg(test)]
@@ -612,30 +622,29 @@ fn serve_one(
         Instant::now(),
     );
     *counted = true;
-    let Some(notice) = notice else {
-        return Ok(Served {
-            reply,
-            notice: None,
-            since: None,
-        });
-    };
-    let mut index = HiveIndex::default();
-    match index.update(service.hub().store(), &before) {
-        Ok(()) => {
-            if let Err(err) = hubs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .update_index(id, index)
-            {
-                tracing::warn!("could not save its index: {err:#}");
+    // A panic or a failed index update may have left an earlier acceptance unindexed.
+    // Retry on the next request, even a fetch, from the last successful update.
+    let store = service.hub().store();
+    if *indexed != *store.head().1 {
+        match HiveIndex::since(store, indexed) {
+            Ok(index) => {
+                if let Err(err) = hubs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .update_index(id, index)
+                {
+                    tracing::warn!("could not save its index: {err:#}");
+                }
+                // Even on a failed save the in-memory update stands.
+                indexed.clone_from(store.head().1);
             }
+            Err(err) => tracing::warn!("could not index the new head: {err:#}"),
         }
-        Err(err) => tracing::warn!("could not index the new head: {err:#}"),
     }
     Ok(Served {
         reply,
-        notice: Some(Envelope::encode(notice)?),
-        since: Some(before),
+        since: notice.as_ref().map(|_| before),
+        notice: notice.map(Envelope::encode).transpose()?,
     })
 }
 

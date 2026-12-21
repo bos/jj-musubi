@@ -176,3 +176,69 @@ async fn listings_cross_pages_and_oversized_replies_report_an_error() {
         .unwrap();
     assert_eq!(reply, HubWideReply::Changed(Some(names[0].clone())));
 }
+
+/// The hub-wide client refuses incomplete and overlong activity replies and accepts
+/// the next complete reply.
+#[tokio::test(start_paused = true)]
+async fn activity_requests_survive_malformed_replies() {
+    use musubi_hub::activity::HiveActivity;
+    use musubi_hub::activity::HubActivity;
+
+    let network = MemoryNetwork::new(0, MAX_PAYLOAD);
+    let connection = connection(&network, Path::new("/unused"));
+    let server = network.connect();
+    let mut requests = server.subscribe(&rpc_subject(HUB_TOKEN)).await.unwrap();
+    let activity = HubWideReply::Activity(HubActivity {
+        version: "0.1.0".to_owned(),
+        uptime: 42,
+        hives: vec![HiveActivity {
+            id: "hive-id".to_owned().into(),
+            name: "renamed".to_owned(),
+            head: Some(5),
+            traffic: Default::default(),
+            failure: None,
+            recent: vec![],
+            machines: vec![],
+        }],
+    });
+    let good = Envelope::encode(activity.clone()).unwrap();
+    let mut overlong = good.clone();
+    overlong.push(0);
+    for (payload, valid) in [
+        (good[..good.len() - 1].to_vec(), false),
+        (overlong, false),
+        (good, true),
+    ] {
+        let answer = async {
+            let request = requests.next().await.unwrap();
+            assert_eq!(
+                Envelope::<HubWideRequest>::decode(&request.payload).unwrap(),
+                HubWideRequest::Activity
+            );
+            server
+                .publish(&request.reply.unwrap(), payload.into())
+                .await
+                .unwrap();
+        };
+        let start = tokio::time::Instant::now();
+        let (reply, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(
+                ask_within(
+                    &connection,
+                    "test-hub",
+                    HubWideRequest::Activity,
+                    Duration::from_secs(1),
+                ),
+                answer,
+            )
+        })
+        .await
+        .expect("the request must reach its responder");
+        assert_eq!(tokio::time::Instant::now(), start, "the reply timed out");
+        if valid {
+            assert_eq!(reply.unwrap(), activity);
+        } else {
+            assert!(reply.is_err());
+        }
+    }
+}

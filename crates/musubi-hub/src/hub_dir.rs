@@ -466,15 +466,17 @@ impl HubDir {
         )
     }
 
-    /// The machines named at hive `id`'s head, by key, with their names there.
-    pub fn machine_keys(&self, id: &HiveId) -> Option<&BTreeMap<String, String>> {
-        Some(&self.hives.get(id)?.index.machines)
-    }
-
-    pub fn list(&self) -> Vec<HiveInfo> {
-        let mut hives: Vec<HiveInfo> = self.hives.keys().filter_map(|id| self.info(id)).collect();
-        hives.sort_by(|a, b| a.name.cmp(&b.name));
-        hives
+    /// Each hive's identity and the machines named at its head, for `musubi top`.
+    pub fn activity_inputs(
+        &self,
+    ) -> impl Iterator<Item = (HiveId, String, BTreeMap<String, String>)> {
+        self.hives.iter().map(|(id, hive)| {
+            (
+                id.clone(),
+                hive.meta.name.clone(),
+                hive.index.machines.clone(),
+            )
+        })
     }
 
     /// Renames the hive `name` names, as [`Self::resolve`] finds it, `to`. Returns the name it

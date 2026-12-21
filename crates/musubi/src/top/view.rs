@@ -1,5 +1,6 @@
 //! Activity, rates, and issues rendered for plain output and the terminal.
 
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -124,13 +125,17 @@ impl View {
                 let earlier = previous.hubs.iter().find(|h| &h.hub == hub)?;
                 let activity_then = earlier.activity.as_ref().ok()?;
                 // A hub that started again counts from nothing.
-                (activity_then.uptime <= activity.uptime).then_some((earlier.at, activity_then))
+                if activity_then.uptime > activity.uptime {
+                    return None;
+                }
+                let elapsed = at.saturating_duration_since(earlier.at);
+                let by_id: HashMap<_, _> = activity_then.hives.iter().map(|h| (&h.id, h)).collect();
+                Some((elapsed, by_id))
             });
             for hive in &activity.hives {
-                let earlier = before.and_then(|(then, earlier)| {
-                    let hive = earlier.hives.iter().find(|h| h.info.id == hive.info.id)?;
-                    Some((at.saturating_duration_since(then), hive))
-                });
+                let earlier = before
+                    .as_ref()
+                    .and_then(|(elapsed, by_id)| by_id.get(&hive.id).map(|h| (*elapsed, *h)));
                 let (view, hive_issues) = HiveView::new(hub, hive, activity, earlier);
                 issues.extend(hive_issues);
                 hives.push(view);
@@ -293,7 +298,7 @@ impl HiveView {
         activity: &HubActivity,
         earlier: Option<(Duration, &HiveActivity)>,
     ) -> (Self, Vec<String>) {
-        let name = &hive.info.name;
+        let name = &hive.name;
         let traffic = &hive.traffic;
         let rate = |now: u64, then: fn(&HiveActivity) -> u64| match earlier {
             Some((elapsed, earlier)) if !elapsed.is_zero() => {
@@ -616,7 +621,6 @@ mod tests {
     use musubi_hub::activity::Report;
     use musubi_hub::activity::Traffic;
     use musubi_hub::hub_dir::HiveId;
-    use musubi_hub::hub_dir::HiveInfo;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -650,15 +654,8 @@ mod tests {
             version: "0.1.0".to_owned(),
             uptime: 3600,
             hives: vec![HiveActivity {
-                info: HiveInfo {
-                    id: HiveId::from("id".to_owned()),
-                    name: "app".to_owned(),
-                    backend: musubi_jj::objects::Backend::GIT,
-                    clone_config: Default::default(),
-                    urls: vec![],
-                    machines: vec![],
-                    qualified: Default::default(),
-                },
+                id: HiveId::from("id".to_owned()),
+                name: "app".to_owned(),
                 head: Some(10),
                 traffic: Traffic {
                     received,
@@ -752,21 +749,22 @@ mod tests {
         assert_eq!(states[3], "not heard from since the hub started 1h0m ago");
     }
 
-    /// Rates come from two refreshes; printed, the view shows every hive, its machines and
-    /// its latest heads.
+    /// Rates come from two refreshes even if a hive was renamed. The view shows every hive,
+    /// its machines and its latest heads.
     #[test]
     fn rates_come_from_two_refreshes() {
         let then = Instant::now();
         let earlier = sample(then, 1024);
-        let later = sample(then + Duration::from_secs(2), 1024 + 4096);
+        let mut later = sample(then + Duration::from_secs(2), 1024 + 4096);
+        later.hubs[0].activity.as_mut().unwrap().hives[0].name = "renamed".to_owned();
         let view = View::new(&later, Some(&earlier), None);
         assert_eq!(view.hives[0].row[2..4], ["2.0 KiB/s", "0 B/s"]);
         let first = View::new(&earlier, None, None);
         assert_eq!(first.hives[0].row[2], "—");
         let plain = view.plain();
         assert!(plain.contains("rebase commit 1234"), "{plain}");
-        assert!(plain.contains("HIVE  HUB"), "{plain}");
-        assert!(plain.contains("app   devbox  #10"), "{plain}");
+        assert!(plain.contains("HIVE     HUB"), "{plain}");
+        assert!(plain.contains("renamed  devbox  #10"), "{plain}");
         assert!(plain.contains("  laptop   4s ago"), "{plain}");
     }
 

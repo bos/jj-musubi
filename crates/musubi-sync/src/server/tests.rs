@@ -596,7 +596,7 @@ async fn requests_their_senders_gave_up_on_go_unanswered() {
     let HubWideReply::Activity(activity) = Envelope::decode(&reply).unwrap() else {
         panic!("expected the hub's activity");
     };
-    let hive = activity.hives.iter().find(|hive| hive.info.id == busy);
+    let hive = activity.hives.iter().find(|hive| hive.id == busy);
     assert_eq!(
         hive.unwrap().traffic.failures,
         2,

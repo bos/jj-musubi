@@ -7,6 +7,8 @@
 use std::fmt::Debug;
 
 use libfuzzer_sys::fuzz_target;
+use musubi_hub::activity::HiveActivity;
+use musubi_hub::activity::HubActivity;
 use musubi_hub::hub_dir::HiveId;
 use musubi_hub::hub_dir::HiveSummary;
 use musubi_sync::wire::Envelope;
@@ -57,6 +59,22 @@ fuzz_target!(|data: &[u8]| {
                 }],
                 more: choice & 1 != 0,
             })
+            .unwrap(),
+        );
+        round_trip::<HubWideReply>(
+            &Envelope::encode(HubWideReply::Activity(HubActivity {
+                version: "0.1.0".to_owned(),
+                uptime: 42,
+                hives: vec![HiveActivity {
+                    id: HiveId::from(identity.clone()),
+                    name: format!("hive {identity}"),
+                    head: (choice & 1 != 0).then_some(5),
+                    traffic: Default::default(),
+                    failure: None,
+                    recent: vec![],
+                    machines: vec![],
+                }],
+            }))
             .unwrap(),
         );
         let backend = match choice & 0x3 {

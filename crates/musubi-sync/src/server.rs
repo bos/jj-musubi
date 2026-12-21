@@ -292,16 +292,7 @@ impl HubServer {
             }
             HubWideRequest::Activity => {
                 // Not both locks at once: the hives' threads take each alone.
-                let hives = {
-                    let hubs = self.lock();
-                    hubs.list()
-                        .into_iter()
-                        .map(|info| {
-                            let keys = hubs.machine_keys(&info.id).cloned().unwrap_or_default();
-                            (info, keys)
-                        })
-                        .collect()
-                };
+                let hives = self.lock().activity_inputs().collect();
                 let mut activity = self.activity().snapshot(hives, RELEASE, Instant::now());
                 // A reply too large to send would leave `musubi top` waiting for nothing.
                 while Envelope::encode(HubWideReply::Activity(activity.clone()))

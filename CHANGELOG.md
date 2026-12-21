@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The hub sends smaller replies to `musubi top`. Upgrade the hub and every machine
+  together so they use the same protocol version.
+
 - The hub catches up after an interruption between accepting work and recording which repos
   and machines belong to the hive. A rebuilt index excludes work the hub refused.
 

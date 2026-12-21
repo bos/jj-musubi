@@ -481,6 +481,7 @@ async fn the_hub_keeps_account_of_its_hives() {
     let [activity] = activity.hives.as_slice() else {
         panic!("expected one hive: {activity:?}");
     };
+    assert_eq!((&activity.id, activity.name.as_str()), (&hive, "alpha"));
     let traffic = activity.traffic;
     assert_eq!(activity.head, Some(2), "{activity:?}");
     assert_eq!((traffic.accepted, traffic.failures), (2, 1), "{traffic:?}");

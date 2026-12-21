@@ -4,7 +4,6 @@
 //! only: a hub that starts again knows nothing of what came before, and needn't.
 
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -17,7 +16,6 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::hub_dir::HiveId;
-use crate::hub_dir::HiveInfo;
 use crate::store::HubStore;
 use crate::store::StoreError;
 
@@ -122,7 +120,8 @@ pub struct MachineActivity {
 /// A hive's activity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HiveActivity {
-    pub info: HiveInfo,
+    pub id: HiveId,
+    pub name: String,
     /// The hive's head, once a request has opened its store.
     pub head: Option<u64>,
     pub traffic: Traffic,
@@ -255,19 +254,19 @@ impl Activity {
     }
 
     /// The activity of `hives`, each with the machines named at its head, by key, as at
-    /// `now`. A machine only reporting is named as its key says.
+    /// `now`, in name order. A machine only reporting is named as its key says.
     pub fn snapshot(
         &self,
-        hives: Vec<(HiveInfo, BTreeMap<String, String>)>,
+        hives: Vec<(HiveId, String, BTreeMap<String, String>)>,
         version: &str,
         now: Instant,
     ) -> HubActivity {
         let age = |then: Instant| now.saturating_duration_since(then).as_secs();
         let empty = HiveTrack::default();
-        let hives = hives
+        let mut hives: Vec<_> = hives
             .into_iter()
-            .map(|(info, in_view)| {
-                let hive = self.hives.get(&info.id).unwrap_or(&empty);
+            .map(|(id, name, in_view)| {
+                let hive = self.hives.get(&id).unwrap_or(&empty);
                 let reports: BTreeMap<&String, &(Instant, Report)> = hive
                     .reports
                     .iter()
@@ -279,12 +278,10 @@ impl Activity {
                         .entry((*key).clone())
                         .or_insert_with(|| workspaces::machine_name(key).to_owned());
                 }
-                let keys: BTreeSet<String> = named.keys().cloned().collect();
-                let names = workspaces::display_names(&named, |_| false);
-                let machines = keys
-                    .iter()
-                    .map(|key| {
-                        let reported = reports.get(key).copied();
+                let machines = workspaces::display_names(&named, |_| false)
+                    .into_iter()
+                    .map(|(key, name)| {
+                        let reported = reports.get(&key).copied();
                         let behind = match (reported, hive.head) {
                             (Some((_, report)), Some(head)) if report.seq < head => {
                                 Some(age(self.lacked_since(hive, report.seq)))
@@ -292,9 +289,9 @@ impl Activity {
                             _ => None,
                         };
                         MachineActivity {
-                            key: key.clone(),
-                            name: names.get(key).cloned().unwrap_or_else(|| key.clone()),
-                            in_view: in_view.contains_key(key),
+                            in_view: in_view.contains_key(&key),
+                            key,
+                            name,
                             heard: reported.map(|(at, _)| age(*at)),
                             report: reported.map(|(_, report)| report.clone()),
                             behind,
@@ -302,7 +299,8 @@ impl Activity {
                     })
                     .collect();
                 HiveActivity {
-                    info,
+                    id,
+                    name,
                     head: hive.head,
                     traffic: hive.traffic,
                     failure: hive.failure.as_ref().map(|(at, message, request)| Failure {
@@ -322,6 +320,7 @@ impl Activity {
                 }
             })
             .collect();
+        hives.sort_by(|a, b| a.name.cmp(&b.name));
         HubActivity {
             version: version.to_owned(),
             uptime: age(self.started),
@@ -409,18 +408,6 @@ mod tests {
         HiveId::from("h".to_owned())
     }
 
-    fn info(id: &str) -> HiveInfo {
-        HiveInfo {
-            id: HiveId::from(id.to_owned()),
-            name: id.to_owned(),
-            backend: musubi_jj::objects::Backend::GIT,
-            clone_config: Default::default(),
-            urls: vec![],
-            machines: vec![],
-            qualified: Default::default(),
-        }
-    }
-
     fn accepted(seq: u64) -> Accepted {
         Accepted {
             age: 0,
@@ -466,9 +453,21 @@ mod tests {
             ("alpha#1".to_owned(), "alpha".to_owned()),
             ("gamma#3".to_owned(), "gamma".to_owned()),
         ]);
-        let snapshot = activity.snapshot(vec![(info("h"), keys)], "0.1.0", at(30));
+        let empty = HiveId::from("a".to_owned());
+        let snapshot = activity.snapshot(
+            vec![
+                (empty.clone(), "other".to_owned(), BTreeMap::new()),
+                (h(), "hive".to_owned(), keys),
+            ],
+            "0.1.0",
+            at(30),
+        );
         assert_eq!(snapshot.uptime, 30);
-        let hive = &snapshot.hives[0];
+        let [hive, other] = snapshot.hives.as_slice() else {
+            panic!("expected both hives");
+        };
+        assert_eq!((&hive.id, hive.name.as_str()), (&h(), "hive"));
+        assert_eq!((&other.id, other.name.as_str()), (&empty, "other"));
         assert_eq!(hive.head, Some(2));
         assert_eq!(
             hive.traffic,
@@ -512,7 +511,7 @@ mod tests {
         let keys = BTreeMap::new();
         let behind = |activity: &Activity| {
             activity
-                .snapshot(vec![(info("h"), keys.clone())], "", at(100))
+                .snapshot(vec![(h(), "h".to_owned(), keys.clone())], "", at(100))
                 .hives[0]
                 .machines[0]
                 .behind
@@ -534,7 +533,7 @@ mod tests {
         accept(&mut activity, 1, at(1));
         activity.served(&h(), 0, 0, 2, Outcome::Accepted, at(50));
         activity.report(&h(), report("alpha#1", 1), at(51));
-        let snapshot = activity.snapshot(vec![(info("h"), BTreeMap::new())], "", at(60));
+        let snapshot = activity.snapshot(vec![(h(), "h".to_owned(), BTreeMap::new())], "", at(60));
         let hive = &snapshot.hives[0];
         assert_eq!((hive.traffic.accepted, hive.recent.len()), (2, 1));
         assert_eq!(hive.machines[0].behind, Some(10));
@@ -549,7 +548,7 @@ mod tests {
         let keys = BTreeMap::new();
         let later = |activity: &Activity, after: Duration| {
             activity
-                .snapshot(vec![(info("h"), keys.clone())], "", start + after)
+                .snapshot(vec![(h(), "h".to_owned(), keys.clone())], "", start + after)
                 .hives[0]
                 .machines
                 .len()
@@ -571,7 +570,8 @@ mod tests {
         let mut failing = report("alpha#1", 0);
         failing.error = Some("broken".to_owned());
         activity.report(&h(), failing, start);
-        let mut snapshot = activity.snapshot(vec![(info("h"), BTreeMap::new())], "", start);
+        let mut snapshot =
+            activity.snapshot(vec![(h(), "h".to_owned(), BTreeMap::new())], "", start);
         let mut recent = vec![];
         while snapshot.shrink() {
             recent.push(snapshot.hives[0].recent.len());

@@ -204,8 +204,11 @@ hub-wide handler with truncated and overlong requests and verifies that they res
 real hub with room for exactly one hive summary per page. It checks the command reads all
 pages and sorts them by name. A full description too large to send produces an error.
 Renames and removals succeed even if the description or the name alone wouldn't fit.
-`the_hub_keeps_account_of_its_hives` checks a report returns the hive's id and name. The
-envelope fuzzer constructs list requests, pages and report acknowledgements.
+`the_hub_keeps_account_of_its_hives` checks that a report and the activity reply both carry the
+hive's id and name. `activity_requests_survive_malformed_replies` checks that the hub-wide
+client refuses truncated and overlong activity replies and accepts the next complete one.
+The envelope fuzzer constructs list requests, pages, report acknowledgements and activity
+replies.
 
 `selected_defaults_fill_only_missing_values` checks default and custom clone selections,
 TOML arrays, destination precedence, and opting out. `hub_join_sync_clone_and_list` clones

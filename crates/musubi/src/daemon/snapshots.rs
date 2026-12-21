@@ -30,7 +30,6 @@ use crate::config::Entry;
 use crate::config::UserState;
 use crate::config::auto_snapshot;
 use crate::copy;
-use crate::repo::Located;
 use crate::snapshot::Outcome;
 use crate::snapshot::ScanKind;
 
@@ -465,8 +464,10 @@ fn discover(key: &str) -> anyhow::Result<Option<Inventory>> {
     let Some(entry) = state.entry(key) else {
         return Ok(None);
     };
-    let root = copy::whereabouts(entry).context("the copy is unavailable")?;
-    let located = Located::find(&root)?;
+    let located = copy::resolve(entry)
+        .ok()
+        .context("the copy is unavailable")?
+        .located;
     copy::check_owner(&located.repo_path)?;
     let copy = Copy {
         entry: entry.clone(),
@@ -618,9 +619,8 @@ fn scan(
     else {
         return Ok(None);
     };
-    if !copy::whereabouts(entry)
-        .and_then(|root| Located::find(&root).ok())
-        .is_some_and(|located| copy::same_directory(&located.repo_path, &copy.repo_path))
+    if !copy::resolve(entry)
+        .is_ok_and(|resolved| copy::same_directory(&resolved.located.repo_path, &copy.repo_path))
     {
         return Ok(None);
     }

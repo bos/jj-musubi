@@ -95,11 +95,7 @@ pub fn list(
     let mut shown: Vec<&Entry> = vec![];
     for entry in &state.copies {
         // Where jj last saw it, if it moved and no daemon has followed it yet.
-        let located = copy::whereabouts(entry).and_then(|path| Located::find(&path).ok());
-        let Some((located, Some(hive))) = located.map(|located| {
-            let hive = HiveConfig::load(&located.repo_path).ok().flatten();
-            (located, hive)
-        }) else {
+        let Ok(copy::Resolved { located, hive, .. }) = copy::resolve(entry) else {
             missing.push(entry);
             continue;
         };
@@ -249,15 +245,13 @@ fn missing_line(hive: &Line, entry: &Entry) -> Line {
 
 /// Why `entry`'s path doesn't hold the copy it names.
 fn why_missing(entry: &Entry) -> String {
-    let Ok(located) = Located::find(&entry.path) else {
-        return "it's missing".to_owned();
-    };
-    match copy::Found::read(&located.repo_path) {
-        Ok(found) => match copy::check(entry, &found) {
-            Ok(()) => "it is back".to_owned(),
-            Err(why) => format!("the repository there isn't the copy: {why}"),
-        },
-        Err(err) => format!("{err:#}"),
+    match copy::at_path(entry, &entry.path) {
+        Ok(_) => "it is back".to_owned(),
+        Err(copy::Unavailable::Missing) => "it's missing".to_owned(),
+        Err(copy::Unavailable::Mismatch(why)) => {
+            format!("the repository there isn't the copy: {why}")
+        }
+        Err(copy::Unavailable::Read(err)) => format!("{err:#}"),
     }
 }
 

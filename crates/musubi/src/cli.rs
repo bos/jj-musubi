@@ -243,9 +243,9 @@ pub enum Command {
     /// An offline machine is listed once when it goes quiet; its hive's issue count and
     /// red machine row keep showing it until it is heard from again.
     ///
-    /// It asks this machine's default hub and the hubs of its copies, or the hub `--hub`
-    /// names. Without a terminal, or with `--once`, it prints what it sees once, without
-    /// rates.
+    /// It asks this machine's default hub and the hubs of its copies, including moved copies
+    /// once jj has run at their new paths. Use `--hub` to watch a single hub. Without a
+    /// terminal, or with `--once`, it prints what it sees once, without rates.
     Top {
         /// The hub to watch, as `musubi hub` prints it [default: every hub this machine
         /// uses].

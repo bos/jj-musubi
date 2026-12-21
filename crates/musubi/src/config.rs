@@ -459,9 +459,7 @@ impl UserState {
     pub fn memberships(&self) -> Vec<HiveConfig> {
         self.copies
             .iter()
-            .filter_map(|entry| crate::repo::Located::find(&entry.path).ok())
-            .filter_map(|located| HiveConfig::load(&located.repo_path).ok().flatten())
-            .filter(HiveConfig::joined)
+            .filter_map(|entry| crate::copy::resolve(entry).ok().map(|copy| copy.hive))
             .collect()
     }
 

@@ -4101,6 +4101,48 @@ fn moved_copies_sync_again() {
     let moved = moved.to_str().unwrap();
     let err = musubi_fails_at(&env, &logs, &alpha, root, &["leave", moved]);
     insta::assert_snapshot!(err, @"Error: the copy is at $ROOT/again; `musubi leave` there takes it out of its hive");
+
+    // Completion still discovers the moved copy's hub when the old path holds a different
+    // joined repo. Set a different default so it can only find this hub through the copy.
+    let moved_copy = alpha.another_copy(&again);
+    moved_copy.jj(&["config", "set", "--user", "musubi.hub", "elsewhere"]);
+    let other = Hub::start_in(&env, &mut logs, "other");
+    let replacement = env.init_repo("moved");
+    replacement.write_file("new", "other hive");
+    replacement.jj(&["commit", "-m", "other hive"]);
+    logs.daemon_of(&env, &replacement);
+    daemons.of(&replacement);
+    musubi_in(&env, &logs, &replacement, &["create", "--hub", &other.url]);
+    musubi_in(&env, &logs, &replacement, &["daemon", "stop"]);
+    let state = state_dir(&env, &alpha).join("state.toml");
+    let before = fs::read(&state).unwrap();
+    let outside = alpha.another_copy(root);
+    let hubs = completions(&env, &logs, &outside, &["musubi", "join", "--hub", ""]);
+    insta::assert_snapshot!(hubs, @"
+    elsewhere	the default hub
+    $ROOT/hub
+    ");
+    assert_eq!(fs::read(state).unwrap(), before);
+
+    // The path can disappear while the worker waits to record the move. Opening a
+    // driver there would recreate the directory to store blobs.
+    let lock = fs::File::open(state_dir(&env, &alpha).join("state.lock")).unwrap();
+    lock.lock().unwrap();
+    let path = dunce::canonicalize(&again).unwrap();
+    musubi_at(&env, &logs, &alpha, root, &["daemon", "start"]);
+    wait_for(&logs, "the daemon to find the moved copy", || {
+        daemon_logged(
+            &env,
+            &alpha,
+            &format!("to {}; serving it there", path.display()),
+        )
+    });
+    fs::rename(&again, &away).unwrap();
+    drop(lock);
+    wait_for(&logs, "the daemon to notice the move again", || {
+        daemon_logged(&env, &alpha, &format!("{} is missing", path.display())) || again.exists()
+    });
+    assert!(!again.exists());
 }
 
 /// A copy deleted while its daemon runs can be deleted: the daemon writes nothing there,

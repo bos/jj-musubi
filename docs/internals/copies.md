@@ -214,6 +214,8 @@ Each case, what musubi does, and the test in `crates/musubi/tests/cli.rs` that p
 | `musubi create` or `join` in a second jj workspace, which is then forgotten and deleted | The hive is named after the repository's directory, and the copy syncs on: its entry names the workspace it was made in (R5). | `commands_in_another_workspace_act_on_the_repository` |
 | …then the first workspace moved away | Commands in the second say they can't reach the repository, naming where it was. | `commands_in_another_workspace_act_on_the_repository` (Unix) |
 | Moved while the daemon isn't running, jj run in it, then `musubi leave <old path>` | `musubi list` shows it where it is, and the leave is refused, naming that (R4). | `moved_copies_sync_again` |
+| A different joined repo occupies a moved copy's old path | Hub completion uses the moved copy's hub and leaves the entry alone. | `moved_copies_sync_again` |
+| A copy moves again while the daemon records its new path | Opening the driver must not recreate the directory. | `moved_copies_sync_again` |
 | A bind mount, joined through both paths | One entry, as for a second workspace: both paths reach the same `.jj/repo` (R5). | — (needs root) |
 | `sudo musubi join` | Refused (R9). | — (needs root) |
 | `musubi hub remove`, then a plain `musubi join` | Says the hive was removed (R7). | `copies_leave_a_removed_hive` |

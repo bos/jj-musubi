@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `musubi top` and shell completion find a moved copy's hub once jj has run at the new path.
+  A different repo at the old path no longer supplies a hub or hive name.
+
 - The hub sends smaller replies to `musubi top`. Upgrade the hub and every machine
   together so they use the same protocol version.
 

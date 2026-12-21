@@ -136,10 +136,11 @@ pub fn standing_of(located: &Located, found: &Found, entry: Option<&Entry>) -> S
     let Some(entry) = entry.filter(|_| standing == Standing::Copy) else {
         return standing;
     };
-    let elsewhere = Located::find(&entry.path).ok();
-    let holds = elsewhere.is_some() && holds(entry, &entry.path);
-    let same = elsewhere.is_some_and(|other| same_directory(&other.repo_path, &located.repo_path));
-    refine(standing, holds, same)
+    let elsewhere = at_path(entry, &entry.path);
+    let same = elsewhere
+        .as_ref()
+        .is_ok_and(|(other, _)| same_directory(&other.repo_path, &located.repo_path));
+    refine(standing, elsewhere.is_ok(), same)
 }
 
 /// Whether `a` and `b` are one directory, however reached: by the same path, a second
@@ -160,9 +161,8 @@ pub fn same_directory(a: &Path, b: &Path) -> bool {
         .is_some_and(|a| b.canonicalize().ok() == Some(a))
 }
 
-/// Whether `found` is the copy `entry` names, as the daemon checks before each sync: if not,
-/// why, and it syncs nothing.
-pub fn check(entry: &Entry, found: &Found) -> Result<(), String> {
+/// The joined record if `found` is the copy `entry` names, or why it cannot sync.
+pub fn check<'a>(entry: &Entry, found: &'a Found) -> Result<&'a HiveConfig, String> {
     let Some(record) = &found.record else {
         return Err("it is not part of a hive".to_owned());
     };
@@ -180,32 +180,73 @@ pub fn check(entry: &Entry, found: &Found) -> Result<(), String> {
     if found.config_id.as_deref() != Some(&entry.config_id) || record.config_id != entry.config_id {
         return Err("it is another repository".to_owned());
     }
-    Ok(())
+    Ok(record)
+}
+
+/// Why a path doesn't yield the copy its entry names.
+pub enum Unavailable {
+    Missing,
+    Read(anyhow::Error),
+    Mismatch(String),
+}
+
+/// Finds and checks the copy at `path` from its files, without opening it in jj.
+pub fn at_path(entry: &Entry, path: &Path) -> Result<(Located, HiveConfig), Unavailable> {
+    let located = Located::find(path).map_err(|_| Unavailable::Missing)?;
+    let found = Found::read(&located.repo_path).map_err(Unavailable::Read)?;
+    let hive = check(entry, &found).map_err(Unavailable::Mismatch)?;
+    Ok((located, hive.clone()))
 }
 
 /// Whether the repository at `path` is the copy `entry` names.
 pub fn holds(entry: &Entry, path: &Path) -> bool {
-    Located::find(path)
-        .and_then(|located| Found::read(&located.repo_path))
-        .is_ok_and(|found| check(entry, &found).is_ok())
+    at_path(entry, path).is_ok()
 }
 
-/// Where jj last saw `entry`'s repository, if that is now the copy `entry` names and not
-/// where the entry says: after the copy was moved and jj has run in it since, which records
-/// its new path.
-pub fn moved_to(entry: &Entry) -> Option<PathBuf> {
+pub struct Resolved {
+    pub located: Located,
+    pub hive: HiveConfig,
+    /// The path jj recorded, if the copy moved away from its entry.
+    pub moved: Option<PathBuf>,
+}
+
+/// Where jj last saw `entry`'s repository, if it is now the copy `entry` names and the
+/// path differs from its entry.
+pub fn moved_to(entry: &Entry) -> Option<Resolved> {
     let repo = crate::settings::path_of_config_id(&entry.config_id)?;
     // Its `.jj/repo`: the main workspace is two levels up.
-    let workspace = repo.parent()?.parent()?.to_owned();
-    (workspace != entry.path && holds(entry, &workspace)).then_some(workspace)
+    let path = repo.parent()?.parent()?;
+    if path == entry.path {
+        return None;
+    }
+    let (located, hive) = at_path(entry, path).ok()?;
+    Some(Resolved {
+        located,
+        hive,
+        moved: Some(path.to_owned()),
+    })
+}
+
+/// Resolves the copy at its entry's path, then where jj last saw it. Leaves the entry alone.
+pub fn resolve(entry: &Entry) -> Result<Resolved, Unavailable> {
+    match at_path(entry, &entry.path) {
+        Ok((located, hive)) => Ok(Resolved {
+            located,
+            hive,
+            moved: None,
+        }),
+        Err(why) => moved_to(entry).ok_or(why),
+    }
 }
 
 /// Where the copy `entry` names is: at its path, or where jj last saw it.
 pub fn whereabouts(entry: &Entry) -> Option<PathBuf> {
-    if holds(entry, &entry.path) {
-        return Some(entry.path.clone());
-    }
-    moved_to(entry)
+    Some(
+        resolve(entry)
+            .ok()?
+            .moved
+            .unwrap_or_else(|| entry.path.clone()),
+    )
 }
 
 /// Why a repository whose standing is `standing` isn't the copy of its key, given this
@@ -377,7 +418,7 @@ mod tests {
     #[test]
     fn the_daemon_syncs_only_the_copy_its_entry_names() {
         let joined = || Some(record(Membership::Joined, "a"));
-        assert_eq!(check(&entry("a"), &found(joined(), "a")), Ok(()));
+        assert!(check(&entry("a"), &found(joined(), "a")).is_ok());
         assert!(check(&entry("a"), &found(joined(), "b")).is_err());
         assert!(check(&entry("a"), &found(None, "a")).is_err());
         let left = Some(record(Membership::Left, "a"));

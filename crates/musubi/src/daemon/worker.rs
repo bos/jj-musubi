@@ -14,7 +14,6 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::SystemTime;
 
-use anyhow::Context as _;
 use bytes::Bytes;
 use futures::FutureExt as _;
 use musubi_hub::activity::Report;
@@ -554,24 +553,32 @@ fn answer_all(waiting: &mut Vec<SyncReply>, reply: &SyncResult) {
 /// The copy `key`'s entry names, if it is where the entry says, and its repository is there
 /// to find; any failure to tell is that there is none.
 fn held_copy(key: &str) -> Option<Located> {
-    UserState::load()
+    let state = UserState::load().ok()?;
+    let entry = state.entry(key)?;
+    copy::at_path(entry, &entry.path)
         .ok()
-        .and_then(|state| state.entry(key).cloned())
-        .filter(|entry| copy::holds(entry, &entry.path))
-        .and_then(|entry| Located::find(&entry.path).ok())
+        .map(|(located, _)| located)
 }
 
-/// Finds the copy `key`'s entry names: at its path, or where jj last saw it, which moves the
-/// entry there.
-fn find_copy(key: &str) -> anyhow::Result<Option<(Entry, Located)>> {
-    let Some(entry) = UserState::load()?.entry(key).cloned() else {
+fn unavailable(entry: &Entry, why: copy::Unavailable) -> anyhow::Error {
+    let path = entry.path.display();
+    match why {
+        copy::Unavailable::Missing => Suspended(format!("{path} is missing")).into(),
+        copy::Unavailable::Mismatch(why) => {
+            Suspended(format!("the repository at {path} isn't the copy: {why}")).into()
+        }
+        copy::Unavailable::Read(err) => err,
+    }
+}
+
+/// Finds the entry and hub to use, recording a move if jj found the copy elsewhere.
+fn find_copy(key: &str) -> anyhow::Result<Option<(Entry, String)>> {
+    let Some(mut entry) = UserState::load()?.entry(key).cloned() else {
         return Ok(None);
     };
-    if copy::holds(&entry, &entry.path) {
-        let located = Located::find(&entry.path)?;
-        return Ok(Some((entry, located)));
-    }
-    if let Some(path) = copy::moved_to(&entry) {
+    let copy::Resolved { hive, moved, .. } =
+        copy::resolve(&entry).map_err(|why| unavailable(&entry, why))?;
+    if let Some(path) = moved {
         tracing::info!(
             "the copy moved from {} to {}; serving it there",
             entry.path.display(),
@@ -580,24 +587,9 @@ fn find_copy(key: &str) -> anyhow::Result<Option<(Entry, Located)>> {
         if !UserState::move_entry(&entry, path.clone())? {
             return Err(Suspended("its entry changed while the daemon found it".to_owned()).into());
         }
-        let moved = Entry { path, ..entry };
-        let located = Located::find(&moved.path)?;
-        return Ok(Some((moved, located)));
+        entry.path = path;
     }
-    let why = match Located::find(&entry.path) {
-        Err(_) => format!("{} is missing", entry.path.display()),
-        Ok(located) => {
-            let found = copy::Found::read(&located.repo_path)?;
-            let why = copy::check(&entry, &found)
-                .err()
-                .unwrap_or_else(|| "it changed".to_owned());
-            format!(
-                "the repository at {} isn't the copy: {why}",
-                entry.path.display()
-            )
-        }
-    };
-    Err(Suspended(why).into())
+    Ok(Some((entry, hive.hub)))
 }
 
 /// The identity of `path`'s directory, which changes when it is replaced, as by restoring a
@@ -726,14 +718,17 @@ impl<'a> Session<'a> {
         hubs: &Hubs,
         first: &FirstSync,
     ) -> anyhow::Result<Option<Self>> {
-        let Some((entry, located)) = find_copy(key)? else {
+        let Some((entry, hub)) = find_copy(key)? else {
             return Ok(None);
         };
-        let hive = HiveConfig::load(&located.repo_path)?
-            .with_context(|| format!("{} is not part of a hive", entry.path.display()))?;
+        let connection = hubs.connect(&hub).await?;
+        let own = hubs.own_connections(&hub);
+        // Recording a move and connecting can both wait. Recheck before opening the
+        // driver, which creates its blob directory even if the copy went away.
+        let (located, hive) =
+            copy::at_path(&entry, &entry.path).map_err(|why| unavailable(&entry, why))?;
+        anyhow::ensure!(hive.hub == hub, "the copy changed hubs while connecting");
         let opened = identity(&located.repo_path);
-        let connection = hubs.connect(&hive.hub).await?;
-        let own = hubs.own_connections(&hive.hub);
         let (mut driver, machine) = open_driver(&located, &hive, &connection, own, progress)?;
         let gate = first.clone();
         driver.before_applying(move || gate.may_apply());
@@ -786,7 +781,7 @@ impl<'a> Session<'a> {
                 "the poll interval".to_owned()
             }
             () = crate::watch::changed(self.watcher.as_mut()) => "a local operation".to_owned(),
-            () = crate::watch::changed(self.moves.as_mut()) => match copy::moved_to(&self.entry) {
+            () = crate::watch::changed(self.moves.as_mut()) => match copy::moved_to(&self.entry).and_then(|copy| copy.moved) {
                 // Served where it is now, once found again.
                 Some(path) => {
                     return Err(Suspended(format!("the copy moved to {}", path.display())).into());

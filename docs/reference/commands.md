@@ -87,7 +87,10 @@ See [Monitor syncing](../guides/manage.md#check-syncing) for the workflow.
 
 ### Read `musubi top`
 
-`musubi top` asks the known hubs for their reports and refreshes every five seconds.
+At startup, `musubi top` chooses the default hub and the hubs of this machine's copies,
+or just the hub you name with `--hub`. It refreshes their reports every five seconds.
+If a hub is missing after you [move a copy](../guides/manage.md#move-copy-or-restore-a-repo),
+run `jj status` in the copy and restart `musubi top`.
 
 ```text
 musubi top: 1 hub, every 5s
@@ -197,7 +200,8 @@ Start a new shell after upgrading: the completion interface can change.
 | PowerShell | `$PROFILE` | `$env:COMPLETE = "powershell"; musubi \| Out-String \| Invoke-Expression; Remove-Item Env:\COMPLETE` |
 
 Hive completion waits up to two seconds for the default hub, then falls back to hives with
-copies on this machine using that hub.
+copies on this machine using that hub. Completion follows moved copies once jj has run in
+them.
 
 `musubi completion <shell>` prints a static script for commands, flags and paths, without hive
 or hub names. Use it for nushell or packaged completion files. It accepts `bash`, `elvish`,

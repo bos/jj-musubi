@@ -18,7 +18,7 @@ const HUB_LIMIT: Duration = Duration::from_secs(2);
 /// What `musubi completion --help` adds, on completing as you type.
 pub const AS_YOU_TYPE: &str = "\
 To complete hive and hub names as well, have your shell ask musubi as you type: run this in
-its startup file, in place of the script.
+its startup file, in place of the script. It finds moved copies once jj runs at their new paths.
 
   bash:        source <(COMPLETE=bash musubi)
   zsh:         source <(COMPLETE=zsh musubi)

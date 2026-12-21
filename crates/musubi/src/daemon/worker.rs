@@ -629,37 +629,29 @@ async fn serve_async(
     else {
         return Ok(());
     };
+    let mut next = Flow::Wait;
     loop {
-        let trigger = match session.next_trigger().await? {
-            Flow::On(trigger) => trigger,
-            Flow::Again => continue,
+        next = match next {
+            Flow::Wait => session.next_trigger().await?,
+            Flow::Sync(trigger) => session.sync_attempt(&trigger).await?,
             Flow::Done => return Ok(()),
         };
-        // Attach the batch before the copy and settings checks. Requests arriving during
-        // this attempt can have changes of their own for the next one to see.
-        collect_waiters(session.requests, session.waiting);
-        session.check_copy()?;
-        match session.wait_for_hub().await {
-            Flow::On(()) => {}
-            Flow::Again => continue,
-            Flow::Done => return Ok(()),
-        }
-        session.reopen_if_changed()?;
-        let attempt = session.sync(&trigger).await;
-        if let Flow::Done = session.after_sync(attempt).await? {
-            return Ok(());
-        }
     }
 }
 
 /// Where the serving loop goes after a step.
-enum Flow<T> {
-    /// On to the next step, with what this one found.
-    On(T),
-    /// Back to waiting for a reason to sync.
-    Again,
+enum Flow {
+    /// Sync for this reason, without waiting for another trigger.
+    Sync(String),
+    /// Wait for a reason to sync.
+    Wait,
     /// Serving is over: the copy left its hive, or nothing can send requests any more.
     Done,
+}
+
+enum RetryAfter {
+    Offline,
+    FailedSync,
 }
 
 /// How a sync went, for [`Session::after_sync`].
@@ -684,10 +676,8 @@ struct Session<'a> {
     gc_checked: Option<std::time::Instant>,
     /// Why the hub was out of reach when last asked, to log once rather than at every retry.
     unreachable: Option<String>,
-    /// Whether the connection coming back has cut short a wait to retry since the last sync
-    /// that worked.
-    woke_early: bool,
-    retry: bool,
+    /// Whether a reconnection has cut short a failed sync's backoff since the last success.
+    retried_on_reconnect: bool,
     backoff: Backoff,
     poll: tokio::time::Interval,
     /// Where jj records the copy's path, which it rewrites when it finds the copy moved. A
@@ -764,8 +754,7 @@ impl<'a> Session<'a> {
             waiting,
             gc_checked: None,
             unreachable: None,
-            woke_early: false,
-            retry: false,
+            retried_on_reconnect: false,
             backoff: Backoff::new(Duration::from_millis(500), MAX_BACKOFF),
             poll,
             moves,
@@ -784,14 +773,10 @@ impl<'a> Session<'a> {
         }))
     }
 
-    /// Why to sync next. After a failure, try again once the backoff has passed, rather than
-    /// waiting for something to change; and sync at once when asked.
-    async fn next_trigger(&mut self) -> anyhow::Result<Flow<String>> {
-        if self.retry {
-            return Ok(Flow::On("a retry".to_owned()));
-        }
+    /// Waits for something to change, or syncs at once when asked.
+    async fn next_trigger(&mut self) -> anyhow::Result<Flow> {
         if !self.waiting.is_empty() {
-            return Ok(Flow::On("a request".to_owned()));
+            return Ok(Flow::Sync("a request".to_owned()));
         }
         let trigger = tokio::select! {
             _ = self.poll.tick() => {
@@ -806,7 +791,7 @@ impl<'a> Session<'a> {
                 Some(path) => {
                     return Err(Suspended(format!("the copy moved to {}", path.display())).into());
                 }
-                None => return Ok(Flow::Again),
+                None => return Ok(Flow::Wait),
             },
             // Announcements made while it was disconnected, as while the machine
             // slept, are lost.
@@ -832,7 +817,7 @@ impl<'a> Session<'a> {
                 "a request".to_owned()
             }
         };
-        Ok(Flow::On(trigger))
+        Ok(Flow::Sync(trigger))
     }
 
     /// Checks that the repository is still the copy, before anything is read from it or
@@ -849,11 +834,15 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    /// While the hub is out of reach, a sync could only wait for its requests to time out.
-    /// Say why instead, to `musubi status` and to any command waiting, and wait for the
-    /// connection to come back, or for the backoff to pass.
-    async fn wait_for_hub(&mut self) -> Flow<()> {
-        // A reconnection from now on ends the wait.
+    /// Checks what the worker serves, then syncs or reports why the hub is unreachable.
+    async fn sync_attempt(&mut self, trigger: &str) -> anyhow::Result<Flow> {
+        // Attach the batch before the copy and settings checks. Requests arriving during
+        // this attempt can have changes of their own for the next one to see.
+        collect_waiters(self.requests, self.waiting);
+        self.check_copy()?;
+
+        // A reconnection from now on ends the offline backoff. If the transport knows why
+        // the hub is unreachable, say so without making a request that would time out.
         self.reconnections.seen();
         if !self.connection.transport.connected()
             && let Some(why) = self.connection.out_of_reach().await
@@ -866,17 +855,12 @@ impl<'a> Session<'a> {
                 .record(Some(&self.located), |status| status.failed(&failure));
             answer_all(self.waiting, &Err(failure));
             self.unreachable = Some(why);
-            self.retry = true;
-            // Nothing failed here, so nothing need start over; and the connection coming
-            // back always ends the wait, since no sync ran that could lose it again.
-            let stopped = tokio::select! {
-                stopped = pause(self.backoff.next(), self.requests, self.waiting) => stopped,
-                () = self.reconnections.next() => false,
-            };
-            return if stopped { Flow::Done } else { Flow::Again };
+            return Ok(self.wait_to_retry(RetryAfter::Offline).await);
         }
         self.unreachable = None;
-        Flow::On(())
+        self.reopen_if_changed()?;
+        let attempt = self.sync(trigger).await;
+        self.after_sync(attempt).await
     }
 
     /// Reopens the repository when its directory or jj's settings change. The stores keep
@@ -945,9 +929,9 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Records and reports how a sync went, answers whoever asked for it, and readies the
-    /// next: [`Flow::Done`] when serving is over, else [`Flow::Again`].
-    async fn after_sync(&mut self, attempt: Attempt) -> anyhow::Result<Flow<()>> {
+    /// Records and reports how a sync went, answers whoever asked for it, and decides
+    /// whether to wait for a new trigger, retry, or stop.
+    async fn after_sync(&mut self, attempt: Attempt) -> anyhow::Result<Flow> {
         let Attempt {
             result,
             synced,
@@ -1001,8 +985,7 @@ impl<'a> Session<'a> {
         match result {
             Ok(_) => {
                 self.backoff.reset();
-                self.retry = false;
-                self.woke_early = false;
+                self.retried_on_reconnect = false;
                 if self
                     .gc_checked
                     .is_none_or(|checked| checked.elapsed() >= GC_CHECK_INTERVAL)
@@ -1010,7 +993,7 @@ impl<'a> Session<'a> {
                     self.gc_checked = Some(std::time::Instant::now());
                     collect_garbage(&self.located);
                 }
-                Ok(Flow::Again)
+                Ok(Flow::Wait)
             }
             // Renaming a workspace with a `/` in its name wakes the next sync, so there's no
             // need to retry here.
@@ -1018,9 +1001,8 @@ impl<'a> Session<'a> {
                 if error_before.as_deref() != Some(format!("{err:#}").as_str()) {
                     tracing::warn!("{err:#}");
                 }
-                self.retry = false;
                 self.backoff.reset();
-                Ok(Flow::Again)
+                Ok(Flow::Wait)
             }
             Err(err) if publication_held(&err) => {
                 if !held_before {
@@ -1028,16 +1010,15 @@ impl<'a> Session<'a> {
                 }
                 // No reconnect/reopen loop for a policy hold. Keep the immutable accounting
                 // cache, and keep listening for incoming and local work.
-                self.retry = false;
                 self.backoff.reset();
-                Ok(Flow::Again)
+                Ok(Flow::Wait)
             }
             Err(err) => self.after_failure(&err).await,
         }
     }
 
     /// Starts over after a sync failed, reopened, and waits out the backoff before retrying.
-    async fn after_failure(&mut self, err: &anyhow::Error) -> anyhow::Result<Flow<()>> {
+    async fn after_failure(&mut self, err: &anyhow::Error) -> anyhow::Result<Flow> {
         tracing::warn!("{err:#}");
         // What failed may be that the copy is no longer there, as when it was moved or
         // deleted during the sync: then open nothing there, which would write.
@@ -1061,19 +1042,28 @@ impl<'a> Session<'a> {
         // So too may the watcher, if the directory it watches was replaced, as by restoring
         // a backup: one watching a deleted directory never wakes.
         self.watcher = watch_heads(&self.located.repo_path);
-        self.retry = true;
-        // The connection coming back while it waits, as after the machine slept, ends the
-        // wait, but only once: a sync that itself loses the connection would otherwise come
-        // straight back, again and again.
         self.reconnections.seen();
-        let stopped = tokio::select! {
-            stopped = pause(self.backoff.next(), self.requests, self.waiting) => stopped,
-            () = self.reconnections.next(), if !self.woke_early => {
-                self.woke_early = true;
-                false
+        Ok(self.wait_to_retry(RetryAfter::FailedSync).await)
+    }
+
+    /// Schedules another attempt after the backoff, or sooner on request or reconnection.
+    async fn wait_to_retry(&mut self, after: RetryAfter) -> Flow {
+        // While offline a reconnection always wakes the worker. After a failed sync it
+        // does so once until a sync succeeds, since the sync may keep dropping the link.
+        let failed_sync = matches!(after, RetryAfter::FailedSync);
+        let can_wake = !failed_sync || !self.retried_on_reconnect;
+        let delay = self.backoff.next();
+        tokio::select! {
+            stopped = pause(delay, self.requests, self.waiting) => {
+                if stopped {
+                    return Flow::Done;
+                }
             }
-        };
-        Ok(if stopped { Flow::Done } else { Flow::Again })
+            () = self.reconnections.next(), if can_wake => {
+                self.retried_on_reconnect |= failed_sync;
+            }
+        }
+        Flow::Sync("a retry".to_owned())
     }
 }
 

@@ -102,7 +102,7 @@ use crate::socket::uid;
 /// Changes whenever the control protocol does, or how commands find the daemon (its lock and
 /// the file beside it), so that a command and a daemon from different builds notice each
 /// other.
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/control-10");
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/control-11");
 
 /// The subject of every request to the daemon.
 const SUBJECT: &str = "musubi.daemon.rpc";
@@ -155,11 +155,16 @@ impl From<String> for SyncFailure {
     }
 }
 
+/// The number of live workers and, if requested, one copy's full status.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Summary {
+    pub served: usize,
+    pub repo: Option<Box<RepoStatus>>,
+}
+
 /// One repository the daemon serves.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RepoStatus {
-    /// The copy's machine key.
-    pub key: String,
     pub status: Status,
     /// The latest reason each affected workspace could not be snapshotted.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -174,38 +179,27 @@ pub enum Request {
     /// Starts serving a repository now, starting over if it serves it already, and returns
     /// once it has synced (or failed to: it keeps trying).
     /// The copy is the one state.toml's entry for its machine key names.
-    Add {
-        key: String,
-    },
+    Add { key: String },
     /// As `Add`, for a copy that has just joined its hive, whose command waits on its first
     /// sync. Until it is answered, the command can stop that sync with a `Cancel` of the same
     /// `token`, which it makes up, or by going away.
-    Join {
-        key: String,
-        token: String,
-    },
+    Join { key: String, token: String },
     /// Stops the first sync the `Join` of `token` asked for, unless the copy has begun to
     /// apply the hive's history: then nothing can be stopped safely, and it goes on. A copy
     /// whose sync is stopped leaves its hive, which it never told of its leaving. Answers once
     /// that is done, whether this or the command going away stopped it. It may arrive before
     /// its `Join`, which it waits for.
-    Cancel {
-        key: String,
-        token: String,
-    },
+    Cancel { key: String, token: String },
     /// Stops serving a copy, by its machine key.
-    Remove {
-        key: String,
-    },
+    Remove { key: String },
     /// Syncs a copy the daemon serves now, by its machine key.
-    Sync {
-        key: String,
-    },
+    Sync { key: String },
     /// What a copy's sync is doing, by its machine key, if the daemon serves it.
-    Progress {
-        key: String,
-    },
+    Progress { key: String },
+    /// Sync status by machine key for the list of copies.
     Status,
+    /// Count all served copies. Include snapshot issues and sync status only for `key`.
+    Summary { key: Option<String> },
     /// Stops the daemon.
     Stop,
 }
@@ -222,7 +216,8 @@ pub enum Response {
     Remove(Result<(), String>),
     Sync(SyncResult),
     Progress(Option<Activity>),
-    Status(Vec<RepoStatus>),
+    Status(BTreeMap<String, Status>),
+    Summary(Summary),
     Stop,
     /// The daemon couldn't take the request at all, as for one it couldn't read.
     Error(String),
@@ -603,9 +598,17 @@ impl ControlClient {
     }
 
     /// [`Request::Status`].
-    pub async fn status(&self, limit: Duration) -> anyhow::Result<Vec<RepoStatus>> {
+    pub async fn status(&self, limit: Duration) -> anyhow::Result<BTreeMap<String, Status>> {
         match self.call(Request::Status, limit).await? {
             Response::Status(statuses) => Ok(statuses),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    /// [`Request::Summary`].
+    pub async fn summary(&self, key: Option<String>, limit: Duration) -> anyhow::Result<Summary> {
+        match self.call(Request::Summary { key }, limit).await? {
+            Response::Summary(summary) => Ok(summary),
             other => Err(unexpected(&other)),
         }
     }
@@ -897,14 +900,21 @@ mod tests {
                     message: key,
                 })),
                 Request::Progress { .. } => Response::Progress(Some(Activity::default())),
-                Request::Status => Response::Status(vec![RepoStatus {
-                    key: "k".to_owned(),
-                    status: Status::default(),
-                    snapshot_issues: BTreeMap::from([(
-                        "secondary".to_owned(),
-                        "working copy is stale".to_owned(),
-                    )]),
-                }]),
+                Request::Status => {
+                    Response::Status(BTreeMap::from([("k".to_owned(), Status::default())]))
+                }
+                Request::Summary { key } => Response::Summary(Summary {
+                    served: 2,
+                    repo: key.filter(|k| k == "k").map(|_| {
+                        Box::new(RepoStatus {
+                            status: Status::default(),
+                            snapshot_issues: BTreeMap::from([(
+                                "secondary".to_owned(),
+                                "working copy is stale".to_owned(),
+                            )]),
+                        })
+                    }),
+                }),
                 Request::Stop => Response::Stop,
             }
         })
@@ -946,9 +956,13 @@ mod tests {
         );
         let statuses = client.status(SECOND).await.unwrap();
         assert_eq!(statuses.len(), 1);
-        assert_eq!(statuses[0].key, "k");
+        assert!(statuses.contains_key("k"));
+        let count = client.summary(None, SECOND).await.unwrap();
+        assert_eq!(count.served, 2);
+        assert!(count.repo.is_none());
+        let summary = client.summary(Some("k".to_owned()), SECOND).await.unwrap();
         assert_eq!(
-            statuses[0].snapshot_issues["secondary"],
+            summary.repo.unwrap().snapshot_issues["secondary"],
             "working copy is stale"
         );
         client.stop(SECOND).await.unwrap();

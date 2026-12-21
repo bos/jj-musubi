@@ -134,7 +134,6 @@ impl Report {
             });
             None
         });
-        let (mut daemon, served) = Daemon::gather(socket);
         // What the repository is to musubi, before anything opens it, which would give it a
         // key if it had none; and not as another user, as whom jj could write to it.
         let found = located.as_ref().map(|located| {
@@ -144,6 +143,11 @@ impl Report {
             let standing = copy::standing_of(located, &found, entry);
             Ok::<_, anyhow::Error>((found.clone(), entry.cloned(), standing))
         });
+        let key = match &found {
+            Some(Ok((_, Some(entry), copy::Standing::Copy))) => Some(entry.key.clone()),
+            _ => None,
+        };
+        let (mut daemon, mine) = Daemon::gather(socket, key);
         let mut hive = None;
         if let Some(Err(err)) = &found {
             not_synced = Some(copy::NotTheCopy {
@@ -153,16 +157,14 @@ impl Report {
         }
         if let (Some(located), Some(Ok((found, entry, standing)))) = (&located, found) {
             match (standing, found.record, &entry) {
-                (copy::Standing::Copy, Some(config), Some(entry)) => {
-                    let mine = served.iter().find(|repo| repo.key == entry.key);
+                (copy::Standing::Copy, Some(config), Some(_)) => {
                     if daemon.running == Ok(true) {
                         daemon.serving = Some(mine.is_some());
                     }
-                    let sync = mine
-                        .map(|repo| repo.status.clone())
-                        .or_else(|| daemon::Status::load(&located.repo_path));
-                    let snapshot_issues =
-                        mine.map_or_else(BTreeMap::new, |repo| repo.snapshot_issues.clone());
+                    let (sync, snapshot_issues) = match mine {
+                        Some(repo) => (Some(repo.status), repo.snapshot_issues),
+                        None => (daemon::Status::load(&located.repo_path), BTreeMap::new()),
+                    };
                     hive = Some(Hive::gather(located, config, sync, snapshot_issues));
                 }
                 (copy::Standing::Outside, _, _) => {}
@@ -551,8 +553,11 @@ impl Hive {
 }
 
 impl Daemon {
-    /// The daemon, and the repositories it serves.
-    fn gather(socket: anyhow::Result<Socket>) -> (Self, Vec<control::RepoStatus>) {
+    /// The daemon and, if it serves this copy, the copy's latest status.
+    fn gather(
+        socket: anyhow::Result<Socket>,
+        key: Option<String>,
+    ) -> (Self, Option<control::RepoStatus>) {
         let at_login = login::installed(login::Service::Daemon);
         let log = if login::managed() {
             login::log_hint(login::Service::Daemon)
@@ -561,12 +566,15 @@ impl Daemon {
                 .map_or_else(|err| format!("{err:#}"), |path| path.display().to_string())
         };
         let socket = socket.map_err(|err| format!("{err:#}"));
-        let (running, served) = match &socket {
-            Err(err) => (Err(err.clone()), vec![]),
-            Ok(socket) => match crate::block_on(statuses(socket)) {
-                Ok(Some(served)) => (Ok(true), served),
-                Ok(None) => (daemon::unreachable(socket).map_or(Ok(false), Err), vec![]),
-                Err(err) => (Err(format!("{err:#}")), vec![]),
+        let (running, summary) = match &socket {
+            Err(err) => (Err(err.clone()), control::Summary::default()),
+            Ok(socket) => match crate::block_on(summary(socket, key)) {
+                Ok(Some(summary)) => (Ok(true), summary),
+                Ok(None) => (
+                    daemon::unreachable(socket).map_or(Ok(false), Err),
+                    control::Summary::default(),
+                ),
+                Err(err) => (Err(format!("{err:#}")), control::Summary::default()),
             },
         };
         let pid = match &running {
@@ -578,12 +586,12 @@ impl Daemon {
             running,
             pid,
             serving: None,
-            served: served.len(),
+            served: summary.served,
             at_login,
             log,
             upgrade_failed: crate::upgrade::failure(),
         };
-        (daemon, served)
+        (daemon, summary.repo.map(|repo| *repo))
     }
 
     fn print(&self, ui: &Ui) -> io::Result<()> {
@@ -745,11 +753,11 @@ fn keyword<O: TemplateValue>(language: &mut Language, name: &'static str, value:
 }
 
 /// What the running daemon serves, or `None` if no daemon is running.
-async fn statuses(socket: &Socket) -> anyhow::Result<Option<Vec<control::RepoStatus>>> {
+async fn summary(socket: &Socket, key: Option<String>) -> anyhow::Result<Option<control::Summary>> {
     let Some(client) = daemon::running(socket).await? else {
         return Ok(None);
     };
-    Ok(Some(client.status(Duration::from_secs(10)).await?))
+    Ok(Some(client.summary(key, Duration::from_secs(10)).await?))
 }
 
 /// Whether the hub has every one of this machine's operations, as of the hub's head at the

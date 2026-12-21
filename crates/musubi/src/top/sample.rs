@@ -148,8 +148,8 @@ async fn serving(socket: &Socket) -> Result<Option<usize>, String> {
         Ok(None) => return Ok(None),
         Err(err) => return Err(format!("{err:#}")),
     };
-    match client.status(Duration::from_secs(5)).await {
-        Ok(repos) => Ok(Some(repos.len())),
+    match client.summary(None, Duration::from_secs(5)).await {
+        Ok(summary) => Ok(Some(summary.served)),
         Err(err) => Err(format!("{err}")),
     }
 }

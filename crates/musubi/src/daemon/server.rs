@@ -21,9 +21,9 @@ use crate::config::Settings;
 use crate::config::UserState;
 use crate::control;
 use crate::control::Abandoned;
-use crate::control::RepoStatus;
 use crate::control::Request;
 use crate::control::Response;
+use crate::control::Summary;
 use crate::control::SyncResult;
 use crate::socket::Socket;
 use crate::watch::Watcher;
@@ -129,19 +129,17 @@ impl Supervisor {
         self.lock().get(key).map(|served| served.progress())
     }
 
-    fn statuses(&self) -> Vec<RepoStatus> {
-        let mut statuses: Vec<RepoStatus> = self
-            .lock()
-            .iter()
-            .filter(|(_, served)| !served.is_finished())
-            .map(|(key, served)| RepoStatus {
-                key: key.clone(),
-                status: served.status(),
-                snapshot_issues: served.snapshot_issues(),
-            })
-            .collect();
-        statuses.sort_by(|a, b| a.key.cmp(&b.key));
-        statuses
+    fn summary(&self, key: Option<String>) -> Summary {
+        let mut summary = Summary::default();
+        for (name, worker) in self.lock().iter() {
+            if !worker.is_finished() {
+                summary.served += 1;
+                if key.as_ref() == Some(name) {
+                    summary.repo = Some(Box::new(worker.report()));
+                }
+            }
+        }
+        summary
     }
 }
 
@@ -178,7 +176,15 @@ impl Daemon {
             }
             Request::Sync { key } => Response::Sync(self.supervisor.sync(&key).await),
             Request::Progress { key } => Response::Progress(self.supervisor.progress(&key)),
-            Request::Status => Response::Status(self.supervisor.statuses()),
+            Request::Status => Response::Status(
+                self.supervisor
+                    .lock()
+                    .iter()
+                    .filter(|(_, worker)| !worker.is_finished())
+                    .map(|(key, worker)| (key.clone(), worker.status()))
+                    .collect(),
+            ),
+            Request::Summary { key } => Response::Summary(self.supervisor.summary(key)),
             Request::Stop => {
                 tracing::info!("asked to stop");
                 self.stop.notify_one();

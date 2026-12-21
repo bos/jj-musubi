@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `musubi top`, `status` and `list` ask the daemon only for the details they display.
+  After upgrading, restart a running daemon with `musubi daemon restart`.
+
 - `musubi top` and shell completion find a moved copy's hub once jj has run at the new path.
   A different repo at the old path no longer supplies a hub or hive name.
 

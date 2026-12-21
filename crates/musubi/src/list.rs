@@ -65,12 +65,7 @@ pub fn list(
             }
             Err(err) => return Ok((Err(err), BTreeMap::new())),
         };
-        let statuses: BTreeMap<String, Status> = client
-            .status(Duration::from_secs(10))
-            .await?
-            .into_iter()
-            .map(|repo| (repo.key, repo.status))
-            .collect();
+        let statuses = client.status(Duration::from_secs(10)).await?;
         Ok::<_, anyhow::Error>((Ok(true), statuses))
     })?;
     // A copy moved here is served here from now on.

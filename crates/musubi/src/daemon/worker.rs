@@ -3,7 +3,6 @@
 //! The server owns only a `Worker` handle. This module owns stopping and joining the thread,
 //! locating its copy, retrying failed sessions, and reacting to repository and hub changes.
 
-use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::fs;
 use std::panic::AssertUnwindSafe;
@@ -54,6 +53,7 @@ use crate::config::Membership;
 use crate::config::UserState;
 use crate::control::Cancelled;
 use crate::control::FailureKind;
+use crate::control::RepoStatus;
 use crate::control::SyncFailure;
 use crate::control::SyncResult;
 use crate::control::Synced;
@@ -340,8 +340,8 @@ impl Worker {
         self.status.snapshot()
     }
 
-    pub(super) fn snapshot_issues(&self) -> BTreeMap<String, String> {
-        self.status.snapshot_issues()
+    pub(super) fn report(&self) -> RepoStatus {
+        self.status.report()
     }
 }
 
@@ -887,8 +887,7 @@ impl<'a> Session<'a> {
         let started = std::time::Instant::now();
         // Reconnecting during the sync, which may miss announcements, calls for another.
         self.reconnections.seen();
-        let held_before = self.status.publication_held();
-        let error_before = self.status.snapshot().error;
+        let before = self.status.snapshot();
         // Saying what it does every so often, so that a long one, as a first sync of much is,
         // shows in the log as going on.
         let result = {
@@ -919,8 +918,8 @@ impl<'a> Session<'a> {
         Attempt {
             result,
             synced,
-            held_before,
-            error_before,
+            held_before: before.publication_held,
+            error_before: before.error,
         }
     }
 

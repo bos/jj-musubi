@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::control::FailureKind;
+use crate::control::RepoStatus;
 use crate::control::SyncFailure;
 use crate::control::Synced;
 use crate::repo::Located;
@@ -165,12 +166,12 @@ impl SharedStatus {
             .clone()
     }
 
-    pub(super) fn snapshot_issues(&self) -> BTreeMap<String, String> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .snapshot_issues
-            .clone()
+    pub(super) fn report(&self) -> RepoStatus {
+        let status = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        RepoStatus {
+            status: status.sync.clone(),
+            snapshot_issues: status.snapshot_issues.clone(),
+        }
     }
 
     pub(super) fn set_snapshot_issues(&self, issues: BTreeMap<String, String>) {
@@ -187,14 +188,6 @@ impl SharedStatus {
             .sync
             .last_success
             .is_some_and(|time| time >= started)
-    }
-
-    pub(super) fn publication_held(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .sync
-            .publication_held
     }
 
     /// Records in memory and, if this is still the copy being served, in its status file.

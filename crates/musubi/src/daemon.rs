@@ -26,7 +26,7 @@ pub use process::uninstall;
 pub use process::unreachable;
 pub use status::HUB_UNANSWERED;
 pub use status::Status;
-pub use status::describe;
+pub use status::hub_unanswered;
 pub use status::now;
 pub use status::publication_held;
 pub use sync::leave_hive;
@@ -96,9 +96,9 @@ mod tests {
         waiting
             .pop()
             .unwrap()
-            .send(Err("retrying".to_owned()))
+            .send(Err("retrying".to_owned().into()))
             .unwrap();
-        assert_eq!(answer.try_recv().unwrap().unwrap_err(), "retrying");
+        assert_eq!(answer.try_recv().unwrap().unwrap_err().message, "retrying");
         let wait = pause(delay, &mut received, &mut waiting);
         tokio::pin!(wait);
         assert!(futures::poll!(&mut wait).is_pending());

@@ -17,6 +17,8 @@ use musubi_sync::node::history_lost;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::control::FailureKind;
+use crate::control::SyncFailure;
 use crate::control::Synced;
 use crate::repo::Located;
 
@@ -48,7 +50,7 @@ impl Status {
 
     /// Records a sync: its error, if it failed, and the hive's head as it left the node
     /// knowing it.
-    pub(super) fn synced(&mut self, error: Option<&anyhow::Error>, known: &Synced) {
+    pub(super) fn synced(&mut self, error: Option<&SyncFailure>, known: &Synced) {
         self.last_attempt = Some(now());
         if error.is_none() {
             self.last_success = self.last_attempt;
@@ -59,15 +61,16 @@ impl Status {
     }
 
     /// Records an attempt that failed before it could sync, as to reach the hub.
-    pub(super) fn failed(&mut self, error: &anyhow::Error) {
+    pub(super) fn failed(&mut self, error: &SyncFailure) {
         self.last_attempt = Some(now());
         self.set_error(Some(error));
     }
 
-    fn set_error(&mut self, error: Option<&anyhow::Error>) {
-        self.error = error.map(describe);
-        self.paused = error.is_some_and(history_lost);
-        self.publication_held = error.is_some_and(publication_held);
+    fn set_error(&mut self, failure: Option<&SyncFailure>) {
+        let kind = failure.map(|failure| failure.kind);
+        self.paused = kind == Some(FailureKind::HistoryLost);
+        self.publication_held = kind == Some(FailureKind::PublicationHeld);
+        self.error = failure.map(|failure| failure.message.clone());
     }
 
     /// Overwrites the status in place: it changes at every sync attempt, and ext4 writes out
@@ -101,17 +104,33 @@ pub fn publication_held(error: &anyhow::Error) -> bool {
 pub const HUB_UNANSWERED: &str =
     "the hub didn't answer in time; it may still be busy, as with a large first sync";
 
-/// What a sync that failed with `error` says, in its status and to whoever asked for it. A
-/// timeout under context, such as why ssh can't reach the hub, says what the context says.
-pub fn describe(error: &anyhow::Error) -> String {
+/// A bare request timeout. A timeout with context, such as why ssh can't reach the hub,
+/// keeps that more specific explanation.
+pub fn hub_unanswered(error: &anyhow::Error) -> bool {
     let timeout = error
         .chain()
         .next()
         .and_then(|outer| outer.downcast_ref::<musubi_transport::TransportError>());
-    if matches!(timeout, Some(musubi_transport::TransportError::Timeout)) {
-        HUB_UNANSWERED.to_owned()
-    } else {
-        format!("{error:#}")
+    matches!(timeout, Some(musubi_transport::TransportError::Timeout))
+}
+
+impl SyncFailure {
+    pub(super) fn of(error: &anyhow::Error) -> Self {
+        let kind = if publication_held(error) {
+            FailureKind::PublicationHeld
+        } else if history_lost(error) {
+            FailureKind::HistoryLost
+        } else if hub_unanswered(error) {
+            FailureKind::HubUnanswered
+        } else {
+            FailureKind::Other
+        };
+        let message = if kind == FailureKind::HubUnanswered {
+            HUB_UNANSWERED.to_owned()
+        } else {
+            format!("{error:#}")
+        };
+        Self { kind, message }
     }
 }
 
@@ -192,8 +211,9 @@ impl SharedStatus {
 mod tests {
     use musubi_transport::TransportError;
 
+    use super::FailureKind;
     use super::HUB_UNANSWERED;
-    use super::describe;
+    use super::SyncFailure;
 
     /// A request to the hub timing out says that the hub didn't answer, rather than the
     /// transport's bare "request timed out". Under context, such as why ssh can't reach the
@@ -201,13 +221,17 @@ mod tests {
     #[test]
     fn a_timeout_says_the_hub_did_not_answer() {
         let timeout = || anyhow::Error::new(TransportError::Timeout);
-        assert_eq!(describe(&timeout()), HUB_UNANSWERED);
+        let failure = SyncFailure::of(&timeout());
+        assert_eq!(failure.kind, FailureKind::HubUnanswered);
+        assert_eq!(failure.message, HUB_UNANSWERED);
+        let same_text = anyhow::anyhow!(HUB_UNANSWERED);
+        assert_eq!(SyncFailure::of(&same_text).kind, FailureKind::Other);
         let explained = timeout().context("ssh: connection refused");
         assert_eq!(
-            describe(&explained),
+            SyncFailure::of(&explained).message,
             "ssh: connection refused: request timed out"
         );
         let other = anyhow::Error::new(TransportError::Disconnected).context("pushing");
-        assert_eq!(describe(&other), "pushing: disconnected");
+        assert_eq!(SyncFailure::of(&other).message, "pushing: disconnected");
     }
 }

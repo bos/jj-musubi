@@ -333,26 +333,20 @@ pub fn sync_quietly(ui: &Ui, start: &Path, socket: &Socket) -> anyhow::Result<(S
     })?;
     let synced = match through_daemon {
         Some(Ok(synced)) => synced,
-        // As the daemon recorded before it answered, if it's this failure it recorded.
-        Some(Err(message))
-            if daemon::Status::load(&located.repo_path)
-                .is_some_and(|s| s.publication_held && s.error.as_ref() == Some(&message)) =>
-        {
-            return Err(crate::ui::with_hint(
-                anyhow::anyhow!("{message}"),
-                HELD_HINT,
-            ));
+        Some(Err(control::SyncFailure { kind, message })) => {
+            let err = anyhow::Error::msg(message);
+            return Err(match kind {
+                control::FailureKind::PublicationHeld => crate::ui::with_hint(err, HELD_HINT),
+                control::FailureKind::HubUnanswered => crate::ui::with_hint(err, RETRYING),
+                _ => err,
+            });
         }
-        Some(Err(message)) if message == daemon::HUB_UNANSWERED => {
-            return Err(crate::ui::with_hint(anyhow::anyhow!("{message}"), RETRYING));
-        }
-        Some(Err(message)) => anyhow::bail!("{message}"),
         None => match sync_directly(ui, &located) {
             Ok(synced) => synced,
             Err(err) if daemon::publication_held(&err) => {
                 return Err(crate::ui::with_hint(err, HELD_HINT));
             }
-            Err(err) if daemon::describe(&err) == daemon::HUB_UNANSWERED => {
+            Err(err) if daemon::hub_unanswered(&err) => {
                 return Err(crate::ui::with_hint(
                     anyhow::anyhow!("{}", daemon::HUB_UNANSWERED),
                     "`musubi sync` tries again.",

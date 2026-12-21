@@ -17,6 +17,7 @@ use super::status::Status;
 use crate::config::HiveConfig;
 use crate::config::Membership;
 use crate::config::UserState;
+use crate::control::SyncFailure;
 use crate::control::Synced;
 use crate::copy;
 use crate::hub::Connection;
@@ -124,7 +125,7 @@ pub async fn sync_once(
     let (connection, mut driver) = match opened.await {
         Ok(opened) => opened,
         Err(err) => {
-            status.failed(&err);
+            status.failed(&SyncFailure::of(&err));
             status.save(&located.repo_path);
             return Err(err);
         }
@@ -134,7 +135,7 @@ pub async fn sync_once(
         Err(err) => Err(connection.explain(err).await),
     };
     let synced = known(&driver);
-    status.synced(result.as_ref().err(), &synced);
+    status.synced(result.as_ref().err().map(SyncFailure::of).as_ref(), &synced);
     status.save(&located.repo_path);
     result.map(|_| synced)
 }

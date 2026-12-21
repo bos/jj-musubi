@@ -54,6 +54,9 @@ use crate::config::HiveConfig;
 use crate::config::Membership;
 use crate::config::UserState;
 use crate::control::Cancelled;
+use crate::control::FailureKind;
+use crate::control::SyncFailure;
+use crate::control::SyncResult;
 use crate::control::Synced;
 use crate::copy;
 use crate::hub::Connection;
@@ -70,7 +73,7 @@ const LONG_SYNC_LOG_INTERVAL: Duration = Duration::from_secs(30);
 
 pub(super) enum Command {
     /// Sync now, and say how it went.
-    Sync(oneshot::Sender<Result<Synced, String>>),
+    Sync(oneshot::Sender<SyncResult>),
 }
 
 /// Whether the command waiting on a copy's first sync, which `musubi join`, `create` and
@@ -310,7 +313,7 @@ impl Worker {
     }
 
     /// Enqueues the request while the registry is locked; waiting for it needs no registry lock.
-    pub(super) fn request_sync(&self) -> Result<oneshot::Receiver<Result<Synced, String>>, String> {
+    pub(super) fn request_sync(&self) -> Result<oneshot::Receiver<SyncResult>, String> {
         let (reply, result) = oneshot::channel();
         self.commands
             .send(Command::Sync(reply))
@@ -439,7 +442,7 @@ async fn retrying(
     copy: impl Fn() -> Option<Located>,
     mut serve: impl AsyncFnMut(
         &mut mpsc::UnboundedReceiver<Command>,
-        &mut Vec<oneshot::Sender<Result<Synced, String>>>,
+        &mut Vec<oneshot::Sender<SyncResult>>,
     ) -> anyhow::Result<()>,
 ) {
     let mut waiting = vec![];
@@ -457,11 +460,11 @@ async fn retrying(
                 } else {
                     tracing::error!("{err:#}; retrying in {:?}", backoff.peek());
                 }
-                let message = super::describe(&err);
+                let failure = SyncFailure::of(&err);
                 // Into the copy, if it is where its entry says; never into what is there
                 // instead.
-                status.record(copy().as_ref(), |status| status.failed(&err));
-                answer_all(&mut waiting, &Err(message.clone()));
+                status.record(copy().as_ref(), |status| status.failed(&failure));
+                answer_all(&mut waiting, &Err(failure));
             }
         }
         let succeeded = status.succeeded_since(started);
@@ -514,7 +517,7 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
 pub(super) async fn pause(
     delay: Duration,
     commands: &mut mpsc::UnboundedReceiver<Command>,
-    waiting: &mut Vec<oneshot::Sender<Result<Synced, String>>>,
+    waiting: &mut Vec<oneshot::Sender<SyncResult>>,
 ) -> bool {
     let sleep = tokio::time::sleep(delay);
     tokio::pin!(sleep);
@@ -532,10 +535,7 @@ pub(super) async fn pause(
 
 /// Answers every command waiting for a sync with `reply`, and forgets them. A command that has
 /// stopped waiting is no one to tell.
-fn answer_all(
-    waiting: &mut Vec<oneshot::Sender<Result<Synced, String>>>,
-    reply: &Result<Synced, String>,
-) {
+fn answer_all(waiting: &mut Vec<oneshot::Sender<SyncResult>>, reply: &SyncResult) {
     for waiter in waiting.drain(..) {
         waiter.send(reply.clone()).ok();
     }
@@ -609,7 +609,7 @@ async fn serve_async(
     commands: &mut mpsc::UnboundedReceiver<Command>,
     status: &SharedStatus,
     progress: &Progress,
-    waiting: &mut Vec<oneshot::Sender<Result<Synced, String>>>,
+    waiting: &mut Vec<oneshot::Sender<SyncResult>>,
     hubs: &Hubs,
     first: &FirstSync,
 ) -> anyhow::Result<()> {
@@ -667,7 +667,7 @@ struct Attempt {
 struct Session<'a> {
     commands: &'a mut mpsc::UnboundedReceiver<Command>,
     status: &'a SharedStatus,
-    waiting: &'a mut Vec<oneshot::Sender<Result<Synced, String>>>,
+    waiting: &'a mut Vec<oneshot::Sender<SyncResult>>,
     gc_checked: Option<std::time::Instant>,
     /// Why the hub was out of reach when last asked, to log once rather than at every retry.
     unreachable: Option<String>,
@@ -719,7 +719,7 @@ impl<'a> Session<'a> {
         commands: &'a mut mpsc::UnboundedReceiver<Command>,
         status: &'a SharedStatus,
         progress: &Progress,
-        waiting: &'a mut Vec<oneshot::Sender<Result<Synced, String>>>,
+        waiting: &'a mut Vec<oneshot::Sender<SyncResult>>,
         hubs: &Hubs,
         first: &FirstSync,
     ) -> anyhow::Result<Option<Self>> {
@@ -832,7 +832,6 @@ impl<'a> Session<'a> {
                 "the repository at {} isn't the copy: {why}",
                 self.entry.path.display()
             );
-            answer_all(self.waiting, &Err(format!("suspended: {why}")));
             return Err(Suspended(why).into());
         }
         Ok(())
@@ -850,10 +849,10 @@ impl<'a> Session<'a> {
             if self.unreachable.as_ref() != Some(&why) {
                 tracing::warn!("{why}");
             }
-            self.status.record(Some(&self.located), |status| {
-                status.failed(&anyhow::anyhow!("{why}"));
-            });
-            answer_all(self.waiting, &Err(why.clone()));
+            let failure = SyncFailure::from(why.clone());
+            self.status
+                .record(Some(&self.located), |status| status.failed(&failure));
+            answer_all(self.waiting, &Err(failure));
             self.unreachable = Some(why);
             self.retry = true;
             // Nothing failed here, so nothing need start over; and the connection coming
@@ -956,20 +955,27 @@ impl<'a> Session<'a> {
                 "{err:#}, so this repository no longer syncs with it; everything it has stays"
             );
             // Changed meanwhile, as by `musubi join --hub`: start over with what it is now.
-            anyhow::ensure!(
-                leave_hive(&self.located, &self.hive, Membership::Removed)?,
-                "this repository's hive or hub changed while it synced"
-            );
+            match leave_hive(&self.located, &self.hive, Membership::Removed) {
+                Ok(true) => {}
+                Ok(false) => anyhow::bail!("this repository's hive or hub changed while it synced"),
+                // As with cancellation, the membership write already committed.
+                Err(err) if err.is::<Left>() => tracing::warn!("{err:#}"),
+                Err(err) => return Err(err),
+            }
             tracing::warn!("{message}");
-            answer_all(self.waiting, &Err(message.clone()));
+            let failure = SyncFailure {
+                kind: FailureKind::HiveRemoved,
+                message,
+            };
+            answer_all(self.waiting, &Err(failure));
             return Ok(Flow::Done);
         }
         let reply = match &result {
             Ok(_) => Ok(synced.clone()),
-            Err(err) => Err(super::describe(err)),
+            Err(err) => Err(SyncFailure::of(err)),
         };
         self.status.record(Some(&self.located), |status| {
-            status.synced(result.as_ref().err(), &synced);
+            status.synced(reply.as_ref().err(), &synced);
         });
         report(
             &self.connection,
@@ -977,7 +983,7 @@ impl<'a> Session<'a> {
             &self.hive,
             &self.machine,
             synced.seq,
-            reply.as_ref().err(),
+            reply.as_ref().err().map(|failure| &failure.message),
         );
         answer_all(self.waiting, &reply);
         match result {

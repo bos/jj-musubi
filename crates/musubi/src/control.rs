@@ -102,7 +102,7 @@ use crate::socket::uid;
 /// Changes whenever the control protocol does, or how commands find the daemon (its lock and
 /// the file beside it), so that a command and a daemon from different builds notice each
 /// other.
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/control-9");
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "/control-10");
 
 /// The subject of every request to the daemon.
 const SUBJECT: &str = "musubi.daemon.rpc";
@@ -125,6 +125,34 @@ pub const SYNC_LIMIT: Duration = Duration::from_secs(3600);
 pub struct Synced {
     pub seq: u64,
     pub head: String,
+}
+
+/// What the command needs to decide how to report this particular attempt. The next
+/// attempt may have changed the status file before the command gets its reply.
+pub type SyncResult = Result<Synced, SyncFailure>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncFailure {
+    pub kind: FailureKind,
+    pub message: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FailureKind {
+    PublicationHeld,
+    HistoryLost,
+    HubUnanswered,
+    HiveRemoved,
+    Other,
+}
+
+impl From<String> for SyncFailure {
+    fn from(message: String) -> Self {
+        Self {
+            kind: FailureKind::Other,
+            message,
+        }
+    }
 }
 
 /// One repository the daemon serves.
@@ -186,13 +214,13 @@ pub enum Request {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Response {
     Version(String),
-    Add(Result<Synced, String>),
-    Join(Result<Synced, String>),
+    Add(SyncResult),
+    Join(SyncResult),
     /// How stopping the first sync went, or why the copy couldn't leave its hive, which
     /// leaves it syncing.
     Cancel(Result<Cancelled, String>),
     Remove(Result<(), String>),
-    Sync(Result<Synced, String>),
+    Sync(SyncResult),
     Progress(Option<Activity>),
     Status(Vec<RepoStatus>),
     Stop,
@@ -516,11 +544,7 @@ impl ControlClient {
     }
 
     /// [`Request::Add`], waiting `limit` for it ([`SYNC_LIMIT`], for a sync that takes long).
-    pub async fn add(
-        &self,
-        key: String,
-        limit: Duration,
-    ) -> anyhow::Result<Result<Synced, String>> {
+    pub async fn add(&self, key: String, limit: Duration) -> anyhow::Result<SyncResult> {
         match self.call(Request::Add { key }, limit).await? {
             Response::Add(result) => Ok(result),
             other => Err(unexpected(&other)),
@@ -534,7 +558,7 @@ impl ControlClient {
         key: String,
         token: String,
         limit: Duration,
-    ) -> anyhow::Result<Result<Synced, String>> {
+    ) -> anyhow::Result<SyncResult> {
         match self.call(Request::Join { key, token }, limit).await? {
             Response::Join(result) => Ok(result),
             other => Err(unexpected(&other)),
@@ -563,11 +587,7 @@ impl ControlClient {
     }
 
     /// [`Request::Sync`], waiting `limit` for it ([`SYNC_LIMIT`], for a sync that takes long).
-    pub async fn sync(
-        &self,
-        key: String,
-        limit: Duration,
-    ) -> anyhow::Result<Result<Synced, String>> {
+    pub async fn sync(&self, key: String, limit: Duration) -> anyhow::Result<SyncResult> {
         match self.call(Request::Sync { key }, limit).await? {
             Response::Sync(result) => Ok(result),
             other => Err(unexpected(&other)),
@@ -872,7 +892,10 @@ mod tests {
                     Response::Cancel(Ok(Cancelled::Stopped))
                 }
                 Request::Remove { key } => Response::Remove(Err(key)),
-                Request::Sync { key } => Response::Sync(Err(key)),
+                Request::Sync { key } => Response::Sync(Err(SyncFailure {
+                    kind: FailureKind::PublicationHeld,
+                    message: key,
+                })),
                 Request::Progress { .. } => Response::Progress(Some(Activity::default())),
                 Request::Status => Response::Status(vec![RepoStatus {
                     key: "k".to_owned(),
@@ -912,7 +935,10 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap_err(),
-            "s"
+            SyncFailure {
+                kind: FailureKind::PublicationHeld,
+                message: "s".to_owned()
+            }
         );
         assert_eq!(
             client.progress("p".to_owned(), SECOND).await.unwrap(),
@@ -1177,7 +1203,8 @@ mod tests {
     /// to give up.
     #[tokio::test]
     async fn an_answer_too_large_to_send_is_an_error() {
-        let client = client_of(|_| async { Response::Add(Err("x".repeat(MAX_PAYLOAD))) }).await;
+        let client =
+            client_of(|_| async { Response::Add(Err("x".repeat(MAX_PAYLOAD).into())) }).await;
         let err = client.add("k".to_owned(), SECOND).await.unwrap_err();
         assert_eq!(err.to_string(), "the daemon's answer is too large to send");
     }

@@ -40,11 +40,11 @@ use crate::config::Membership;
 use crate::config::UserState;
 use crate::control;
 use crate::control::Cancelled;
+use crate::control::FailureKind;
 use crate::copy;
 #[cfg(test)]
 use crate::copy::conformance::detach::{Write, after};
 use crate::daemon;
-use crate::daemon::Status;
 use crate::hub;
 use crate::interrupt::Interrupts;
 use crate::repo::Located;
@@ -691,7 +691,7 @@ fn start_serving(
         NoDaemon(anyhow::Error),
         Synced,
         /// The daemon serves it, but its first sync failed, saying this.
-        Failed(String),
+        Failed(control::SyncFailure),
         /// Interrupted before the daemon was asked to serve the copy; with why no running
         /// daemon could be asked, if one couldn't.
         Unasked(Option<anyhow::Error>),
@@ -813,15 +813,13 @@ fn start_serving(
         }
         Served::Synced => Ok(()),
         Served::Interrupted(stopped) => Err(interrupted_error(ui, located, &hive, stopped)?),
-        Served::Failed(message) => {
-            // As the daemon recorded before it answered, if it's this failure it recorded.
-            let status = Status::load(&located.repo_path).unwrap_or_default();
-            if status.publication_held && status.error.as_ref() == Some(&message) {
+        Served::Failed(control::SyncFailure { kind, message }) => {
+            if kind == FailureKind::PublicationHeld {
                 return held(ui, &message);
             }
             let err = anyhow::anyhow!("the first sync failed: {message}");
             // Unless it's a failure no retry gets past.
-            if status.paused {
+            if matches!(kind, FailureKind::HistoryLost | FailureKind::HiveRemoved) {
                 Err(err)
             } else {
                 Err(crate::ui::with_hint(err, crate::sync::RETRYING))

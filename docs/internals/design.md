@@ -1204,8 +1204,10 @@ the installing environment needed to find programs, jj configuration and musubi 
 Commands reach the daemon over the [hub's stream transport](#transport), on its local socket:
 the daemon greets, a command sends a JSON request, and the daemon answers with a JSON
 response, for each of nine operations (`Request` and `Response` in
-`crates/musubi/src/control.rs`). Every message names first the build that sent it, and a
-build reads no further into another's. A daemon writes its build as a fourth line of
+`crates/musubi/src/control.rs`). A failed sync returns its kind and message together, so a command
+can explain what to do even if a later sync has already replaced the status on disk. Every
+message names first the build that sent it, and a build reads no further into another's.
+A daemon writes its build as a fourth line of
 `daemon.pid`, so a command refuses one of another build, and says to restart it, without
 connecting; a daemon from before the protocol changed wrote none. The socket's greeting is the
 second check: a greeting that isn't the transport's is taken for another build's. A daemon that

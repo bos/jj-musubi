@@ -14,6 +14,10 @@
 - A daemon that runs out of filesystem watches still syncs. It checks for local work every
   30 seconds and skips redundant checks after a long sync.
 
+- `musubi join` and `musubi sync` now explain what to do about a failed sync even if the
+  daemon has already tried again. Restart a running daemon with `musubi daemon restart`
+  after upgrading.
+
 - Rename a machine with `jj config set --user musubi.machine-name <name>`: every repo on it
   takes the new name at its next sync, and the other machines and `musubi list` show it after
   theirs. Leaving and joining again is no longer the way to rename a copy. `--machine` on

@@ -24,7 +24,7 @@ use crate::control::Abandoned;
 use crate::control::RepoStatus;
 use crate::control::Request;
 use crate::control::Response;
-use crate::control::Synced;
+use crate::control::SyncResult;
 use crate::socket::Socket;
 use crate::watch::Watcher;
 
@@ -80,7 +80,7 @@ impl Supervisor {
             .clone()
     }
 
-    async fn sync(&self, key: &str) -> Result<Synced, String> {
+    async fn sync(&self, key: &str) -> SyncResult {
         let result = self
             .lock()
             .get(key)
@@ -88,7 +88,7 @@ impl Supervisor {
             .request_sync()?;
         result
             .await
-            .unwrap_or_else(|_| Err("the repository's thread stopped".to_owned()))
+            .unwrap_or_else(|_| Err("the repository's thread stopped".to_owned().into()))
     }
 
     /// Stops the previous worker, if any, and starts its replacement if requested.
@@ -188,12 +188,7 @@ impl Daemon {
     }
 
     /// [`Request::Join`]: as `add`, stopping the first sync if its command goes away first.
-    async fn join(
-        &self,
-        key: String,
-        token: String,
-        abandoned: Abandoned,
-    ) -> Result<Synced, String> {
+    async fn join(&self, key: String, token: String, abandoned: Abandoned) -> SyncResult {
         /// Lets no command stop the first sync once this ends: answered, or dropped, as when
         /// the request's deadline passes. One that has stopped it already, has.
         struct Closing(FirstSync);
@@ -213,12 +208,12 @@ impl Daemon {
                     .stop("the command waiting on it went away", leave_unsynced)
                     .await
                     .ok();
-                Err("the command went away".to_owned())
+                Err("the command went away".to_owned().into())
             }
         }
     }
 
-    async fn add(&self, key: String) -> Result<Synced, String> {
+    async fn add(&self, key: String) -> SyncResult {
         let restart = self.clone().restart(key.clone(), FirstSync::closed(&key));
         tokio::spawn(restart).await.ok();
         self.supervisor.sync(&key).await

@@ -10,6 +10,7 @@
 //! - What the user sets lives in jj's config, under `musubi.` (see [`Settings`] and
 //!   [`auto_snapshot`]).
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
@@ -468,13 +469,13 @@ impl UserState {
         default: Option<String>,
         hives: impl IntoIterator<Item = &'a HiveConfig>,
     ) -> Vec<String> {
-        let mut hubs: Vec<String> = default.into_iter().collect();
-        for hive in hives {
-            if !hubs.contains(&hive.hub) {
-                hubs.push(hive.hub.clone());
-            }
-        }
-        hubs
+        let mut seen = HashSet::new();
+        default
+            .iter()
+            .chain(hives.into_iter().map(|hive| &hive.hub))
+            .filter(|hub| seen.insert(*hub))
+            .cloned()
+            .collect()
     }
 }
 

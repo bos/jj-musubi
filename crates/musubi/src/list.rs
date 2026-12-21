@@ -3,6 +3,7 @@
 mod template;
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::Path;
 use std::time::Duration;
@@ -91,11 +92,14 @@ pub fn list(
     let state = UserState::load()?;
     let mut copies = vec![];
     let mut missing = vec![];
-    // The missing copies printed under their hives.
-    let mut shown: Vec<&Entry> = vec![];
+    let mut unlisted = HashMap::<String, Vec<&Entry>>::new();
     for entry in &state.copies {
         // Where jj last saw it, if it moved and no daemon has followed it yet.
         let Ok(copy::Resolved { located, hive, .. }) = copy::resolve(entry) else {
+            unlisted
+                .entry(entry.hive.to_string())
+                .or_default()
+                .push(entry);
             missing.push(entry);
             continue;
         };
@@ -114,54 +118,52 @@ pub fn list(
     if hubs.is_empty() && template.is_none() {
         no_hubs(ui)?;
     }
+    let mut by_hub = HashMap::<_, Vec<_>>::new();
+    for copy in &copies {
+        by_hub
+            .entry(&copy.hive.hub)
+            .or_default()
+            .push((HiveId::from(copy.hive.hive), copy));
+    }
     for hub in &hubs {
-        let here: Vec<&Copy> = copies.iter().filter(|copy| &copy.hive.hub == hub).collect();
-        match block_on(list_hub(hub)) {
-            Ok(hives) => {
-                // A copy shows its hive's name while the hub is out of reach, so keep up with
-                // renames.
-                for copy in &here {
-                    if let Some(info) = hives.iter().find(|h| h.id == HiveId::from(copy.hive.hive))
-                    {
-                        copy.hive.note_name(&copy.located.repo_path, &info.name);
-                    }
-                }
-                lister.print(&Line::hub(hub, None))?;
-                for info in &hives {
-                    let hive = Line::hive(hub, info);
-                    lister.print(&hive)?;
-                    for copy in here.iter().filter(|c| HiveId::from(c.hive.hive) == info.id) {
-                        lister.print(&copy_line(&hive, copy))?;
-                    }
-                    print_missing(&lister, &hive, &missing, &mut shown)?;
-                }
-                for copy in here
-                    .iter()
-                    .filter(|copy| !hives.iter().any(|h| h.id == HiveId::from(copy.hive.hive)))
-                {
-                    let hive = hive_here(hub, true, copy);
-                    lister.print(&Line {
-                        problem: "no longer on the hub".to_owned(),
-                        ..hive.clone()
-                    })?;
-                    lister.print(&copy_line(&hive, copy))?;
-                    print_missing(&lister, &hive, &missing, &mut shown)?;
-                }
+        let here = by_hub.remove(hub).unwrap_or_default();
+        let mut by_hive = HashMap::<_, Vec<_>>::new();
+        for (id, copy) in &here {
+            by_hive.entry(id).or_default().push(*copy);
+        }
+        let listing = block_on(list_hub(hub));
+        let reached = listing.is_ok();
+        let problem = listing.as_ref().err().map(|err| format!("{err:#}"));
+        lister.print(&Line::hub(hub, problem))?;
+        for info in listing.unwrap_or_default() {
+            let hive = Line::hive(hub, &info);
+            lister.print(&hive)?;
+            for copy in by_hive.remove(&info.id).unwrap_or_default() {
+                // Remember renames for the next time the hub is out of reach.
+                copy.hive.note_name(&copy.located.repo_path, &info.name);
+                lister.print(&copy_line(&hive, copy))?;
             }
-            Err(err) => {
-                lister.print(&Line::hub(hub, Some(format!("{err:#}"))))?;
-                for copy in &here {
-                    let hive = hive_here(hub, false, copy);
-                    lister.print(&hive)?;
-                    lister.print(&copy_line(&hive, copy))?;
-                    print_missing(&lister, &hive, &missing, &mut shown)?;
+            print_missing(&lister, &hive, &mut unlisted)?;
+        }
+        // Keep entry order for copies absent from the listing, including an offline hub.
+        for (id, copy) in &here {
+            if by_hive.contains_key(id) {
+                let mut hive = hive_here(hub, reached, copy);
+                if reached {
+                    hive.problem = "no longer on the hub".to_owned();
                 }
+                lister.print(&hive)?;
+                lister.print(&copy_line(&hive, copy))?;
+                print_missing(&lister, &hive, &mut unlisted)?;
             }
         }
     }
     // Copies not where their entries say, of hives no hub listed: with their hives' ids
     // alone, which their entries keep.
-    for entry in missing.iter().filter(|entry| !shown.contains(entry)) {
+    for entry in &missing {
+        if !unlisted.contains_key(&entry.hive.to_string()) {
+            continue;
+        }
         let hive = Line {
             id: entry.hive.to_string(),
             ..Line::default()
@@ -214,19 +216,14 @@ pub fn no_hubs(ui: &Ui) -> std::io::Result<()> {
     )
 }
 
-/// The lines of the copies in `missing` of the hive on line `hive`, unless `shown` has them,
-/// as it does from then on.
-fn print_missing<'a>(
+/// Show each missing copy under the first occurrence of its hive.
+fn print_missing(
     lister: &Lister,
     hive: &Line,
-    missing: &[&'a Entry],
-    shown: &mut Vec<&'a Entry>,
+    unlisted: &mut HashMap<String, Vec<&Entry>>,
 ) -> anyhow::Result<()> {
-    for &entry in missing {
-        if entry.hive.to_string() == hive.id && !shown.contains(&entry) {
-            lister.print(&missing_line(hive, entry))?;
-            shown.push(entry);
-        }
+    for entry in unlisted.remove(&hive.id).unwrap_or_default() {
+        lister.print(&missing_line(hive, entry))?;
     }
     Ok(())
 }

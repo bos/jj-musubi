@@ -20,7 +20,6 @@ use jj_lib::op_store::Operation;
 use jj_lib::op_store::OperationId;
 use jj_lib::op_store::View;
 use jj_lib::op_store::ViewId;
-use jj_lib::protos::simple_op_store as proto;
 use libfuzzer_sys::fuzz_target;
 use musubi_fuzz::refusing_jj_lib_panics;
 use musubi_fuzz::scratch;
@@ -29,6 +28,12 @@ use musubi_jj::objects::bundle;
 use musubi_jj::objects::bundle::BundleWriter;
 use musubi_jj::op_id::CanonicalOp;
 use prost::Message as _;
+
+// jj 0.48 keeps these definitions private. Use the same schema as the canonical store.
+#[allow(dead_code)]
+mod proto {
+    include!("../../crates/musubi-jj/src/jj_store_protos/simple_op_store.rs");
+}
 
 /// How many operations, each with a view of its own, the history has.
 const LENGTH: usize = 6;

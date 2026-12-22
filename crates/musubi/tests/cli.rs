@@ -4493,7 +4493,9 @@ fn a_copy_can_start_a_hive_without_its_old_history() {
     let _filters = snapshot_filters(&env);
     let mut logs = Logs::default();
     let default_hub = Hub::start(&env, &mut logs);
-    let hub = Hub::start_in(&env, &mut logs, "newhub");
+    // A literal `$` needs quoting on Unix and rules out a ready-to-run command on Windows,
+    // regardless of whether the temporary directory already has a short name like RUNNER~1.
+    let hub = Hub::start_in(&env, &mut logs, "new$hub");
     // Stopped before the hubs.
     let mut daemons = Daemons::default();
     let alpha = env.init_repo("alpha");
@@ -4541,9 +4543,15 @@ fn a_copy_can_start_a_hive_without_its_old_history() {
     let (ok, out, err) = try_run(&logs, &env, create);
     assert!(ok, "{out}{err}");
     insta::assert_snapshot!(out, @"Created hive carried");
+    #[cfg(windows)]
     insta::assert_snapshot!(err, @"
     Warning: Sending hive carried the N operations of history this repository shared before.
-    Hint: To start the hive without them, run `musubi leave`, `musubi hub remove --immediately --hub=$ROOT/newhub -- carried` and `musubi create --fresh --hub=$ROOT/newhub -- carried`.
+    Hint: Run `musubi leave`, then `musubi hub remove --immediately` and `musubi create --fresh`. For both commands, pass $ROOT/new$hub with --hub and the hive name after `--`, quoting both names literally.
+    ");
+    #[cfg(not(windows))]
+    insta::assert_snapshot!(err, @"
+    Warning: Sending hive carried the N operations of history this repository shared before.
+    Hint: To start the hive without them, run `musubi leave`, `musubi hub remove --immediately --hub='$ROOT/new$hub' -- carried` and `musubi create --fresh --hub='$ROOT/new$hub' -- carried`.
     ");
     assert!(holds_old(&hub, "carried"));
     // As the hint says, start the hive again without that history on the same hub, leaving
@@ -4575,7 +4583,7 @@ fn a_copy_can_start_a_hive_without_its_old_history() {
     insta::assert_snapshot!(list, @"
     Hub $ROOT/hub:
       carried  no machines yet
-    Hub $ROOT/newhub:
+    Hub $ROOT/new$hub:
       carried  1 machine: alpha
         here: $ROOT/alpha  synced N ago
     Daemon: running, serving 1 repository; doesn't start at login; `musubi daemon install` makes it

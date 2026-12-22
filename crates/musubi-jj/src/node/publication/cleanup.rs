@@ -307,20 +307,6 @@ impl NodeRepo {
             .join("\n"))
     }
 
-    pub(super) fn publication_pending(
-        &mut self,
-    ) -> Result<(CanonicalOp, Vec<CanonicalOp>), NodeError> {
-        self.settle()?;
-        let base = self
-            .stored_base()
-            .unwrap_or_else(|| self.canonical.root_operation_id().clone());
-        let heads = self.canonical_heads()?;
-        let ops = self
-            .canonical
-            .ancestors_excluding(&heads, std::slice::from_ref(&base))?;
-        Ok((base, ops))
-    }
-
     fn publication_selection(
         &self,
         selectors: &[String],
@@ -449,7 +435,8 @@ impl NodeRepo {
             })
             .cloned()
             .collect();
-        let after = self.publication_report_projected(
+        let after = super::accounting::report(
+            self,
             &remaining,
             &base,
             cache,

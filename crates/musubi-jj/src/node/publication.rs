@@ -122,31 +122,7 @@ impl NodeRepo {
         ContentGraph::new(self.loader.store(), &self.repo_path).commits(roots)
     }
 
-    /// Count what the pending commits of `ops` add beyond what the hub has at `base`.
-    pub fn publication_report(
-        &mut self,
-        ops: &[CanonicalOp],
-        base: &CanonicalOp,
-        cache: &mut PublicationCache,
-    ) -> Result<PublicationReport, NodeError> {
-        self.publication_report_projected(ops, base, cache, None)
-    }
-
-    fn publication_report_projected(
-        &self,
-        ops: &[CanonicalOp],
-        base: &CanonicalOp,
-        cache: &mut PublicationCache,
-        checkpoint: Option<Checkpoint>,
-    ) -> Result<PublicationReport, NodeError> {
-        accounting::report(self, ops, base, cache, checkpoint)
-    }
-
-    /// Reads the latest accepted basis, without contacting the hub or snapshotting files.
-    pub fn outgoing_publication(
-        &mut self,
-        cache: &mut PublicationCache,
-    ) -> Result<PublicationReport, NodeError> {
+    fn publication_pending(&mut self) -> Result<(CanonicalOp, Vec<CanonicalOp>), NodeError> {
         self.settle()?;
         let base = self
             .stored_base()
@@ -155,6 +131,25 @@ impl NodeRepo {
         let ops = self
             .canonical
             .ancestors_excluding(&heads, std::slice::from_ref(&base))?;
+        Ok((base, ops))
+    }
+
+    /// Count what the pending commits of `ops` add beyond what the hub has at `base`.
+    pub fn publication_report(
+        &self,
+        ops: &[CanonicalOp],
+        base: &CanonicalOp,
+        cache: &mut PublicationCache,
+    ) -> Result<PublicationReport, NodeError> {
+        accounting::report(self, ops, base, cache, None)
+    }
+
+    /// Reads the latest accepted basis, without contacting the hub or snapshotting files.
+    pub fn outgoing_publication(
+        &mut self,
+        cache: &mut PublicationCache,
+    ) -> Result<PublicationReport, NodeError> {
+        let (base, ops) = self.publication_pending()?;
         self.publication_report(&ops, &base, cache)
     }
 }

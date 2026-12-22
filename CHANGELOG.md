@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The hub releases the verification records for expired transfers when it removes their
+  files.
+
 - `musubi top`, `status` and `list` ask the daemon only for the details they display.
   After upgrading, restart a running daemon with `musubi daemon restart`.
 

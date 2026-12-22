@@ -667,6 +667,9 @@ did, or lets go of the chunk too.
 The existing `a_request_that_panics_the_hub_gets_an_error` separately reaches a real jj decoder
 panic from malformed peer input; the protocol storage-call fault tests cover their own boundaries.
 
+`a_sweep_forgets_only_old_files` checks that removing an expired blob also drops its
+verification entry and keeps a recent blob and its entry.
+
 Smaller tests cover how long blobs live: a blob the hub prepares again for a second fetch lasts
 as long as a new one (`blobs_prepared_again_last_as_long_as_new_ones`); uploading the same
 content leaves a prepared blob alone (`uploads_leave_prepared_blobs_alone`); and a call that

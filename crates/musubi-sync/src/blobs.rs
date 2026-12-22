@@ -267,9 +267,18 @@ impl BlobStore {
 
     /// Removes blobs, finished or not, and temporary files, last modified before `cutoff`.
     pub fn sweep(&self, cutoff: SystemTime) {
-        for sub in ["complete", "partial"] {
-            sweep_dir(&self.dir.join(sub), cutoff);
-        }
+        sweep_files(&self.dir.join("complete"), cutoff, |entry| {
+            let name = entry.file_name();
+            let mut whole = self.whole();
+            if fs::remove_file(entry.path()).is_ok()
+                && let Some(hash) = name
+                    .to_str()
+                    .and_then(|hex| blake3::Hash::from_hex(hex).ok())
+            {
+                whole.remove(&BlobId(*hash.as_bytes()));
+            }
+        });
+        sweep_dir(&self.dir.join("partial"), cutoff);
     }
 }
 
@@ -291,6 +300,13 @@ fn new_from(have: u64, offset: u64, len: usize) -> Option<usize> {
 
 /// Removes the files in `dir` last modified before `cutoff`.
 pub(crate) fn sweep_dir(dir: &Path, cutoff: SystemTime) {
+    sweep_files(dir, cutoff, |entry| {
+        fs::remove_file(entry.path()).ok();
+    });
+}
+
+/// Visits the files in `dir` last modified before `cutoff`.
+fn sweep_files(dir: &Path, cutoff: SystemTime, mut remove: impl FnMut(fs::DirEntry)) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -300,7 +316,7 @@ pub(crate) fn sweep_dir(dir: &Path, cutoff: SystemTime) {
             .and_then(|m| m.modified())
             .is_ok_and(|t| t < cutoff);
         if old {
-            fs::remove_file(entry.path()).ok();
+            remove(entry);
         }
     }
 }
@@ -351,14 +367,23 @@ mod tests {
         assert_eq!(store.read(&id, 0, 100).unwrap(), (8, b"contents".to_vec()));
     }
 
-    /// A temporary file a crash left behind goes with a sweep.
+    /// A sweep takes an old temporary file and forgets an old completed blob.
     #[test]
-    fn temp_files_are_swept() {
-        let dir = tempfile::tempdir().unwrap();
+    fn a_sweep_forgets_only_old_files() {
+        let dir = musubi_testutil::tempdir();
         let store = BlobStore::open(dir.path()).unwrap();
         let (_, path) = store.temp_file().unwrap().keep().unwrap();
-        store.sweep(SystemTime::now() + Duration::from_secs(60));
+        let (old, _) = store.insert_bytes(b"old").unwrap();
+        let (fresh, _) = store.insert_bytes(b"fresh").unwrap();
+        age(&path);
+        age(&store.complete_path(&old));
+
+        store.sweep(SystemTime::UNIX_EPOCH + Duration::from_secs(1));
+
         assert!(!path.exists());
+        assert!(!store.complete_path(&old).exists());
+        assert!(store.complete_path(&fresh).exists());
+        assert_eq!(*store.whole(), HashSet::from([fresh]));
     }
 
     /// A blob that a crash left torn, before the store opened, is neither served nor kept.

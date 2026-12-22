@@ -211,6 +211,12 @@ impl NodeRepo {
         self.map.local_of(canonical).cloned()
     }
 
+    fn needs_canonicalization(&self, id: &LocalOp) -> bool {
+        id != self.root_op_id()
+            && self.map.canonical_of(id).is_none()
+            && !self.joins.before.contains(id)
+    }
+
     /// Returns the canonical id of a local operation, canonicalizing it and any
     /// not-yet-canonicalized ancestors.
     ///
@@ -226,10 +232,7 @@ impl NodeRepo {
         // Post-order walk: an operation is canonicalized once all its parents are.
         let mut stack: Vec<(LocalOp, Option<StoreOperation>)> = vec![(local.clone(), None)];
         while let Some((id, loaded)) = stack.pop() {
-            if id == *self.root_op_id()
-                || self.map.canonical_of(&id).is_some()
-                || self.joins.before.contains(&id)
-            {
+            if !self.needs_canonicalization(&id) {
                 continue;
             }
             let op = match loaded {
@@ -246,18 +249,13 @@ impl NodeRepo {
                 continue;
             }
             let parents = LocalOp::parents_of(&op);
-            let missing: Vec<_> = parents
+            let mut missing = parents
                 .iter()
-                .filter(|parent| {
-                    *parent != self.root_op_id()
-                        && self.map.canonical_of(parent).is_none()
-                        && !self.joins.before.contains(*parent)
-                })
-                .cloned()
-                .collect();
-            if !missing.is_empty() {
+                .filter(|parent| self.needs_canonicalization(parent))
+                .peekable();
+            if missing.peek().is_some() {
                 stack.push((id, Some(op)));
-                stack.extend(missing.into_iter().map(|parent| (parent, None)));
+                stack.extend(missing.map(|parent| (parent.clone(), None)));
                 continue;
             }
             let late = parents.iter().any(|parent| self.late.contains(parent));

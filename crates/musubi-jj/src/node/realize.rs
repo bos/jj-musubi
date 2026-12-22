@@ -90,12 +90,10 @@ impl NodeRepo {
             self.canonical_heads()?;
             self.heads_mapped = true;
         }
-        let order = self.unrealized(canonical)?;
-        if order.is_empty() {
-            return self.local_of(canonical).ok_or_else(|| {
-                NodeError::NotRealizable(canonical.0.hex(), "its local operation is missing")
-            });
+        if let Some(local) = self.local_of(canonical) {
+            return Ok(local);
         }
+        let order = self.unrealized(canonical)?;
         for (i, (id, op)) in order.iter().enumerate() {
             // `unrealized` puts parents first, so a parent missing here is a bug: refuse to
             // realize the operation rather than panic in the daemon.
@@ -173,8 +171,8 @@ impl NodeRepo {
         Ok(run)
     }
 
-    /// The canonical operations to realize for `canonical`: it and its unrealized ancestors,
-    /// parents first, each with its stored form.
+    /// Given an unrealized operation, return it and its unrealized ancestors, parents first,
+    /// each with its stored form.
     fn unrealized(
         &self,
         canonical: &CanonicalOp,
@@ -183,27 +181,27 @@ impl NodeRepo {
         let mut ordered = HashSet::new();
         let mut stack: Vec<(CanonicalOp, Option<StoreOperation>)> = vec![(canonical.clone(), None)];
         while let Some((id, loaded)) = stack.pop() {
-            if self.local_of(&id).is_some() || ordered.contains(&id) {
+            // The loaded operation sits below all its parents on the stack.
+            if let Some(op) = loaded {
+                ordered.insert(id.clone());
+                order.push((id, op));
+                continue;
+            }
+            if ordered.contains(&id) {
                 continue;
             }
             if !self.canonical.has_operation(&id) {
                 return Err(NodeError::NotRealizable(id.0.hex(), "operation not stored"));
             }
-            let op = match loaded {
-                Some(op) => op,
-                None => self.canonical.read_operation(&id)?,
-            };
-            let missing: Vec<_> = CanonicalOp::parents_of(&op)
-                .into_iter()
-                .filter(|p| self.local_of(p).is_none() && !ordered.contains(p))
-                .collect();
-            if !missing.is_empty() {
-                stack.push((id, Some(op)));
-                stack.extend(missing.into_iter().map(|parent| (parent, None)));
-                continue;
-            }
-            ordered.insert(id.clone());
-            order.push((id, op));
+            let op = self.canonical.read_operation(&id)?;
+            let parents = CanonicalOp::parents_of(&op);
+            stack.push((id, Some(op)));
+            stack.extend(
+                parents
+                    .into_iter()
+                    .filter(|parent| self.local_of(parent).is_none())
+                    .map(|parent| (parent, None)),
+            );
         }
         Ok(order)
     }

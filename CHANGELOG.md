@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A saved ssh destination keeps using ssh when a local hub later advertises the same name.
+  Set `musubi.hub` to the local directory to make that hub the default.
+
 - A hub started with `--dir` prints the ssh command for its directory. The usual ssh
   command connects to the default hub.
 

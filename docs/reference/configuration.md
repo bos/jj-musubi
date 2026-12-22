@@ -27,7 +27,7 @@ with `--user`.
 
 | Key | Effect |
 | --- | --- |
-| `musubi.hub` | The hub to use without `--hub`, overriding the saved default: the first hub used, or the local hub's directory. Takes an ssh host name or, on the hub's machine, its directory (which may start with `~/`). That machine's own name or `localhost` reaches the hub served by `musubi hub` without `--dir`, without ssh. |
+| `musubi.hub` | The hub to use without `--hub`, overriding the first hub used. A saved ssh destination keeps using ssh even if a hub served here later advertises that name. Takes an ssh host name or, on the hub's machine, its directory (which may start with `~/`). That machine's own name or `localhost` reaches the hub served by `musubi hub` without `--dir`, without ssh. |
 | `musubi.hub-dir` | The data directory for `musubi hub` and `musubi hub install` on the hub's machine. Takes an absolute path or one starting with `~/`. `--dir` takes precedence, followed by the current directory if it already contains a hub, then this setting, then `~/musubi-hub` if an earlier release made a hub there, then [the default](#on-the-hubs-machine). |
 | `musubi.daemon.log` | What the daemon logs, unless `--log` or `RUST_LOG` says. See [Logging](#logging). |
 | `musubi.daemon.socket` | Override the daemon's control socket with an absolute path or one starting with `~/`. See [Files and directories](#files-and-directories). |

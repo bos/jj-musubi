@@ -5280,7 +5280,16 @@ fn machines_reach_the_hub_over_ssh() {
     Adding it to ~/.ssh/authorized_keys on hubhost, allowed only to run `musubi hub connect`. ssh may ask for your password.
     Joined hive alpha (matched commits), 2 machines
     ");
-    // Listing reaches the hub over ssh too.
+    // A hub served here later advertises the same host. The saved default must still
+    // reach the original hub over ssh, so the listing has just one hub.
+    let here = env.root().join("later-hub");
+    fs::create_dir(&here).unwrap();
+    fs::write(here.join("hub.toml"), r#"advertise = "hubhost""#).unwrap();
+    fs::write(
+        state_dir(&env, &beta).join("hub.path"),
+        here.to_str().unwrap(),
+    )
+    .unwrap();
     let list = over_ssh(&beta, &["list"]);
     insta::assert_snapshot!(list, @"
     Hub hubhost:

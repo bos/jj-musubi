@@ -432,16 +432,16 @@ impl UserState {
         Ok(())
     }
 
-    /// The hub to use when a command isn't given `--hub`: `musubi.hub` in jj's config, or
-    /// else the one saved, as the directory of the hub here if it names this machine.
+    /// Resolve a configured name here. The first hub used was already resolved before
+    /// saving it, so a hub started here later mustn't turn an ssh destination into its own.
     pub fn default_hub(&self) -> anyhow::Result<Option<String>> {
-        let hub = Settings::load()?.hub.or_else(|| self.hub.clone());
-        Ok(hub.map(|hub| {
-            if crate::hub::is_local(&hub) {
-                crate::hub::local_dir(Path::new(&hub)).map_or(hub, |dir| dir.display().to_string())
-            } else {
-                crate::hub::on_this_machine(&hub)
-            }
+        let Some(hub) = Settings::load()?.hub else {
+            return Ok(self.hub.clone());
+        };
+        Ok(Some(if crate::hub::is_local(&hub) {
+            crate::hub::local_dir(Path::new(&hub)).map_or(hub, |dir| dir.display().to_string())
+        } else {
+            crate::hub::on_this_machine(&hub)
         }))
     }
 

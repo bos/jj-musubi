@@ -9,7 +9,6 @@ use futures::executor::block_on;
 use jj_lib::backend::CommitId;
 use jj_lib::config::ConfigLayer;
 use jj_lib::config::ConfigSource;
-use jj_lib::default_backend_factories::default_backend_factories;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo as _;
@@ -214,9 +213,7 @@ impl Fixture {
     /// snapshots nothing and imports nothing from git.
     pub fn load(&self, index: usize) -> Arc<ReadonlyRepo> {
         let repo = self.repo(index);
-        let loader = default_backend_factories()
-            .load_repo(&repo.settings(), &repo.repo_path())
-            .unwrap();
+        let loader = repo.loader();
         block_on(loader.load_at_head(None)).unwrap()
     }
 

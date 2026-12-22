@@ -936,7 +936,6 @@ mod tests {
 
     use hegel::TestCase;
     use hegel::generators as gs;
-    use jj_lib::default_backend_factories::default_backend_factories;
     use jj_lib::op_store::RemoteRef;
     use jj_lib::op_store::RemoteRefState;
     use jj_lib::operation::Operation;
@@ -1016,9 +1015,7 @@ mod tests {
     fn repository() -> (TestEnv, Arc<ReadonlyRepo>, [CommitId; 4]) {
         let env = TestEnv::new();
         let repo = env.init_repo("alpha");
-        let loader = default_backend_factories()
-            .load_repo(&repo.settings(), &repo.repo_path())
-            .unwrap();
+        let loader = repo.loader();
         let loaded = loader.load_at_head(None).block_on().unwrap();
         let tree = loaded.store().empty_merged_tree();
         let mut tx = loaded.start_transaction();

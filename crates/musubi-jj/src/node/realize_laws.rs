@@ -16,7 +16,6 @@
 use std::sync::Arc;
 
 use jj_lib::backend::CommitId;
-use jj_lib::default_backend_factories::default_backend_factories;
 use jj_lib::op_heads_store::OpHeadsStore;
 use jj_lib::op_store::OperationId;
 use jj_lib::op_store::RefTarget;
@@ -25,16 +24,9 @@ use jj_lib::ref_name::WorkspaceName;
 use jj_lib::ref_name::WorkspaceNameBuf;
 use jj_lib::repo::MutableRepo;
 use jj_lib::repo::Repo as _;
-use jj_lib::repo::RepoLoader;
 use musubi_testutil::TestEnv;
 use musubi_testutil::TestRepo;
 use pollster::FutureExt as _;
-
-fn loader(repo: &TestRepo) -> RepoLoader {
-    default_backend_factories()
-        .load_repo(&repo.settings(), &repo.repo_path())
-        .unwrap()
-}
 
 fn heads(store: &Arc<dyn OpHeadsStore>) -> Vec<OperationId> {
     let mut heads = store.get_op_heads().block_on().unwrap();
@@ -51,7 +43,7 @@ fn operations(repo: &TestRepo) -> usize {
 
 /// Writes an operation on `at`, with what `edit` does, and doesn't publish it.
 fn write_at(repo: &TestRepo, at: &OperationId, edit: impl FnOnce(&mut MutableRepo)) -> OperationId {
-    let loader = loader(repo);
+    let loader = repo.loader();
     let op = loader.load_operation(at).block_on().unwrap();
     let mut tx = loader.load_at(&op).block_on().unwrap().start_transaction();
     edit(tx.repo_mut());
@@ -65,7 +57,7 @@ fn write_at(repo: &TestRepo, at: &OperationId, edit: impl FnOnce(&mut MutableRep
 
 /// Makes the op heads `ops`, each put in beside the others with no merge.
 fn set_heads(repo: &TestRepo, ops: &[OperationId]) {
-    let store = loader(repo).op_heads_store().clone();
+    let store = repo.loader().op_heads_store().clone();
     let old = heads(&store);
     for op in ops {
         store.update_op_heads(&[], op).block_on().unwrap();
@@ -81,12 +73,12 @@ fn set_heads(repo: &TestRepo, ops: &[OperationId]) {
 /// head it leaves.
 fn load(repo: &TestRepo) -> OperationId {
     repo.jj(&["--ignore-working-copy", "log", "-r", "root()", "-T", "''"]);
-    let [head] = heads(loader(repo).op_heads_store()).try_into().unwrap();
+    let [head] = heads(repo.loader().op_heads_store()).try_into().unwrap();
     head
 }
 
 fn commit_at(repo: &TestRepo, op: &OperationId, name: &str) -> Option<CommitId> {
-    let loader = loader(repo);
+    let loader = repo.loader();
     let op = loader.load_operation(op).block_on().unwrap();
     let repo = loader.load_at(&op).block_on().unwrap();
     repo.view()
@@ -115,7 +107,7 @@ fn repo_with_commits(env: &TestEnv) -> (TestRepo, OperationId, CommitId, CommitI
     repo.jj(&["new", "root()", "-m", "q"]);
     let q = commit_of(&repo, "@");
     repo.jj(&["new", "root()"]);
-    let [base] = heads(loader(&repo).op_heads_store()).try_into().unwrap();
+    let [base] = heads(repo.loader().op_heads_store()).try_into().unwrap();
     (repo, base, p, q)
 }
 
@@ -132,9 +124,9 @@ fn jj_drops_an_op_head_below_another_without_merging() {
     let repo = env.init_non_colocated_repo("alpha");
     repo.jj(&["describe", "-m", "one"]);
     repo.jj(&["describe", "-m", "two"]);
-    let store = loader(&repo).op_heads_store().clone();
+    let store = repo.loader().op_heads_store().clone();
     let [newest] = heads(&store).try_into().unwrap();
-    let op = loader(&repo).load_operation(&newest).block_on().unwrap();
+    let op = repo.loader().load_operation(&newest).block_on().unwrap();
     let [older] = op.parent_ids().to_vec().try_into().unwrap();
     store.update_op_heads(&[], &older).block_on().unwrap();
     assert_eq!(heads(&store).len(), 2);
@@ -224,7 +216,8 @@ fn jj_moves_a_workspace_whose_commit_the_other_operation_rewrote() {
     let merged = load(&repo);
     let now = commit_at(&repo, &merged, "default").unwrap();
     assert_ne!(now, p, "the workspace stayed on the rewritten commit");
-    let description = loader(&repo)
+    let description = repo
+        .loader()
         .store()
         .get_commit(&now)
         .unwrap()

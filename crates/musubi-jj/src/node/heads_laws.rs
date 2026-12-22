@@ -17,22 +17,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
-use jj_lib::default_backend_factories::default_backend_factories;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::op_heads_store::OpHeadsStore;
 use jj_lib::op_store::OperationId;
-use jj_lib::repo::RepoLoader;
 use musubi_testutil::TestEnv;
 use musubi_testutil::TestRepo;
 use pollster::FutureExt as _;
 
 use super::join::fingerprint;
-
-fn loader(repo: &TestRepo) -> RepoLoader {
-    default_backend_factories()
-        .load_repo(&repo.settings(), &repo.repo_path())
-        .unwrap()
-}
 
 fn heads(store: &Arc<dyn OpHeadsStore>) -> Vec<OperationId> {
     let mut heads = store.get_op_heads().block_on().unwrap();
@@ -47,9 +39,10 @@ fn repo_with_history(env: &TestEnv) -> (TestRepo, OperationId, OperationId) {
     repo.write_file("a", "1");
     repo.jj(&["describe", "-m", "one"]);
     repo.jj(&["describe", "-m", "two"]);
-    let store = loader(&repo).op_heads_store().clone();
+    let store = repo.loader().op_heads_store().clone();
     let [newest] = heads(&store).try_into().unwrap();
-    let op = loader(&repo)
+    let op = repo
+        .loader()
         .op_store()
         .read_operation(&newest)
         .block_on()
@@ -118,7 +111,7 @@ fn still_running(child: &mut Child) -> bool {
 fn jj_op_abandon_takes_no_lock() {
     let env = TestEnv::new();
     let (repo, older, newest) = repo_with_history(&env);
-    let store = loader(&repo).op_heads_store().clone();
+    let store = repo.loader().op_heads_store().clone();
     let lock = store.lock().block_on().unwrap();
     let child = spawn(&repo, &["op", "abandon", &older.hex()]);
     finish(child, "jj op abandon");
@@ -135,7 +128,7 @@ fn jj_op_integrate_lands_with_no_lock_and_merges_under_it() {
     let env = TestEnv::new();
     let (repo, older, _) = repo_with_history(&env);
     repo.jj(&["op", "abandon", &older.hex()]);
-    let store = loader(&repo).op_heads_store().clone();
+    let store = repo.loader().op_heads_store().clone();
     let lock = store.lock().block_on().unwrap();
     let mut child = spawn(&repo, &["op", "integrate", &older.hex()]);
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -167,7 +160,7 @@ fn jj_op_integrate_lands_with_no_lock_and_merges_under_it() {
 fn a_jj_command_publishes_and_merges_under_the_lock() {
     let env = TestEnv::new();
     let (repo, older, newest) = repo_with_history(&env);
-    let store = loader(&repo).op_heads_store().clone();
+    let store = repo.loader().op_heads_store().clone();
     let lock = store.lock().block_on().unwrap();
     let written = operations(&repo);
     let mut child = spawn(&repo, &["describe", "-m", "three"]);
@@ -214,9 +207,9 @@ fn a_jj_command_publishes_and_merges_under_the_lock() {
 fn a_command_that_loads_several_op_heads_merges_them_before_it_writes() {
     let env = TestEnv::new();
     let (repo, older, newest) = repo_with_history(&env);
-    let store = loader(&repo).op_heads_store().clone();
+    let store = repo.loader().op_heads_store().clone();
     let read = |id: &OperationId| {
-        loader(&repo)
+        repo.loader()
             .op_store()
             .read_operation(id)
             .block_on()
@@ -244,7 +237,7 @@ fn a_command_that_loads_several_op_heads_merges_them_before_it_writes() {
 fn update_op_heads_adds_before_it_removes_and_ignores_a_head_that_is_gone() {
     let env = TestEnv::new();
     let repo = env.init_repo("alpha");
-    let store = loader(&repo).op_heads_store().clone();
+    let store = repo.loader().op_heads_store().clone();
     let id = |byte: u8| OperationId::new(vec![byte; 64]);
     let [root] = heads(&store).try_into().unwrap();
     let with = |extra: &[OperationId]| {
@@ -273,9 +266,9 @@ fn update_op_heads_adds_before_it_removes_and_ignores_a_head_that_is_gone() {
 fn a_rewritten_operation_keeps_its_fingerprint_and_gets_another_id() {
     let env = TestEnv::new();
     let (repo, older, newest) = repo_with_history(&env);
-    let store = loader(&repo).op_heads_store().clone();
+    let store = repo.loader().op_heads_store().clone();
     let read = |id: &OperationId| {
-        loader(&repo)
+        repo.loader()
             .op_store()
             .read_operation(id)
             .block_on()

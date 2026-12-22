@@ -9,7 +9,6 @@
 use hegel::TestCase;
 use hegel::generators as gs;
 use jj_lib::backend::CommitId;
-use jj_lib::default_backend_factories::default_backend_factories;
 use jj_lib::merge::Merge;
 use jj_lib::op_store::RefTarget;
 use jj_lib::refs::merge_ref_targets;
@@ -24,9 +23,7 @@ fn merge(a: &RefTarget, b: &RefTarget, c: &RefTarget) -> RefTarget {
     thread_local!(static REPO: (TestEnv, std::sync::Arc<ReadonlyRepo>) = {
         let env = TestEnv::new();
         let repo = env.init_repo("alpha");
-        let loader = default_backend_factories()
-            .load_repo(&repo.settings(), &repo.repo_path())
-            .unwrap();
+        let loader = repo.loader();
         let loaded = loader.load_at_head(None).block_on().unwrap();
         (env, loaded)
     });

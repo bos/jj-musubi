@@ -38,6 +38,8 @@ use jj_lib::backend::Timestamp;
 use jj_lib::config::ConfigLayer;
 use jj_lib::config::ConfigSource;
 use jj_lib::config::StackedConfig;
+use jj_lib::default_backend_factories::default_backend_factories;
+use jj_lib::repo::RepoLoader;
 use jj_lib::settings::UserSettings;
 use tempfile::TempDir;
 
@@ -550,6 +552,13 @@ impl TestRepo {
             config.add_layer(times_layer(seed));
         }
         UserSettings::from_config_and_home_dir(config, Some(self.home.clone())).unwrap()
+    }
+
+    /// Opens a fresh jj loader with its own command seed, just as [`Self::settings`] does.
+    pub fn loader(&self) -> RepoLoader {
+        default_backend_factories()
+            .load_repo(&self.settings(), &self.repo_path())
+            .unwrap()
     }
 
     /// jj's repo config file for this repository (`jj config path --repo`).

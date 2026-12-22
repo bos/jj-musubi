@@ -407,9 +407,7 @@ mod tests {
             "old/w",
             path.to_str().unwrap(),
         ]);
-        default_backend_factories()
-            .load_repo(&repo.settings(), &repo.repo_path())
-            .unwrap()
+        repo.loader()
             .workspace_store()
             .forget(&[WorkspaceName::new("old/w")])
             .unwrap();

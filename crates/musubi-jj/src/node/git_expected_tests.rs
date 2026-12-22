@@ -2,7 +2,6 @@
 //! These are operation-DAG fixtures, not a model of jj's merge-base construction.
 
 use futures::executor::block_on;
-use jj_lib::default_backend_factories::default_backend_factories;
 use jj_lib::op_store::RemoteRef;
 use jj_lib::op_store::RemoteRefState;
 use jj_lib::ref_name::RefName;
@@ -36,9 +35,7 @@ impl HistoryTest {
     fn new() -> (Self, [CommitId; 4]) {
         let env = TestEnv::new();
         let repo = env.init_repo("history");
-        let loader = default_backend_factories()
-            .load_repo(&repo.settings(), &repo.repo_path())
-            .unwrap();
+        let loader = repo.loader();
         let repo = block_on(loader.load_at_head(None)).unwrap();
         let tree = repo.store().empty_merged_tree();
         let mut tx = repo.start_transaction();

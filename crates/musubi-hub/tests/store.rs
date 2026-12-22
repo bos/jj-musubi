@@ -22,6 +22,12 @@ use musubi_jj::objects::bundle::Record;
 use musubi_jj::op_id::CanonicalOp;
 use musubi_testutil::TestEnv;
 
+fn accept(hub: &mut HubStore, head: &CanonicalOp) {
+    let checked = hub.check_closure(&head.0).unwrap();
+    assert!(checked.missing().is_empty(), "{:?}", checked.missing());
+    hub.set_head(hub.head().0 + 1, checked).unwrap();
+}
+
 /// An operation that repeats an accepted operation's original identity, under new parents and
 /// so a new id, is never accepted, before or after the store is opened again.
 #[test]
@@ -42,16 +48,15 @@ fn a_replayed_original_identity_is_refused() {
     let a = hub.canonical().write_operation(&op).unwrap();
     op.parents = vec![a.0.clone()];
     let x = hub.canonical().write_operation(&op).unwrap();
-    assert!(hub.check_closure(&x.0).unwrap().missing.is_empty());
-    hub.set_head(1, &x.0).unwrap();
+    accept(&mut hub, &x);
 
     // A complete sibling reaches an accepted ancestor, but never the current head.
     // Using the object connectivity boundary to check ancestry would accept it.
     op.metadata.description = "sibling".to_owned();
     let sibling = hub.canonical().write_operation(&op).unwrap();
     let closure = hub.check_closure(&sibling.0).unwrap();
-    assert!(closure.missing.is_empty());
-    assert!(!closure.reaches_head);
+    assert!(closure.missing().is_empty());
+    assert!(!closure.reaches_head());
 
     // `a` again, on `x`: its recomputable original identity is `a`'s.
     let mut forged = hub.canonical().read_operation(&a).unwrap();
@@ -66,11 +71,13 @@ fn a_replayed_original_identity_is_refused() {
     hub.canonical()
         .import_operation(&forged_id, &bytes)
         .unwrap();
-    assert!(!hub.check_closure(&forged_id.0).unwrap().missing.is_empty());
+    let check = hub.check_closure(&forged_id.0).unwrap();
+    assert!(!check.missing().is_empty());
     drop(hub);
     let hub = HubStore::open(&path).unwrap();
     assert_eq!(hub.head().1, &x.0);
-    assert!(!hub.check_closure(&forged_id.0).unwrap().missing.is_empty());
+    let check = hub.check_closure(&forged_id.0).unwrap();
+    assert!(!check.missing().is_empty());
 }
 
 fn canonical_ancestry(node: &NodeRepo, head: &CanonicalOp) -> Vec<CanonicalOp> {
@@ -100,8 +107,8 @@ fn closure_and_head_persist() {
     let hub_dir = env.root().join("hub");
     let mut hub = HubStore::init(&hub_dir, Backend::GIT).unwrap();
     let absent = hub.check_closure(&head.0).unwrap();
-    assert!(!absent.reaches_head);
-    assert!(!absent.missing.is_empty());
+    assert!(!absent.reaches_head());
+    assert!(!absent.missing().is_empty());
 
     // Operations alone are not enough: the commits are missing.
     let ops = canonical_ancestry(&node, &head);
@@ -115,8 +122,8 @@ fn closure_and_head_persist() {
         hub.canonical().import_operation(id, &op_bytes).unwrap();
     }
     let closure = hub.check_closure(&head.0).unwrap();
-    assert!(closure.reaches_head);
-    let missing = closure.missing;
+    assert!(closure.reaches_head());
+    let missing = closure.missing();
     assert!(!missing.is_empty());
     assert!(
         missing.iter().all(|m| m.starts_with("commit ")),
@@ -132,12 +139,8 @@ fn closure_and_head_persist() {
     hub.object_store()
         .import(bundle.path(), &wants, &[])
         .unwrap();
-    assert_eq!(
-        hub.check_closure(&head.0).unwrap().missing,
-        Vec::<String>::new()
-    );
 
-    hub.set_head(1, &head.0).unwrap();
+    accept(&mut hub, &head);
     // Refs name the head's visible heads, for git to index.
     let refs = Command::new("git")
         .arg("-C")
@@ -323,11 +326,7 @@ fn closure_check_skips_accepted_history() {
         .export(&required(&node, &first_ops), &[], bundle_file.path())
         .unwrap();
     unpack_loose(bundle_file.path(), &hub_dir.join("git"));
-    assert_eq!(
-        hub.check_closure(&first.0).unwrap().missing,
-        Vec::<String>::new()
-    );
-    hub.set_head(1, &first.0).unwrap();
+    accept(&mut hub, &first);
 
     repo.write_file("b", "two");
     repo.jj(&["commit", "-m", "two"]);
@@ -363,7 +362,7 @@ fn closure_check_skips_accepted_history() {
     )
     .unwrap();
     assert_eq!(
-        hub.check_closure(&second.0).unwrap().missing,
+        hub.check_closure(&second.0).unwrap().missing(),
         Vec::<String>::new()
     );
 }
@@ -396,7 +395,7 @@ fn small_edits_stay_small_beside_a_bitmap() {
     hub.object_store()
         .import(bundle.path(), &old_wants, &[])
         .unwrap();
-    hub.set_head(1, &old.0).unwrap();
+    accept(&mut hub, &old);
     // A bitmap index of what the head reaches, as the hub's gc writes once it's big.
     let git_dir = hub_dir.join("git");
     let repack = Command::new("git")

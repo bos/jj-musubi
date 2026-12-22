@@ -55,6 +55,7 @@ impl Storage {
 }
 
 impl HubStorage for Storage {
+    type Checked = u8;
     type Op = u8;
     type Attachment = u8;
     type Error = ();
@@ -66,16 +67,16 @@ impl HubStorage for Storage {
         }
     }
 
-    fn set_head(&mut self, seq: u64, head: &u8) -> Result<(), ()> {
+    fn set_head(&mut self, seq: u64, head: u8) -> Result<(), ()> {
         if self.fail() {
             return Err(());
         }
         // These are caller obligations, not assumptions that discard failing paths.
         assert_eq!(seq, self.seq + 1);
-        assert!(self.closed(*head));
-        assert!(self.descends_from(self.head, *head));
+        assert!(self.closed(head));
+        assert!(self.descends_from(self.head, head));
         self.seq = seq;
-        self.head = *head;
+        self.head = head;
         Ok(())
     }
 
@@ -93,13 +94,13 @@ impl HubStorage for Storage {
         result
     }
 
-    fn check_push(&self, op: &u8) -> Result<PushCheck, ()> {
+    fn check_push(&self, op: &u8) -> Result<PushCheck<u8>, ()> {
         if self.fail() {
             Err(())
         } else if !self.closed(*op) {
             Ok(PushCheck::Incomplete)
         } else if self.descends_from(self.head, *op) {
-            Ok(PushCheck::Extends)
+            Ok(PushCheck::Extends(*op))
         } else {
             Ok(PushCheck::Divergent)
         }

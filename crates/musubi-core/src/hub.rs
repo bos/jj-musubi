@@ -12,6 +12,8 @@ use crate::message::Request;
 /// The hub's state, which outlives a restart.
 pub trait HubStorage {
     type Op: Clone + Eq;
+    /// The proposed head and any work from checking it needed to install it.
+    type Checked;
     type Attachment;
     type Error;
 
@@ -19,7 +21,7 @@ pub trait HubStorage {
     fn head(&self) -> Head<Self::Op>;
 
     /// Replaces the head, which must be stored before this returns.
-    fn set_head(&mut self, seq: u64, head: &Self::Op) -> Result<(), Self::Error>;
+    fn set_head(&mut self, seq: u64, checked: Self::Checked) -> Result<(), Self::Error>;
 
     fn store_ops(
         &mut self,
@@ -52,15 +54,15 @@ pub trait HubStorage {
     ) -> Result<Self::Attachment, Self::Error>;
 
     /// Check closure and descent from the current head in one traversal.
-    fn check_push(&self, op: &Self::Op) -> Result<PushCheck, Self::Error>;
+    fn check_push(&self, op: &Self::Op) -> Result<PushCheck<Self::Checked>, Self::Error>;
 }
 
 /// A complete operation can advance the head only if it reaches the current one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PushCheck {
+pub enum PushCheck<T> {
     Incomplete,
     Divergent,
-    Extends,
+    Extends(T),
 }
 
 /// The result of handling a request.
@@ -181,8 +183,8 @@ impl<O: Clone + Eq, A> Push<'_, O, A> {
                 answer(CasOutcome::Incomplete, HeadKind::Incomplete, seq, head)
             }
             PushCheck::Divergent => answer(CasOutcome::Rejected, HeadKind::Rejected, seq, head),
-            PushCheck::Extends => {
-                storage.set_head(seq + 1, self.new)?;
+            PushCheck::Extends(checked) => {
+                storage.set_head(seq + 1, checked)?;
                 let reply = Reply::Head {
                     kind: HeadKind::Accepted,
                     seq: seq + 1,

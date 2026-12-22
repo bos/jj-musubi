@@ -322,7 +322,13 @@ async fn a_worker_reopens_its_service_after_a_panic() {
     assert!(accepted.0 > 0);
     let store = HubStore::open(&hive_dir).unwrap();
     assert_eq!(store.head(), (accepted.0, &accepted.1));
-    assert!(store.check_closure(&accepted.1).unwrap().missing.is_empty());
+    assert!(
+        store
+            .check_closure(&accepted.1)
+            .unwrap()
+            .missing()
+            .is_empty()
+    );
 
     // A hub restarting here finds a readable index still at the root. A second restart
     // after losing that acceptance leaves the upload on disk, as a rejected push would.
@@ -413,7 +419,7 @@ async fn a_worker_reopens_its_service_after_a_panic() {
         let notice = Envelope::<HeadNotice>::decode(&message.payload).unwrap();
         let head = OpId::new(notice.head);
         assert!(notice.seq > last.0);
-        assert!(store.check_closure(&head).unwrap().missing.is_empty());
+        assert!(store.check_closure(&head).unwrap().missing().is_empty());
         assert!(
             store
                 .canonical()

@@ -106,9 +106,22 @@ pub struct HubStore {
 
 /// Evidence gathered while walking a proposed head, before accepting it.
 pub struct Closure {
-    pub missing: Vec<String>,
+    missing: Vec<String>,
+    reaches_head: bool,
+    base: OperationId,
+    head: OperationId,
+    origins: HashMap<OperationId, OperationId>,
+}
+
+impl Closure {
+    pub fn missing(&self) -> &[String] {
+        &self.missing
+    }
+
     /// Whether the walk reached the current head. Conclusive only for a complete closure.
-    pub reaches_head: bool,
+    pub fn reaches_head(&self) -> bool {
+        self.reaches_head
+    }
 }
 
 impl HubStore {
@@ -156,7 +169,7 @@ impl HubStore {
             presences: Arc::default(),
         };
         for head in history {
-            store.accept(head)?;
+            store.replay(head)?;
         }
         Ok(store)
     }
@@ -193,19 +206,24 @@ impl HubStore {
         self.accepted.contains_key(op)
     }
 
-    /// Replaces the head. The caller has checked that `new` is closed and descends from the
-    /// current head.
-    pub fn set_head(&mut self, seq: u64, new: &OperationId) -> Result<(), StoreError> {
+    /// Install the checked extension. After the append, updating the in-memory history
+    /// needs no further reads of the operation store.
+    pub fn set_head(&mut self, seq: u64, checked: Closure) -> Result<(), StoreError> {
         assert_eq!(
             seq,
             self.history.len() as u64,
             "heads are accepted in sequence"
         );
-        append_head(&self.dir, seq, new)?;
-        self.accept(new.clone())?;
+        assert_eq!(&checked.base, self.head().1);
+        assert!(checked.missing.is_empty() && checked.reaches_head);
+        append_head(&self.dir, seq, &checked.head)?;
+        for (origin, id) in checked.origins {
+            self.record(origin, id);
+        }
+        self.history.push(checked.head);
         // Upkeep, which a push mustn't fail over.
-        if let Err(err) = self.mark_head(new) {
-            tracing::warn!("indexing what head {} reaches: {err}", new.hex());
+        if let Err(err) = self.mark_head(self.head().1) {
+            tracing::warn!("indexing what head {} reaches: {err}", self.head().1.hex());
         }
         Ok(())
     }
@@ -224,35 +242,27 @@ impl HubStore {
         Ok(self.object_store().mark_head(&heads)?)
     }
 
-    /// Accepts `head` as the next head, with its ancestors not accepted yet.
-    fn accept(&mut self, head: OperationId) -> Result<(), StoreError> {
-        let seq = self.history.len() as u64;
-        for id in self.unaccepted_ancestors(&head)? {
-            self.accepted_origins.insert(
-                self.canonical.original_id(&CanonicalOp(id.clone()))?,
-                id.clone(),
-            );
-            self.accepted.insert(id, seq);
+    /// Record an operation at the sequence number of the head about to be added.
+    fn record(&mut self, origin: OperationId, id: OperationId) {
+        self.accepted_origins.insert(origin, id.clone());
+        self.accepted.insert(id, self.history.len() as u64);
+    }
+
+    /// Rebuild the indexes on open. A read error discards the whole store.
+    fn replay(&mut self, head: OperationId) -> Result<(), StoreError> {
+        let mut stack = vec![head.clone()];
+        while let Some(id) = stack.pop() {
+            if self.accepted.contains_key(&id) {
+                continue;
+            }
+            let (op, origin) = self
+                .canonical
+                .read_operation_and_original(&CanonicalOp(id.clone()))?;
+            stack.extend(op.parents);
+            self.record(origin, id);
         }
         self.history.push(head);
         Ok(())
-    }
-
-    /// The operations in `anc*(head)` not accepted yet.
-    fn unaccepted_ancestors(&self, head: &OperationId) -> Result<Vec<OperationId>, StoreError> {
-        let mut found = vec![];
-        let mut seen = HashSet::new();
-        let mut stack = vec![head.clone()];
-        while let Some(id) = stack.pop() {
-            if self.accepted.contains_key(&id) || !seen.insert(id.clone()) {
-                continue;
-            }
-            if id != self.canonical.root_operation_id().0 {
-                stack.extend(self.parents(&id)?);
-            }
-            found.push(id);
-        }
-        Ok(found)
     }
 
     /// The sequence number at which `head` was the accepted head, if it ever was: the one at
@@ -294,12 +304,6 @@ impl HubStore {
         let heads: Vec<CanonicalOp> = heads.iter().cloned().map(CanonicalOp).collect();
         let ops = self.canonical.ancestors_until(&heads, |op| stop(&op.0))?;
         Ok(ops.into_iter().map(|op| op.0).collect())
-    }
-
-    /// [`CanonicalStore::parents`], as the hub names operations.
-    fn parents(&self, id: &OperationId) -> Result<Vec<OperationId>, StoreError> {
-        let parents = self.canonical.parents(&CanonicalOp(id.clone()))?;
-        Ok(parents.into_iter().map(|op| op.0).collect())
     }
 
     /// The commits the stored operations `ops` require, excluding the root commit.
@@ -372,6 +376,9 @@ impl HubStore {
         Ok(Closure {
             missing,
             reaches_head: seen.contains(self.head().1),
+            base: self.head().1.clone(),
+            head: op.clone(),
+            origins,
         })
     }
 }

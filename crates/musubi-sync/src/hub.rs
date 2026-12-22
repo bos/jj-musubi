@@ -10,6 +10,7 @@ use musubi_core::hub::HubStorage;
 use musubi_core::hub::PushCheck;
 use musubi_core::message::Head;
 use musubi_core::message::OpEntry;
+use musubi_hub::store::Closure;
 use musubi_hub::store::HubStore;
 use musubi_jj::canonical::CanonicalError;
 use musubi_jj::objects::Backend;
@@ -48,6 +49,7 @@ impl HubAdapter {
 }
 
 impl HubStorage for HubAdapter {
+    type Checked = Closure;
     type Op = OpId;
     type Attachment = Attachment;
     type Error = anyhow::Error;
@@ -60,8 +62,8 @@ impl HubStorage for HubAdapter {
         }
     }
 
-    fn set_head(&mut self, seq: u64, head: &OpId) -> anyhow::Result<()> {
-        Ok(self.store.set_head(seq, head)?)
+    fn set_head(&mut self, seq: u64, checked: Closure) -> anyhow::Result<()> {
+        Ok(self.store.set_head(seq, checked)?)
     }
 
     fn store_ops(&mut self, ops: &[OpId], attachment: &Attachment) -> anyhow::Result<()> {
@@ -157,9 +159,9 @@ impl HubStorage for HubAdapter {
         Ok(Attachment::bundle(bundle))
     }
 
-    fn check_push(&self, op: &OpId) -> anyhow::Result<PushCheck> {
+    fn check_push(&self, op: &OpId) -> anyhow::Result<PushCheck<Closure>> {
         let closure = self.store.check_closure(op)?;
-        let missing = closure.missing;
+        let missing = closure.missing();
         if !missing.is_empty() {
             // The node hears only that the push can't be taken (`Incomplete`).
             let shown: Vec<&str> = missing.iter().take(5).map(String::as_str).collect();
@@ -170,8 +172,8 @@ impl HubStorage for HubAdapter {
                 shown.join(", ")
             );
             Ok(PushCheck::Incomplete)
-        } else if closure.reaches_head {
-            Ok(PushCheck::Extends)
+        } else if closure.reaches_head() {
+            Ok(PushCheck::Extends(closure))
         } else {
             Ok(PushCheck::Divergent)
         }

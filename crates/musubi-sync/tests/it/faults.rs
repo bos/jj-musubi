@@ -2364,7 +2364,7 @@ fn check_head(hub: &HubService, before: &Head<OpId>) {
         );
     }
     assert!(
-        adapter.check_push(&head).unwrap() == PushCheck::Extends,
+        matches!(adapter.check_push(&head).unwrap(), PushCheck::Extends(_)),
         "the head's closure is incomplete"
     );
 }

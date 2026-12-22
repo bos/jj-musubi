@@ -129,6 +129,7 @@ impl FakeHub {
 }
 
 impl HubStorage for FakeHub {
+    type Checked = Op;
     type Op = Op;
     /// Object ids carried by object transfers; empty otherwise.
     type Attachment = Vec<Obj>;
@@ -141,9 +142,9 @@ impl HubStorage for FakeHub {
         }
     }
 
-    fn set_head(&mut self, seq: u64, head: &Op) -> Result<(), Infallible> {
+    fn set_head(&mut self, seq: u64, head: Op) -> Result<(), Infallible> {
         self.seq = seq;
-        self.head = *head;
+        self.head = head;
         Ok(())
     }
 
@@ -187,11 +188,11 @@ impl HubStorage for FakeHub {
             .collect())
     }
 
-    fn check_push(&self, op: &Op) -> Result<PushCheck, Infallible> {
+    fn check_push(&self, op: &Op) -> Result<PushCheck<Op>, Infallible> {
         Ok(if !self.closed(*op) {
             PushCheck::Incomplete
         } else if self.univ.borrow().is_ancestor(self.head, *op) {
-            PushCheck::Extends
+            PushCheck::Extends(*op)
         } else {
             PushCheck::Divergent
         })

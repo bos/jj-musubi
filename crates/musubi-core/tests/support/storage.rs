@@ -189,6 +189,7 @@ macro_rules! reads {
 }
 
 impl HubStorage for Fallible<FakeHub> {
+    type Checked = Op;
     type Op = Op;
     type Attachment = Vec<Obj>;
     type Error = StorageError;
@@ -199,12 +200,11 @@ impl HubStorage for Fallible<FakeHub> {
     reads! {
         ops_since(head: &Op, base: &Op) -> (Vec<OpEntry<Op>>, Vec<Obj>) = "hub.ops_since";
         objects_for(ops: &[Op], base: &Op, haves: &Vec<Obj>) -> Vec<Obj> = "hub.objects_for";
-        check_push(op: &Op) -> PushCheck = "hub.check_push";
+        check_push(op: &Op) -> PushCheck<Op> = "hub.check_push";
     }
 
-    fn set_head(&mut self, seq: u64, head: &Op) -> Result<(), StorageError> {
-        // HubStore appends before updating its in-memory head. Failures during that append or
-        // indexing need its real log/cache state, not an invented atomic commit.
+    fn set_head(&mut self, seq: u64, head: Op) -> Result<(), StorageError> {
+        // A partial append needs the real head log. Here a failed write leaves the head alone.
         self.enter("hub.set_head", false, false)?;
         infallible(self.inner.set_head(seq, head));
         Ok(())

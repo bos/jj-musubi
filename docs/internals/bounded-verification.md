@@ -81,9 +81,9 @@ import means everything offered was stored. This is a restriction on the operati
 not an assumption that filters failing executions. Missing-delta handling stays with the
 existing bundle and fault tests.
 
-For an ordinary push, `HubStore::set_head` appends the head log and computes accepted ids
-before changing its in-memory history. Errors there can leave log/index effects with the
-logical head unchanged. The harness abstracts those effects away, retries against the same
+`HubStore::set_head` appends the head log, then installs the ids gathered by `check_push`
+without another fallible read. A failed append can leave log effects with the logical
+head unchanged. The harness abstracts those effects away, retries against the same
 logical adapter, and proves nothing about reopening it, torn files, power loss, or recovery.
 It adds no hub durability requirement.
 
@@ -100,9 +100,9 @@ its own, made an assertion fail:
 
 | Mutation in `hub::Push::answer` | Failing assertion |
 | --- | --- |
-| Replace the incomplete-closure guard with `if false` | `self.closed(*head)` at the `set_head` boundary: an incomplete upload can reach acceptance. |
+| Replace the incomplete-closure guard with `if false` | `self.closed(head)` at the `set_head` boundary: an incomplete upload can reach acceptance. |
 | Replace `if *self.new == head` with `if false` | Accepted reply iff the hub holds the requested head: a retry of an accepted push is wrongly rejected. |
-| Remove `storage.set_head(seq + 1, self.new, self.dropped)?` | The reply's `(seq, head)` equals storage's: acceptance reports a head it never installed. |
+| Remove `storage.set_head(seq + 1, checked)?` | The reply's `(seq, head)` equals storage's: acceptance reports a head it never installed. |
 | Replace the same `set_head(...)?` with `let _ = set_head(...)` | The reply's `(seq, head)` equals storage's: a failed head write is wrongly reported as accepted. |
 
 Each mutant changed only the stated production expression or statement in an isolated

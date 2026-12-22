@@ -514,6 +514,7 @@ impl CanonicalStore {
         ops: &[CanonicalOp],
     ) -> Result<BTreeSet<CommitId>, CanonicalError> {
         let len = self.shared.root_commit_id.as_bytes().len();
+        let mut views = HashSet::new();
         let mut named: HashSet<Vec<u8>> = HashSet::new();
         let mut found = |id: &[u8]| {
             (id.len() == len).then(|| {
@@ -530,9 +531,9 @@ impl CanonicalStore {
             let malformed = || CanonicalError::MalformedOperation(id.0.hex());
             let view_id = ViewId::new(encoded_view_id(&op).ok_or_else(malformed)?.to_vec());
             encoded_op_commits(&op, &mut found).ok_or_else(malformed)?;
-            // The root view's file is implicit, like the root operation's, and it refers
-            // only to the root commit.
-            if is_root_view(&view_id) {
+            // Predecessors belong to each operation, but many operations can share
+            // one view. The implicit root view refers only to the root commit.
+            if is_root_view(&view_id) || !views.insert(view_id.clone()) {
                 continue;
             }
             let view = self.shared.view_bytes(&view_id)?;
@@ -1009,7 +1010,19 @@ mod tests {
         let mut expected = referenced_commits(&op, &view);
         assert_eq!(expected.len(), 18);
         expected.remove(&root_commit);
-        assert_eq!(store.required_commits(&[op_id]).unwrap(), expected);
+        assert_eq!(
+            store
+                .required_commits(std::slice::from_ref(&op_id))
+                .unwrap(),
+            expected
+        );
+
+        // A second operation can name more commits even if the view didn't change.
+        let mut next = operation(&op_id, op.view_id.clone());
+        next.commit_predecessors = Some(BTreeMap::from([(commit(18), vec![commit(19)])]));
+        let next_id = store.write_operation(&next).unwrap();
+        expected.extend([commit(18), commit(19)]);
+        assert_eq!(store.required_commits(&[op_id, next_id]).unwrap(), expected);
     }
 
     /// What a power cut can leave in the store is torn: a record cut short, or garbled. A

@@ -159,8 +159,7 @@ impl NodeRepo {
     }
 
     pub(super) fn publication_offered_origins(&self) -> Result<HashSet<OperationId>, NodeError> {
-        let offered = self.read_publication_offers()?;
-        let mut pending = offered;
+        let mut pending = self.read_publication_offers()?;
         let mut seen = HashSet::new();
         let mut origins = HashSet::new();
         while let Some(id) = pending.pop() {
@@ -169,8 +168,8 @@ impl NodeRepo {
             }
             // ancestors_until deliberately skips missing bodies for other callers. A gap
             // cannot establish that an operation was never offered, so read strictly here.
-            let operation = self.canonical.read_operation(&id)?;
-            origins.insert(self.canonical.original_id(&id)?);
+            let (operation, original) = self.canonical.read_operation_and_original(&id)?;
+            origins.insert(original);
             pending.extend(operation.parents.into_iter().map(CanonicalOp));
         }
         Ok(origins)

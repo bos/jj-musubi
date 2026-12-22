@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 #[cfg(test)]
 use std::sync::PoisonError;
 
@@ -87,7 +88,7 @@ const MIN_PER_WORKER: usize = 16;
 /// A view an import is to store, with the delta it came as, if any, and its base.
 struct Pending {
     id: ViewId,
-    contents: Vec<u8>,
+    contents: Arc<Vec<u8>>,
     delta: Option<Delta>,
 }
 
@@ -126,7 +127,7 @@ struct Batch {
 }
 
 impl Batch {
-    fn push_view(&mut self, id: ViewId, contents: Vec<u8>, delta: Option<Delta>) {
+    fn push_view(&mut self, id: ViewId, contents: Arc<Vec<u8>>, delta: Option<Delta>) {
         self.bytes += contents.len() + delta.as_ref().map_or(0, |delta| delta.bytes.len());
         self.by_id.insert(id.clone(), self.views.len());
         self.items.push(Item::View(self.views.len()));
@@ -165,7 +166,7 @@ impl CanonicalStore {
     /// by the time it reads an operation, so a view a parent has is not sent at all, and
     /// any other view goes as a delta against the first parent's: consecutive views
     /// usually differ in a few bookmarks, however large they are. A delta is between the two
-    /// views' normal forms (see `normal_view_bytes`), as the reader assumes when it
+    /// views' normal forms (see `normal_view`), as the reader assumes when it
     /// takes the view one delta made as the base of the next.
     pub fn export_operations(&self, ops: &[CanonicalOp], out: &Path) -> Result<(), CanonicalError> {
         self.export_with_parents(ops, out, |_, _| {})
@@ -185,8 +186,6 @@ impl CanonicalStore {
         // The views of the operations written so far, which are usually the next ones'
         // parents.
         let mut views: HashMap<OperationId, ViewId> = HashMap::new();
-        // The last view a delta went to, in normal form: usually the next delta's base.
-        let mut last: Option<(ViewId, Vec<u8>)> = None;
         for id in ops {
             let encoded = self.operation_bytes(id)?;
             let view_id = encoded_view_id(&encoded)
@@ -217,23 +216,18 @@ impl CanonicalStore {
                     Some(base) if stored.is_some() => {
                         let delta = stored.expect("matched");
                         writer.view_delta_made(view.as_bytes(), base.as_bytes(), &delta)?;
-                        last = None;
                     }
                     Some(base) => {
-                        let base_bytes = match last.take() {
-                            Some((last_id, bytes)) if last_id == *base => bytes,
-                            _ => self.normal_view_bytes(base)?,
-                        };
-                        let view_bytes = self.normal_view_bytes(view)?;
+                        let base_bytes = self.shared.view_bytes(base)?;
+                        let view_bytes = self.shared.view_bytes(view)?;
                         writer.view_delta(
                             view.as_bytes(),
                             base.as_bytes(),
                             &base_bytes,
                             &view_bytes,
                         )?;
-                        last = Some((view.clone(), view_bytes));
                     }
-                    None => writer.view(view.as_bytes(), &self.view_bytes(view)?)?,
+                    None => writer.view(view.as_bytes(), &self.shared.view_bytes(view)?)?,
                 }
             }
             writer.operation(id.0.as_bytes(), &encoded)?;
@@ -249,16 +243,16 @@ impl CanonicalStore {
     pub fn import_operations(&self, bundle_path: &Path) -> Result<Vec<Imported>, CanonicalError> {
         let mut ops = vec![];
         let mut batch = Batch::default();
-        // The last view a delta made, in normal form (see `normal_view_bytes`): usually the
+        // The last view a delta made, as received, even across batches. Usually the
         // next delta's base, since consecutive operations' views go as deltas against each
         // other.
-        let mut last: Option<(ViewId, Vec<u8>)> = None;
+        let mut last: Option<(ViewId, Arc<Vec<u8>>)> = None;
         bundle::read(bundle_path, |record| {
             match record {
                 Record::View { id, contents } => {
                     let id = ViewId::new(id);
                     if !self.has_view(&id) && batch.view(&id).is_none() {
-                        batch.push_view(id, contents, None);
+                        batch.push_view(id, Arc::new(contents), None);
                     }
                 }
                 Record::ViewDelta { id, base, delta } => {
@@ -272,7 +266,7 @@ impl CanonicalStore {
                             _ => match in_batch {
                                 Some(at) => (batch.views[at].contents.clone(), Applied::Batch(at)),
                                 None if self.has_view(&base) => {
-                                    (self.normal_view_bytes(&base)?, Applied::Stored)
+                                    (self.shared.view_bytes(&base)?, Applied::Stored)
                                 }
                                 None => {
                                     return Err(CanonicalError::MissingDeltaBase {
@@ -282,7 +276,7 @@ impl CanonicalStore {
                                 }
                             },
                         };
-                        let contents = bundle::apply_view_delta(&base_contents, &delta)?;
+                        let contents = Arc::new(bundle::apply_view_delta(&base_contents, &delta)?);
                         last = Some((id.clone(), contents.clone()));
                         let delta = Delta {
                             base,
@@ -324,7 +318,7 @@ impl CanonicalStore {
             .views
             .iter()
             .zip(&normal)
-            .map(|(view, normal)| view.contents == *normal)
+            .map(|(view, normal)| *view.contents == *normal)
             .collect();
         // The operations to store, each once: not those stored already.
         let mut seen = HashSet::new();
@@ -362,11 +356,7 @@ impl CanonicalStore {
                 for (item, parents) in batch.items.iter().zip(&stored) {
                     match item {
                         Item::View(index) => {
-                            let Pending {
-                                id,
-                                contents,
-                                delta,
-                            } = &batch.views[*index];
+                            let Pending { id, delta, .. } = &batch.views[*index];
                             let normal = &normal[*index];
                             // The delta made the bytes received from those of its base it was
                             // applied to. Stored, it makes, from the bytes the log holds for the
@@ -378,7 +368,7 @@ impl CanonicalStore {
                             let delta = delta
                                 .as_ref()
                                 .filter(|delta| {
-                                    normal == contents
+                                    normal_form[*index]
                                         && match delta.applied_to {
                                             Applied::Stored => true,
                                             Applied::Batch(at) => in_normal_form(at),
@@ -435,11 +425,5 @@ impl CanonicalStore {
             ),
         })?;
         Ok(normal)
-    }
-
-    /// A stored view in normal form (see `normal_view`), which is how the store holds
-    /// it.
-    fn normal_view_bytes(&self, id: &ViewId) -> Result<Vec<u8>, CanonicalError> {
-        self.view_bytes(id)
     }
 }

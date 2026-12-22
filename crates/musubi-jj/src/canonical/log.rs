@@ -17,7 +17,7 @@
 //! | 4 view delta | `id delta`, against the view before it in the log, as [`bundle::view_delta`] makes it |
 //!
 //! Ids are 64 bytes, as jj's simple op store makes them, and views are in normal form (see
-//! `CanonicalStore::normal_view_bytes`). A delta's base is implicit, since it is always
+//! `CanonicalStore::view_bytes`). A delta's base is implicit, since it is always
 //! the view before it in the log.
 //!
 //! Records are appended under a lock file, so that the daemon and a command can both
@@ -343,9 +343,8 @@ impl Log {
         }
     }
 
-    fn remember(&self, id: &ViewId, contents: Vec<u8>) {
-        *self.recent.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some((id.clone(), Arc::new(contents)));
+    fn remember(&self, id: &ViewId, contents: Arc<Vec<u8>>) {
+        *self.recent.lock().unwrap_or_else(PoisonError::into_inner) = Some((id.clone(), contents));
     }
 
     fn read(&self, span: Span) -> io::Result<Vec<u8>> {
@@ -388,7 +387,7 @@ impl Log {
     }
 
     /// A view in normal form, if the log has it.
-    pub fn view(&self, id: &ViewId) -> io::Result<Option<Vec<u8>>> {
+    pub fn view(&self, id: &ViewId) -> io::Result<Option<Arc<Vec<u8>>>> {
         let index = self.index_having(|index| index.views.contains_key(id))?;
         if !index.views.contains_key(id) {
             return Ok(None);
@@ -398,19 +397,26 @@ impl Log {
 
     /// Rebuilds a view the index has, from the nearest whole view before it, or from the
     /// view rebuilt last.
-    fn rebuild(&self, index: &Index, id: &ViewId) -> io::Result<Vec<u8>> {
+    fn rebuild(&self, index: &Index, id: &ViewId) -> io::Result<Arc<Vec<u8>>> {
         let recent = self
             .recent
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        let apply = |base: &[u8], delta| {
+            bundle::apply_view_delta(base, &self.read(delta)?)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+        };
         let mut deltas = vec![];
         let mut at = id;
         let mut contents = loop {
             if let Some((recent_id, bytes)) = &recent
                 && recent_id == at
             {
-                break bytes.to_vec();
+                let Some(delta) = deltas.pop() else {
+                    return Ok(bytes.clone());
+                };
+                break apply(bytes, delta)?;
             }
             let entry = &index.views[at];
             match &entry.base {
@@ -422,9 +428,9 @@ impl Log {
             }
         };
         for delta in deltas.into_iter().rev() {
-            contents = bundle::apply_view_delta(&contents, &self.read(delta)?)
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+            contents = apply(&contents, delta)?;
         }
+        let contents = Arc::new(contents);
         self.remember(id, contents.clone());
         Ok(contents)
     }
@@ -550,7 +556,7 @@ impl Appender<'_> {
             }
         }
         // The base of the next delta.
-        self.log.remember(id, contents.to_vec());
+        self.log.remember(id, Arc::new(contents.to_vec()));
         Ok(true)
     }
 }
@@ -677,6 +683,7 @@ mod tests {
     fn read(log: &Log, record: &Written) -> Option<Vec<u8>> {
         let read = if record.view {
             log.view(&ViewId::from_bytes(&record.id))
+                .map(|v| v.map(|bytes| bytes.to_vec()))
         } else {
             log.operation(&OperationId::from_bytes(&record.id))
         };

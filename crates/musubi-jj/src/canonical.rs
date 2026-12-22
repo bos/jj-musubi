@@ -169,7 +169,7 @@ impl Shared {
             .ok_or_else(|| Self::not_found("operation", id.hex()).into())
     }
 
-    fn view_bytes(&self, id: &ViewId) -> Result<Vec<u8>, CanonicalError> {
+    fn view_bytes(&self, id: &ViewId) -> Result<Arc<Vec<u8>>, CanonicalError> {
         self.log
             .view(id)
             .map_err(self.log_err())?
@@ -468,8 +468,8 @@ impl CanonicalStore {
             let read = self.read_view(&id).map(|view| blake2b_hash(&view));
             judge(&mut torn, "view", &id.hex(), id.as_bytes(), read)?;
             // Deltas sent on, and those stored as they came, are against the normal form.
-            if let Ok(bytes) = self.view_bytes(&id)
-                && normal_view(&bytes).is_none_or(|normal| normal != bytes)
+            if let Ok(bytes) = self.shared.view_bytes(&id)
+                && normal_view(&bytes).is_none_or(|normal| normal != *bytes)
             {
                 torn.push(format!("view {} isn't in normal form", id.hex()));
             }
@@ -498,7 +498,7 @@ impl CanonicalStore {
     /// The encoded view, in normal form (see `normal_view`). Not defined for the root
     /// view, which every store has implicitly.
     pub fn view_bytes(&self, id: &ViewId) -> Result<Vec<u8>, CanonicalError> {
-        self.shared.view_bytes(id)
+        Ok(self.shared.view_bytes(id)?.to_vec())
     }
 
     /// Every commit the stored operations `ops` require but the backend's root commit, which
@@ -535,7 +535,7 @@ impl CanonicalStore {
             if is_root_view(&view_id) {
                 continue;
             }
-            let view = self.view_bytes(&view_id)?;
+            let view = self.shared.view_bytes(&view_id)?;
             encoded_view_commits(&view, &mut found)
                 .ok_or_else(|| CanonicalError::MalformedView(view_id.hex()))?;
         }

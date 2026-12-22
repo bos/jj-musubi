@@ -684,8 +684,7 @@ def publicationReply (j : Json) : Except String Json := do
   let view ← getNats j "view"
   let limits : Publication.Limits := ⟨← getNat j "maxFiles", ← getNat j "maxBytes"⟩
   let size := fun o => sizes[o]?.getD 0
-  let before := Publication.charged cs known operations
-  let beforeBytes := Publication.chargedBytes cs known operations size
+  let (before, beforeBytes) := Publication.charge cs known operations size
   let heads ← getNats j "heads"
   let expected ← getNats j "expectedHeads"
   let context ← getNats j "context"
@@ -708,8 +707,7 @@ def publicationReply (j : Json) : Except String Json := do
     let context ← getNats actualJson "context"
     let operations ← actualOps.toList.mapM decodeOperation
     pure ({ heads, view, context, operations } : Publication.State)
-  let after := Publication.charged cs known afterState.operations
-  let afterBytes := Publication.chargedBytes cs known afterState.operations size
+  let (after, afterBytes) := Publication.charge cs known afterState.operations size
   let encodeFile (f : Publication.File) := Json.mkObj [
     ("path", toJson f.path), ("object", toJson f.object)]
   return Json.mkObj [

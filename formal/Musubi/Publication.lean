@@ -91,10 +91,11 @@ def charged (cs : Commits) (known : List Nat) (ops : List Operation) : List File
 
 /-- A new path to content a free parent or prior had where this commit no longer does costs a
 path but no bytes. File versions shared by several paths or snapshots occupy bytes once. -/
-def chargedBytes (cs : Commits) (known : List Nat) (ops : List Operation) (size : Nat → Nat) :
-    Nat :=
-  bytes size (freeObjects (graph cs ops) (freeCommits cs known ops) (pending cs known ops))
-    (charged cs known ops)
+def charge (cs : Commits) (known : List Nat) (ops : List Operation) (size : Nat → Nat) :
+    List File × Nat :=
+  let files := charged cs known ops
+  let free := freeObjects (graph cs ops) (freeCommits cs known ops) (pending cs known ops)
+  (files, bytes size free files)
 
 structure Plan where
   /-- Immutable operation identities, accepted basis and all applicable limits. -/

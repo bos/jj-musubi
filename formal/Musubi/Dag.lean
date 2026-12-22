@@ -20,6 +20,30 @@ def ParLt (par : Nat → List Nat) : Prop := ∀ y p, p ∈ par y → p < y
 def maxSet (par : Nat → List Nat) (S : OSet) : OSet :=
   fun x => S x ∧ ∀ y, S y → Anc par x y → x = y
 
+/-- The maximal operations in a list, in their original order. -/
+def maximalOps (isAnc : Nat → Nat → Bool) (ops : List Nat) : List Nat :=
+  ops.filter fun x => ops.all fun y => x == y || !isAnc x y
+
+theorem mem_maximalOps {par : Nat → List Nat} {isAnc : Nat → Nat → Bool}
+    (hAnc : ∀ x y, isAnc x y = true ↔ Anc par x y) {ops : List Nat} {x : Nat} :
+    x ∈ maximalOps isAnc ops ↔ maxSet par (· ∈ ops) x := by
+  simp only [maximalOps, maxSet, List.mem_filter, List.all_eq_true, Bool.or_eq_true,
+    beq_iff_eq, Bool.not_eq_true']
+  constructor
+  · rintro ⟨hx, hall⟩
+    refine ⟨hx, fun y hy hxy => ?_⟩
+    rcases hall y hy with h | h
+    · exact h
+    · rw [← Bool.not_eq_true, hAnc] at h
+      exact absurd hxy h
+  · rintro ⟨hx, hall⟩
+    refine ⟨hx, fun y hy => ?_⟩
+    by_cases hxy : Anc par x y
+    · exact Or.inl (hall y hy hxy)
+    · right
+      rw [← Bool.not_eq_true, hAnc]
+      exact hxy
+
 namespace Anc
 
 variable {par : Nat → List Nat}

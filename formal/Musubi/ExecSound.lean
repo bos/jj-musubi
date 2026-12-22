@@ -210,21 +210,7 @@ theorem ancB_iff {par : Nat → List Nat} (hlt : ParLt par) {a x : Nat} :
 theorem setP_maxL {par : Nat → List Nat} (hlt : ParLt par) (T : List Nat) :
     setP (maxL par T) = maxSet par (setP T) := by
   funext x
-  apply propext
-  unfold maxL maxSet setP
-  simp only [List.mem_filter, List.all_eq_true, Bool.or_eq_true, Bool.not_eq_true',
-    beq_iff_eq]
-  constructor
-  · rintro ⟨hx, hall⟩
-    refine ⟨hx, fun y hy hA => ?_⟩
-    rcases hall y hy with h | h
-    · rw [← Bool.not_eq_true, ancB_iff hlt] at h; exact absurd hA h
-    · exact h
-  · rintro ⟨hx, hall⟩
-    refine ⟨hx, fun y hy => ?_⟩
-    by_cases hA : Anc par x y
-    · exact Or.inr (hall y hy hA)
-    · left; rw [← Bool.not_eq_true, ancB_iff hlt]; exact hA
+  exact propext (mem_maximalOps (fun _ _ => ancB_iff hlt))
 
 theorem closedB_iff {es : EState} (hlt : ParLt es.parF) {d : Nat} :
     es.closedB d = true ↔ ClosedAt (abs es) d := by

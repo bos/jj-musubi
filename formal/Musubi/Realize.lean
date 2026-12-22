@@ -1400,23 +1400,12 @@ theorem ancB_complete {par : Nat → List Nat} (hlt : ParLt par) {x y : Nat} (h 
 
 /-- The operations of `hs` below no other, each once. -/
 def maxE (par : Nat → List Nat) (hs : List Nat) : List Nat :=
-  (hs.filter fun x => hs.all fun y => x == y || !ancB par x y y).eraseDups
+  (maximalOps (fun x y => ancB par x y y) hs).eraseDups
 
 theorem mem_maxE {par : Nat → List Nat} (hlt : ParLt par) {hs : List Nat} {x : Nat} :
     x ∈ maxE par hs ↔ Max par hs x := by
-  simp only [maxE, List.mem_eraseDups, List.mem_filter, List.all_eq_true, Bool.or_eq_true,
-    beq_iff_eq, Bool.not_eq_true']
-  constructor
-  · rintro ⟨hx, hall⟩
-    refine ⟨hx, fun y hy hxy => ?_⟩
-    rcases hall y hy with e | hn
-    · exact e
-    · rw [ancB_complete hlt hxy (Nat.le_refl _)] at hn; cases hn
-  · rintro ⟨hx, hm⟩
-    refine ⟨hx, fun y hy => ?_⟩
-    cases h : ancB par x y y with
-    | false => exact Or.inr rfl
-    | true => exact Or.inl (hm y hy (ancB_sound h))
+  rw [maxE, List.mem_eraseDups]
+  exact mem_maximalOps (fun _ _ => ⟨ancB_sound, fun h => ancB_complete hlt h (Nat.le_refl _)⟩)
 
 /-- What jj shows once the realization `r` is published beside the op heads `heads`: its merge of
 these operations. -/

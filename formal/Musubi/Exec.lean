@@ -182,7 +182,7 @@ def ancB (par : Nat → List Nat) (a x : Nat) : Bool := (ancL par x).contains a
 
 /-- `max(T)`. -/
 def maxL (par : Nat → List Nat) (T : List Nat) : List Nat :=
-  T.filter (fun x => T.all (fun y => !(ancB par x y) || x == y))
+  maximalOps (ancB par) T
 
 /-! ## Message matching -/
 

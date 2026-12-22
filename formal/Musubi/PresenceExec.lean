@@ -116,30 +116,19 @@ theorem presentB_iff (ho : orderedB ops = true) (x k : Nat) :
 
 /-- `k`'s latest work in `anc*(x)` that no forget saw. -/
 def latestB (x k : Nat) : List Nat :=
-  let u := (List.range (x + 1)).filter fun w => uncovB ops x k w
-  u.filter fun c => u.all fun c' => !ancB ops c c' || c' == c
+  maximalOps (ancB ops) ((List.range (x + 1)).filter fun w => uncovB ops x k w)
 
 theorem mem_latestB (ho : orderedB ops = true) (x k c : Nat) :
     c ∈ latestB ops x k ↔ (hist ops).UMax x k c := by
   have bound : ∀ w, (hist ops).Uncov x k w → w < x + 1 :=
     fun w hu => Nat.lt_succ_of_le (hu.1.le (parLt ops ho))
-  simp only [latestB, List.mem_filter, List.mem_range, List.all_eq_true, Bool.or_eq_true,
-    Bool.not_eq_true', beq_iff_eq, uncovB_iff ops ho]
+  simp only [latestB, mem_maximalOps (ancB_iff ops ho), maxSet, List.mem_filter,
+    List.mem_range, uncovB_iff ops ho]
   constructor
-  · rintro ⟨⟨-, hu⟩, hall⟩
-    refine ⟨hu, fun c' hc' hcc' => ?_⟩
-    rcases hall c' ⟨bound c' hc', hc'⟩ with h | h
-    · rw [← Bool.not_eq_true, ancB_iff ops ho] at h
-      exact absurd hcc' h
-    · exact h
+  · rintro ⟨⟨-, hu⟩, hmax⟩
+    exact ⟨hu, fun c' hc' hcc' => (hmax c' ⟨bound c' hc', hc'⟩ hcc').symm⟩
   · rintro ⟨hu, hmax⟩
-    refine ⟨⟨bound c hu, hu⟩, fun c' ⟨_, hc'⟩ => ?_⟩
-    by_cases hcc' : Anc (par ops) c c'
-    · exact Or.inr (hmax c' hc' hcc')
-    · left
-      cases e : ancB ops c c'
-      · rfl
-      · exact absurd ((ancB_iff ops ho c c').1 e) hcc'
+    exact ⟨⟨bound c hu, hu⟩, fun c' ⟨_, hc'⟩ hcc' => (hmax c' hc' hcc').symm⟩
 
 /-! ## Names (`Identity.lean`) -/
 
@@ -190,31 +179,21 @@ theorem maxList_none : ∀ {ns : List Nat}, maxList ns = none → ns = []
 
 /-- `k`'s latest name records in `anc*(x)`. -/
 def latestRecsB (x k : Nat) : List Nat :=
-  let r := (List.range (x + 1)).filter fun m => ancB ops m x && (namedB ops m k).isSome
-  r.filter fun m => r.all fun m' => !ancB ops m m' || m' == m
+  maximalOps (ancB ops)
+    ((List.range (x + 1)).filter fun m => ancB ops m x && (namedB ops m k).isSome)
 
 theorem mem_latestRecsB (ho : orderedB ops = true) (x k m : Nat) :
     m ∈ latestRecsB ops x k ↔ (nhist ops).LatestRec x k m := by
   have bound : ∀ m, Anc (par ops) m x → m < x + 1 :=
     fun m hm => Nat.lt_succ_of_le (hm.le (parLt ops ho))
-  simp only [latestRecsB, List.mem_filter, List.mem_range, List.all_eq_true, Bool.or_eq_true,
-    Bool.not_eq_true', beq_iff_eq, Bool.and_eq_true, ancB_iff ops ho]
+  simp only [latestRecsB, mem_maximalOps (ancB_iff ops ho), maxSet, List.mem_filter,
+    List.mem_range, Bool.and_eq_true, ancB_iff ops ho]
   show _ ↔ Anc (par ops) m x ∧ (namedB ops m k).isSome ∧ _
   constructor
-  · rintro ⟨⟨-, hm, hr⟩, hall⟩
-    refine ⟨hm, hr, fun m' hm' hr' hmm' => ?_⟩
-    rcases hall m' ⟨bound m' hm', hm', hr'⟩ with h | h
-    · rw [← Bool.not_eq_true, ancB_iff ops ho] at h
-      exact absurd hmm' h
-    · exact h
+  · rintro ⟨⟨-, hm, hr⟩, hmax⟩
+    exact ⟨hm, hr, fun m' hm' hr' hmm' => (hmax m' ⟨bound m' hm', hm', hr'⟩ hmm').symm⟩
   · rintro ⟨hm, hr, hmax⟩
-    refine ⟨⟨bound m hm, hm, hr⟩, fun m' ⟨_, hm', hr'⟩ => ?_⟩
-    by_cases hmm' : Anc (par ops) m m'
-    · exact Or.inr (hmax m' hm' hr' hmm')
-    · left
-      cases e : ancB ops m m'
-      · rfl
-      · exact absurd ((ancB_iff ops ho m m').1 e) hmm'
+    exact ⟨⟨bound m hm, hm, hr⟩, fun m' ⟨_, hm', hr'⟩ hmm' => (hmax m' hm' hr' hmm').symm⟩
 
 /-- `k`'s name at `x`: the greatest its latest records there give; none where it has recorded
 none, and its name is the one its key embeds. -/

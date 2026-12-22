@@ -118,6 +118,20 @@ starting the hub:
 jj config set --user musubi.hub-dir '~/data/musubi-hub'
 ```
 
+To run an additional hub in the foreground, use `musubi hub --dir <directory>`. The usual
+ssh command still reaches the default hub. `musubi hub install --dir <directory>` replaces
+the installed service and directs ordinary ssh connections to that directory. Commands on
+this machine can still have a different default for `--hub`.
+
+To reach both hubs from one machine, use separate ssh accounts. For example, log in to
+`second@devbox`, set `musubi.hub-dir` there as above and run `musubi hub` without `--dir`.
+On the other machine use `--hub second@devbox` for the second hub. Each account can then
+use the usual key setup. Two aliases for the same account use the same key.
+
+If a machine with a jj-musubi key needs only the additional hub on that account, set its
+[ssh key command](../reference/configuration.md#ssh) before sharing. Changing this command
+redirects **every repo** using that key on that account.
+
 ## Share a repo
 
 In your repo on one machine, create a jj-musubi hive from it:

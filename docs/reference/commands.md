@@ -176,8 +176,8 @@ the command, and the repo goes on syncing.
 
 | Command | Use it to |
 | --- | --- |
-| `hub` | Run a hub, in the foreground. `--dir` chooses its directory, and `--advertise` the host name it tells other machines to use. |
-| `hub install` | Start the hub now and at login, or at boot with `--at-boot`, as your user. Boot installation uses sudo; run the command without sudo. On illumos it starts at boot either way; installing it uses pfexec and the Service Management rights profile (see [illumos](../guides/setup.md#illumos)). Accepts the same flags as `hub`. macOS, Linux and illumos only. |
+| `hub` | Run a hub in the foreground. `--advertise` sets the host name in the commands it prints. With `--dir`, it prints the [ssh key command](configuration.md#ssh) for that directory instead. |
+| `hub install` | Start the hub now and at login, or at boot with `--at-boot`, as your user. Boot installation uses sudo; run the command without sudo. On illumos it starts at boot either way; installing it uses pfexec and the Service Management rights profile (see [illumos](../guides/setup.md#illumos)). Accepts the same flags as `hub`. Here `--dir` replaces any earlier installation and directs ordinary ssh connections to this directory. The local default for `--hub` can differ. macOS, Linux and illumos only. |
 | `hub uninstall` | Stop the hub and remove its login or boot service. Removing a boot service uses sudo; on illumos, removing the hub's SMF service uses pfexec. |
 | `hub rename <hive> <new-name>` | Rename a hive. |
 | `hub remove <hive>` | Remove a hive from the hub. Each machine's copy leaves it as it hears. `--immediately` clears the hive's history from the hub before reporting success. `rm` is an alias. |

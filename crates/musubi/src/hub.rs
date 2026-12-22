@@ -120,15 +120,13 @@ fn socket_for(dir: &Path) -> anyhow::Result<Socket> {
     Ok(socket)
 }
 
-/// What to run to share a repository through the hub serving `dir`, on other machines and
-/// on this one.
-fn instructions(settings: &HubSettings, dir: &Path) -> anyhow::Result<String> {
-    // What other machines pass as --hub: the name they ssh to this machine by.
-    let public = match &settings.advertise {
-        Some(host) => host.clone(),
-        None => whoami::hostname().unwrap_or_else(|_| "localhost".to_owned()),
-    };
-    // And what this one passes, which commands here leave out if it is the default.
+/// How to reach the hub here and over ssh. Only the default server sets the directory
+/// used by an unqualified `musubi hub connect`.
+fn instructions(
+    settings: &HubSettings,
+    dir: &Path,
+    default_server: bool,
+) -> anyhow::Result<String> {
     let local = dir.display().to_string();
     let default_here = config::UserState::load()?
         .default_hub()?
@@ -139,15 +137,34 @@ fn instructions(settings: &HubSettings, dir: &Path) -> anyhow::Result<String> {
                     && fs::canonicalize(&hub)
                         .is_ok_and(|hub| fs::canonicalize(dir).is_ok_and(|dir| dir == hub)))
         });
-    let mut text = format!(
-        "To share a repository:               musubi create --hub {public}\n\
-         To add another machine's copy of it: musubi join --hub {public}\n\
-         To make a new copy of a hive:        musubi clone <name> [<dir>] --hub {public}\n\
-         Other machines reach this hub over ssh: use the name they ssh to this machine by, if \
-         it isn't {public}.\n"
-    );
+    let mut text = if default_server {
+        // What other machines pass as --hub: the name they ssh to this machine by.
+        let public = match &settings.advertise {
+            Some(host) => host.clone(),
+            None => whoami::hostname().unwrap_or_else(|_| "localhost".to_owned()),
+        };
+        format!(
+            "To share a repository:               musubi create --hub {public}\n\
+             To add another machine's copy of it: musubi join --hub {public}\n\
+             To make a new copy of a hive:        musubi clone <name> [<dir>] --hub {public}\n\
+             Other machines reach this hub over ssh: use the name they ssh to this machine by, if \
+             it isn't {public}.\n"
+        )
+    } else if !crate::ui::can_quote(&local) {
+        "For ssh access, use a simple directory name without line breaks or shell expansions.\n"
+            .to_owned()
+    } else {
+        // The shell reads the path after sshd reads the double-quoted key option.
+        let path = crate::ui::shell_word(&local).replace('"', r#"\""#);
+        format!(
+            "For ssh access, use `command=\"musubi hub connect --dir {path}\"` in ~/.ssh/authorized_keys.\n\
+             This sends every connection with that key on this account to this hub.\n"
+        )
+    };
     if default_here {
         text.push_str("On this machine, leave out --hub.\n");
+    } else if !crate::ui::can_quote(&local) {
+        text.push_str("On this machine, pass the directory literally to --hub.\n");
     } else {
         writeln!(
             text,
@@ -222,7 +239,7 @@ pub fn serve(ui: &Ui, args: ServeArgs) -> anyhow::Result<()> {
     // Whoever reads stdout may have stopped already; the hub serves all the same.
     writeln!(ui.stdout(), "{greeting}").ok();
     config::UserState::save_default_hub(&dir.display().to_string())?;
-    let instructions = instructions(&settings, &dir)?;
+    let instructions = instructions(&settings, &dir, default)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -355,7 +372,7 @@ pub fn install(ui: &Ui, args: ServeArgs, at_boot: bool) -> anyhow::Result<()> {
         "The hub serves {}, and runs {when} from now on, through {described}.",
         dir.display()
     )?;
-    out.write_all(instructions(&settings, &dir)?.as_bytes())?;
+    out.write_all(instructions(&settings, &dir, true)?.as_bytes())?;
     if cfg!(target_os = "linux") && !at_boot {
         writeln!(
             ui.hint(),

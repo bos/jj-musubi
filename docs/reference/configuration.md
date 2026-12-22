@@ -107,7 +107,13 @@ using it, including through symbolic links.
 If changing the hub's non-interactive `PATH` isn't practical, use the executable's absolute
 path in its `~/.ssh/authorized_keys` entry:
 `command="/opt/musubi/bin/musubi hub connect"`.
-For a hub serving another directory, add `--dir <dir>` to that command.
+
+A new machine automatically sets up its key for the default hub. To use a hub started with
+`--dir`, put the machine's `hub_key.pub` in `~/.ssh/authorized_keys` on the hub's machine
+with `restrict,` and the complete `command="…"` option the hub prints, before sharing a
+repo. Keep only one entry for that key. It selects the hub for all the machine's repos
+using that account. For a new machine that needs both hubs, see
+[Start the hub](../guides/setup.md#start-the-hub) for setup with two accounts.
 
 If `hub_key.pub` is missing or empty, jj-musubi recreates it from the private key with
 `ssh-keygen`. If that fails, check the reported permissions or passphrase error. For a

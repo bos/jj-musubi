@@ -76,16 +76,17 @@ ssh devbox musubi --version
 
 If ssh fails or waits for input, fix that first. The daemon never prompts and uses jj-musubi's
 own key with your `~/.ssh/config`; a successful interactive login alone doesn't establish
-that it can connect. If its key is refused, run `musubi join --hub devbox` interactively in
-the affected copy to authorize it again.
+that it can connect. If its key is refused for the default hub, run `musubi join --hub
+devbox` interactively in the affected copy to authorize it again. For a hub started with
+`--dir`, restore the [ssh key command](reference/configuration.md#ssh) it prints first.
+Automatic authorization connects to the default hub.
 
 If ssh can't find `musubi`, add its directory to `PATH` in `~/.zshenv` or `~/.bashrc`
 before any early return for non-interactive shells. Alternatively, set the absolute
 [SSH command path](reference/configuration.md#ssh).
 
 On the hub's machine, check that `musubi hub` is running and inspect its
-[log](reference/configuration.md#logging). If it serves with `--dir`, its entry in
-`~/.ssh/authorized_keys` needs `command="musubi hub connect --dir <dir>"` too.
+[log](reference/configuration.md#logging).
 For a hub that stops at logout or reboot, see
 [service setup](guides/setup.md#keep-the-hub-running).
 

@@ -381,8 +381,8 @@ impl Hub {
         });
         let mut hub = Self {
             child,
+            url: dir.display().to_string(),
             dir,
-            url: String::new(),
             greeting: String::new(),
             printed: vec![],
         };
@@ -397,9 +397,6 @@ impl Hub {
             let line = rx
                 .recv_timeout(left)
                 .unwrap_or_else(|_| panic!("the hub did not start serving:\n{}", logs.dump()));
-            if line.starts_with("To share a repository:") {
-                hub.url = hub.dir.display().to_string();
-            }
             hub.printed.push(line.trim_end().to_owned());
         }
         hub.greeting.clone_from(&hub.printed[0]);
@@ -578,7 +575,7 @@ fn a_hub_restarts_in_its_directory_and_keeps_its_advertised_name() {
     let dir = env.root().join("my-hub");
     machine.jj(&["config", "set", "--user", "musubi.hub-dir", "~/other-hub"]);
     fs::create_dir(&dir).unwrap();
-    let alias = env.root().join("hub-link");
+    let alias = env.root().join("hub \"link\"");
     std::os::unix::fs::symlink(&dir, &alias).unwrap();
     let mut command = machine.program(musubi());
     command.args([
@@ -589,6 +586,12 @@ fn a_hub_restarts_in_its_directory_and_keeps_its_advertised_name() {
         "hub.example",
     ]);
     let mut hub = Hub::spawn(&env, &mut logs, "first", command, dir.clone());
+    // An unqualified ssh relay doesn't select a hub started with --dir.
+    insta::assert_snapshot!(hub.printed[1..].join("\n"), @r#"
+    For ssh access, use `command="musubi hub connect --dir '$ROOT/hub \"link\"'"` in ~/.ssh/authorized_keys.
+    This sends every connection with that key on this account to this hub.
+    On this machine, leave out --hub.
+    "#);
     let err = musubi_fails(
         &env,
         &logs,

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A hub started with `--dir` prints the ssh command for its directory. The usual ssh
+  command connects to the default hub.
+
 - Recovery commands after an interrupted first sync or an accidental history upload name
   the original hub. Previously, following the hint could remove a hive with the same name
   on a different hub. `--ssh-hub devbox` selects ssh even beside a local hub named `devbox`.

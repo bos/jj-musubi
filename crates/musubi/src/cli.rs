@@ -59,9 +59,9 @@ pub enum Command {
     /// directory, to other machines over ssh.
     ///
     /// Runs until stopped, logging what it does. The first time, it creates the directory.
-    /// If this machine has no default hub yet, it becomes it. It prints the commands other
-    /// machines run to share a repository through it, and says whether commands on this
-    /// machine can leave out --hub.
+    /// If this machine has no default hub yet, it becomes it. With --dir, other machines
+    /// need an ssh key configured to run `musubi hub connect --dir <directory>`. Without
+    /// --dir, it prints the commands other machines run to share a repository through it.
     #[command(args_conflicts_with_subcommands = true)]
     Hub {
         #[command(subcommand)]
@@ -446,7 +446,7 @@ pub struct HubArgs {
     /// ~/.local/share/musubi/hub].
     #[arg(short, long, value_hint = ValueHint::DirPath)]
     pub dir: Option<PathBuf>,
-    /// The host name other machines ssh to this one by, for the commands it prints
+    /// The host name in the commands printed by `hub` without --dir and by `hub install`
     /// [default: this machine's host name]. Once given, the hub keeps it (in hub.toml).
     #[arg(long)]
     pub advertise: Option<String>,
@@ -496,9 +496,11 @@ pub enum HubAction {
     /// It installs a launchd agent or daemon on macOS, a systemd unit on Linux, or an SMF
     /// service on illumos, which starts it at boot either way.
     ///
-    /// It serves the directory `musubi hub` would, creating it the first time. On Linux,
-    /// the hub stops when you log out, unless `loginctl enable-linger` keeps your services
-    /// running. With --at-boot, only the hub starts without a login, on macOS or Linux.
+    /// It serves the directory `musubi hub` would, creating it the first time. With --dir,
+    /// ordinary ssh connections to this account reach that directory, replacing any earlier
+    /// installation. On Linux, the hub stops when you log out unless `loginctl enable-linger`
+    /// keeps your services running. With --at-boot, only the hub starts without a login,
+    /// on macOS or Linux.
     /// Run it again with the same startup choice to serve another directory, or after
     /// moving `musubi` or `git`.
     Install {

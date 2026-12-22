@@ -28,6 +28,7 @@ use super::NodeError;
 use super::NodeRepo;
 use super::PublicationCache;
 use super::PublicationReport;
+use super::intent::Intent;
 use super::intent::view_roots;
 use crate::node::PublicationError;
 use crate::node::musubi_description;
@@ -361,23 +362,26 @@ impl NodeRepo {
         Ok(selected)
     }
 
+    fn cleanup_facts(&self, id: &CanonicalOp) -> Result<SourceFacts, NodeError> {
+        let op = self.canonical.read_operation(id)?;
+        let view = self.canonical.read_view(&op.view_id)?;
+        let (intentional, uncertain) = Intent::new(self).facts(id, &op, &view)?;
+        if !uncertain.is_empty() {
+            return Err(PublicationError::UncertainIntent(op.metadata.description).into());
+        }
+        Ok(SourceFacts {
+            view: op.view_id,
+            intentional,
+        })
+    }
+
     pub(super) fn publication_kept_versions(
         &self,
         ops: &[CanonicalOp],
     ) -> Result<BTreeSet<CommitId>, NodeError> {
         let mut roots = BTreeSet::new();
         for id in ops {
-            let op = self.canonical.read_operation(id)?;
-            if self.publication_intent_is_uncertain(id, &op)? {
-                return Err(
-                    PublicationError::UncertainIntent(op.metadata.description.clone()).into(),
-                );
-            }
-            roots.extend(self.publication_intentional(
-                id,
-                &op,
-                &self.canonical.read_view(&op.view_id)?,
-            )?);
+            roots.extend(self.cleanup_facts(id)?.intentional);
         }
         Ok(roots)
     }
@@ -552,25 +556,21 @@ impl NodeRepo {
         let canonical_head = self
             .canonical_of(&head)
             .ok_or(PublicationError::AppliedHeadChanged)?;
-        let intentional = self.publication_kept_versions(ops)?;
+        let mut intentional = BTreeSet::new();
+        let mut facts = HashMap::new();
+        for id in ops {
+            let source = self.cleanup_facts(id)?;
+            if let Some(local) = self.local_of(id) {
+                intentional.extend(source.intentional.iter().cloned());
+                facts.insert(local.0, source);
+            } else {
+                intentional.extend(source.intentional);
+            }
+        }
         let repo = self.repo_at(&head)?;
         let context = self.publication_state_attributes(&repo, &canonical_head)?;
         let foreign = self.publication_foreign_presence(&canonical_head)?;
         let view = self.canonical.read_operation(&canonical_head)?.view_id;
-        let mut facts = HashMap::new();
-        for id in ops {
-            if let Some(local) = self.local_of(id) {
-                let operation = self.canonical.read_operation(id)?;
-                let view = self.canonical.read_view(&operation.view_id)?;
-                facts.insert(
-                    local.0,
-                    SourceFacts {
-                        view: operation.view_id.clone(),
-                        intentional: self.publication_intentional(id, &operation, &view)?,
-                    },
-                );
-            }
-        }
         Ok(CleanupSource {
             head,
             intentional,
@@ -789,7 +789,7 @@ impl NodeRepo {
                 let operation = self.canonical.read_operation(&current)?;
                 let current_view = self.canonical.read_view(&operation.view_id)?;
                 if operation.view_id != facts.view
-                    || self.publication_intentional(&current, &operation, &current_view)?
+                    || Intent::new(self).intentional(&current, &operation, &current_view)?
                         != facts.intentional
                 {
                     return Err(PublicationError::UnselectedChanged.into());

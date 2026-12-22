@@ -106,23 +106,6 @@ impl NodeRepo {
         Ok(vec![attrs])
     }
 
-    fn publication_intent_is_uncertain(
-        &self,
-        id: &CanonicalOp,
-        op: &Operation,
-    ) -> Result<bool, NodeError> {
-        Intent::new(self).uncertain(id, op)
-    }
-
-    fn publication_intentional(
-        &self,
-        id: &CanonicalOp,
-        op: &Operation,
-        view: &View,
-    ) -> Result<BTreeSet<CommitId>, NodeError> {
-        Intent::new(self).intentional(id, op, view)
-    }
-
     /// Freeze explicit native Git import outputs before private refs are stripped.
     pub(in crate::node) fn publication_git_intent(
         &self,
@@ -178,29 +161,6 @@ impl NodeRepo {
 
 #[cfg(test)]
 impl NodeRepo {
-    fn publication_initial_intentional(
-        &self,
-        join: &CanonicalOp,
-    ) -> Result<BTreeSet<CommitId>, NodeError> {
-        Intent::new(self).initial_intentional(join)
-    }
-
-    fn publication_command_intent(
-        &self,
-        op: &Operation,
-        view: &View,
-    ) -> Result<(BTreeSet<CommitId>, bool), NodeError> {
-        Intent::new(self).command(op, view)
-    }
-
-    fn publication_selections(
-        &self,
-        op: &Operation,
-        view: &View,
-    ) -> Result<(BTreeSet<CommitId>, bool), NodeError> {
-        Intent::new(self).selections(op, view)
-    }
-
     /// Every version in every raw side of `id`'s tree, and of jj's merge of its parents'.
     fn publication_trees(
         &self,

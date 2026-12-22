@@ -278,13 +278,6 @@ impl<'a> Intent<'a> {
         Ok((roots, uncertain))
     }
 
-    pub(super) fn uncertain(&self, id: &CanonicalOp, op: &Operation) -> Result<bool, NodeError> {
-        Ok(!self
-            .facts(id, op, &self.node.canonical.read_view(&op.view_id)?)?
-            .1
-            .is_empty())
-    }
-
     pub(super) fn intentional(
         &self,
         id: &CanonicalOp,

@@ -129,7 +129,7 @@ impl ModelCleanup {
             let op = node.canonical.read_operation(id).unwrap();
             let view = node.canonical.read_view(&op.view_id).unwrap();
             json!({"id":i + 1, "parents":[], "snapshot":op.metadata.is_snapshot,
-                "frozen":node.publication_intentional(id, &op, &view).unwrap().iter().map(&index).collect::<Vec<_>>(),
+                "frozen":Intent::new(node).intentional(id, &op, &view).unwrap().iter().map(&index).collect::<Vec<_>>(),
                 "writes":writes_json(&op, &view, false, &index), "selections":[],
                 "required":node.publication_commit_closure(node.required_commits(std::slice::from_ref(id)).unwrap()).unwrap().iter().map(&index).collect::<Vec<_>>()})
         }).collect();
@@ -258,9 +258,15 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
     let view = view_roots(&current);
     commits.extend(view.iter().cloned());
     let mut facts = vec![];
+    let mut accounting = BTreeSet::new();
+    let mut intent_known = true;
+    let intent = Intent::new(node);
     for id in &ops {
         let op = node.canonical.read_operation(id).unwrap();
         let view = node.canonical.read_view(&op.view_id).unwrap();
+        let (roots, uncertain) = intent.facts(id, &op, &view).unwrap();
+        accounting.extend(roots);
+        intent_known &= uncertain.is_empty();
         let frozen = retained_publication_intent(&op).unwrap();
         if let Some(roots) = &frozen {
             commits.extend(roots.iter().cloned());
@@ -273,14 +279,16 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
                 || automatic_git_bookkeeping(&op)
                 || (op.metadata.description.starts_with("musubi:") && !checkpoint));
         let mut history: Vec<_> = if initial {
-            node.publication_initial_intentional(id)
+            intent
+                .initial_intentional(id)
                 .unwrap()
                 .into_iter()
                 .collect()
         } else if checkpoint {
             vec![]
         } else {
-            node.publication_selections(&op, &view)
+            intent
+                .selections(&op, &view)
                 .unwrap()
                 .0
                 .into_iter()
@@ -405,11 +413,6 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
         .collect();
     let actual = report(node);
     let model_heads: Vec<_> = heads.iter().map(&op_index).collect();
-    let intent_known = ops.iter().all(|id| {
-        !node
-            .publication_intent_is_uncertain(id, &node.canonical.read_operation(id).unwrap())
-            .unwrap()
-    });
     let request = json!({
         "op":"publication", "commits": commit_rows,
         "sizes":sizes, "operations":operations, "known":known.iter().map(&index).collect::<Vec<_>>(),
@@ -455,14 +458,6 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
         .unwrap()
         .iter()
         .map(|id| commits[id.as_u64().unwrap() as usize].clone())
-        .collect();
-    let accounting: BTreeSet<_> = ops
-        .iter()
-        .flat_map(|id| {
-            let op = node.canonical.read_operation(id).unwrap();
-            node.publication_intentional(id, &op, &node.canonical.read_view(&op.view_id).unwrap())
-                .unwrap()
-        })
         .collect();
     assert_eq!(intentional, accounting);
     if !intent_known {
@@ -1424,8 +1419,8 @@ fn removing_a_snapshots_parent_does_not_turn_unrelated_work_into_intent() {
     let canonical = node.canonical_of(&bookmark).unwrap();
     let op = node.canonical.read_operation(&canonical).unwrap();
     let view = node.canonical.read_view(&op.view_id).unwrap();
-    let frozen = node
-        .publication_intentional(&canonical, &op, &view)
+    let frozen = Intent::new(&node)
+        .intentional(&canonical, &op, &view)
         .unwrap();
     let mut prepared = store.read_operation(&bookmark.0).block_on().unwrap();
     let snapshot = store
@@ -1818,8 +1813,8 @@ fn explicit_revision_selections_survive_without_original_parent_views() {
         let source = node.local_heads().unwrap()[0].clone();
         let native = node.repo_at(&source).unwrap();
         let op = native.operation().store_operation();
-        let (roots, known) = node
-            .publication_command_intent(op, native.view().store_view())
+        let (roots, known) = Intent::new(&node)
+            .command(op, native.view().store_view())
             .unwrap();
         assert!(known, "{}", op.metadata.description);
         assert!(

@@ -484,6 +484,9 @@ is still pending, then fails the write and checks that the worker can apply agai
 the entry after the membership write succeeded. These tests use no real daemon or files.
 On Unix, `stopping_a_join_during_its_first_sync_leaves_the_hive` interrupts or kills the
 command during a real sync and checks that the copy leaves before applying the hive's work.
+It checks the retry names the original hub, whose path has spaces, with another hub set as
+the default. `machines_reach_the_hub_over_ssh` checks that an explicit ssh destination
+still uses ssh beside a local hub of the same name.
 
 `daemon::worker::tests::a_sync_that_panics_is_tried_again` runs a copy worker's retry loop
 with an attempt that panics once, as jj-lib can on input it can't handle, on the paused clock.

@@ -73,8 +73,7 @@ pub fn join(
         hub,
         lease,
     } = member;
-    let (hub, machine, full_history, fresh) =
-        (hub.as_deref(), machine.as_deref(), *full_history, *fresh);
+    let (machine, full_history, fresh) = (machine.as_deref(), *full_history, *fresh);
     let machine_flag = machine;
     // Before anything is written.
     configured_machine_name(machine)?;
@@ -94,8 +93,7 @@ pub fn join(
             id: HiveId::from(record.hive),
             name: record.name.clone(),
         };
-        let hub = hub.map_or_else(|| Ok(record.hub.clone()), |hub| UserState::hub(Some(hub)))?;
-        Ok((remake, hub))
+        Ok((remake, hub.resolve(Some(&record.hub))?))
     };
     // Its history is the hive's while it is part of one.
     if fresh
@@ -108,13 +106,13 @@ pub fn join(
         );
     }
     let (choice, hub) = match (standing, &found.record, choice) {
-        (copy::Standing::Outside, _, choice) => (choice, UserState::hub(hub)?),
+        (copy::Standing::Outside, _, choice) => (choice, hub.resolve(None)?),
         (copy::Standing::Removed, Some(record), JoinChoice::Match) => anyhow::bail!(
             "this repository's hive, {}, was removed from its hub; `musubi join --hive \
              <name>` joins another, and `musubi create` starts a new one",
             record.display_name()
         ),
-        (copy::Standing::Removed, _, choice) => (choice, UserState::hub(hub)?),
+        (copy::Standing::Removed, _, choice) => (choice, hub.resolve(None)?),
         // From any of its workspaces, or through a bind mount: one entry serves them all.
         (copy::Standing::Copy, Some(record), JoinChoice::Match) => rejoin(record)?,
         (copy::Standing::Duplicate | copy::Standing::Unknown, Some(record), JoinChoice::Match)
@@ -262,17 +260,27 @@ pub fn join(
             ui.warning(),
             "Sending hive {name} the {operations} of history this repository shared before."
         )?;
-        if joined.created && !remaking {
+        if !joined.created || remaking {
+            writeln!(
+                ui.hint(),
+                "`musubi join --fresh` joins a hive without such history."
+            )?;
+        } else if crate::ui::can_quote(name) && crate::ui::can_quote(&hub) {
             let name = crate::ui::shell_word(name);
+            let hub = hub::argument(&hub);
             writeln!(
                 ui.hint(),
                 "To start the hive without them, run `musubi leave`, `musubi hub remove \
-                 --immediately {name}` and `musubi create --fresh {name}`."
+                 --immediately {hub} -- {name}` and `musubi create --fresh {hub} \
+                 -- {name}`."
             )?;
         } else {
             writeln!(
                 ui.hint(),
-                "`musubi join --fresh` joins a hive without such history."
+                "Run `musubi leave`, then `musubi hub remove --immediately` and \
+                 `musubi create --fresh`. For both commands, pass {hub} with {} and the hive \
+                 name after `--`, quoting both names literally.",
+                hub::flag(&hub)
             )?;
         }
     }
@@ -873,10 +881,21 @@ fn interrupted_error(
             anyhow::anyhow!(
                 "stopped the first sync; this repository is no longer part of hive {name}"
             ),
-            there(format!(
-                "`musubi join --hive {}` joins it again.",
-                crate::ui::shell_word(&name)
-            )),
+            there(
+                if crate::ui::can_quote(&name) && crate::ui::can_quote(&hive.hub) {
+                    format!(
+                        "`musubi join --hive={} {}` joins it again.",
+                        crate::ui::shell_word(&name),
+                        hub::argument(&hive.hub),
+                    )
+                } else {
+                    format!(
+                        "Run `musubi join` with --hive for the hive and {} for {}, quoting both names literally.",
+                        hub::flag(&hive.hub),
+                        hive.hub
+                    )
+                },
+            ),
         ),
         Ok(Cancelled::TooLate | Cancelled::Answered) => crate::ui::with_hint(
             anyhow::anyhow!(

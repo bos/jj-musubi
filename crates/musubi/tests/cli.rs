@@ -1560,10 +1560,11 @@ fn hub_join_sync_clone_and_list() {
               `musubi.forget-after` in repo config, overriding its existing value
 
           --hub <HUB>
-              The hub, as `musubi hub` prints it: the name this machine ssh-es to the hub's machine by,
-              or on that machine, the hub's directory, or the machine's name or `localhost`, for the hub
-              `musubi hub` serves there without `--dir`, reached without ssh [default: this machine's
-              default hub]
+              The hub's host name or directory [default: this machine's default hub]. On the hub's
+              machine, its name or `localhost` reaches the hub served without --dir
+
+          --ssh-hub <HOST>
+              Connect over ssh even if a local hub directory has this name
 
       -h, --help
               Print help (see a summary with '-h')
@@ -2995,10 +2996,18 @@ fn stopping_a_join_during_its_first_sync_leaves_the_hive() {
     let env = TestEnv::with_real_op_times();
     let _filters = snapshot_filters(&env);
     let mut logs = Logs::default();
-    let hub = Hub::start(&env, &mut logs);
+    let hub = Hub::start_in(&env, &mut logs, "hub with spaces");
     let mut daemons = Daemons::default();
     let alpha = env.init_repo("alpha");
     let beta = env.init_repo("beta");
+    // The retry needs the original hub even when the user's default is elsewhere.
+    beta.jj(&[
+        "config",
+        "set",
+        "--user",
+        "musubi.hub",
+        env.root().join("wrong-hub").to_str().unwrap(),
+    ]);
     logs.daemon_of(&env, &alpha);
     logs.daemon_of(&env, &beta);
     daemons.of(&alpha);
@@ -3088,9 +3097,10 @@ fn stopping_a_join_during_its_first_sync_leaves_the_hive() {
     assert_eq!(fs::read(&machine_path).unwrap(), kept);
     insta::assert_snapshot!(err, @"
     Error: stopped the first sync; this repository is no longer part of hive alpha
-    Hint: `musubi join --hive alpha` joins it again.
+    Hint: `musubi join --hive=alpha --hub='$ROOT/hub with spaces'` joins it again.
     ");
-    let out = musubi_in(&env, &logs, &beta, &["join", "--hive", "alpha"]);
+    let hub_arg = format!("--hub={}", hub.url);
+    let out = musubi_in(&env, &logs, &beta, &["join", "--hive=alpha", &hub_arg]);
     insta::assert_snapshot!(out, @"Joined hive alpha (as asked), 2 machines");
     wait_for(&logs, "beta to have alpha's working copy", || {
         beta.jj(&["workspace", "list", "-T", NAMES])
@@ -4479,15 +4489,21 @@ fn a_copy_can_start_a_hive_without_its_old_history() {
     let env = TestEnv::with_real_op_times();
     let _filters = snapshot_filters(&env);
     let mut logs = Logs::default();
-    let hub = Hub::start(&env, &mut logs);
-    // Stopped before the hub.
+    let default_hub = Hub::start(&env, &mut logs);
+    let hub = Hub::start_in(&env, &mut logs, "newhub");
+    // Stopped before the hubs.
     let mut daemons = Daemons::default();
     let alpha = env.init_repo("alpha");
     logs.daemon_of(&env, &alpha);
     daemons.of(&alpha);
     alpha.write_file("a", "a");
     alpha.jj(&["commit", "-m", "start"]);
-    musubi_in(&env, &logs, &alpha, &["create", "--hub", &hub.url, "first"]);
+    musubi_in(
+        &env,
+        &logs,
+        &alpha,
+        &["create", "--hub", &default_hub.url, "carried"],
+    );
     // Work the hive gets, which the copy drops once it has left.
     alpha.jj(&["new", "-m", "old work"]);
     alpha.write_file("old", "old");
@@ -4498,7 +4514,7 @@ fn a_copy_can_start_a_hive_without_its_old_history() {
     musubi_in(&env, &logs, &alpha, &["leave"]);
     alpha.jj(&["abandon", "old"]);
     // The hive's store of objects holds `old`.
-    let holds_old = |hive: &str| {
+    let holds_old = |hub: &Hub, hive: &str| {
         let dir = fs::read_dir(&hub.dir)
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -4513,35 +4529,38 @@ fn a_copy_can_start_a_hive_without_its_old_history() {
             .args(["cat-file", "-e", &old]);
         git.output().unwrap().status.success()
     };
-    assert!(holds_old("first"));
+    assert!(holds_old(&default_hub, "carried"));
     let mut settings = insta::Settings::clone_current();
     settings.add_filter(r"the \d+ operations", "the N operations");
     let _count = settings.bind_to_scope();
     let mut create = alpha.program(musubi());
-    create.args(["create", "carried"]);
+    create.args(["create", "--hub", &hub.url, "carried"]);
     let (ok, out, err) = try_run(&logs, &env, create);
     assert!(ok, "{out}{err}");
     insta::assert_snapshot!(out, @"Created hive carried");
     insta::assert_snapshot!(err, @"
     Warning: Sending hive carried the N operations of history this repository shared before.
-    Hint: To start the hive without them, run `musubi leave`, `musubi hub remove --immediately carried` and `musubi create --fresh carried`.
+    Hint: To start the hive without them, run `musubi leave`, `musubi hub remove --immediately --hub=$ROOT/newhub -- carried` and `musubi create --fresh --hub=$ROOT/newhub -- carried`.
     ");
-    assert!(holds_old("carried"));
-    // As the hint says, it starts the hive again without that history.
+    assert!(holds_old(&hub, "carried"));
+    // As the hint says, start the hive again without that history on the same hub, leaving
+    // the default hub's hive of the same name alone.
+    let hub_arg = format!("--hub={}", hub.url);
     musubi_in(&env, &logs, &alpha, &["leave"]);
     musubi_in(
         &env,
         &logs,
         &alpha,
-        &["hub", "remove", "--immediately", "carried"],
+        &["hub", "remove", "--immediately", &hub_arg, "--", "carried"],
     );
     let mut create = alpha.program(musubi());
-    create.args(["create", "--fresh", "carried"]);
+    create.args(["create", "--fresh", &hub_arg, "--", "carried"]);
     let (ok, out, err) = try_run(&logs, &env, create);
     assert!(ok, "{out}{err}");
     insta::assert_snapshot!(out, @"Created hive carried");
     insta::assert_snapshot!(err, @"");
-    assert!(!holds_old("carried"));
+    assert!(!holds_old(&hub, "carried"));
+    assert!(holds_old(&default_hub, "carried"));
     // Its own operation log keeps what it had.
     let ops = alpha.jj(&["op", "log", "--no-graph", "-T", "description ++ \"\\n\""]);
     assert!(ops.contains("abandon commit"), "{ops}");
@@ -4552,9 +4571,10 @@ fn a_copy_can_start_a_hive_without_its_old_history() {
     let list = musubi_in(&env, &logs, &alpha, &["list"]);
     insta::assert_snapshot!(list, @"
     Hub $ROOT/hub:
+      carried  no machines yet
+    Hub $ROOT/newhub:
       carried  1 machine: alpha
         here: $ROOT/alpha  synced N ago
-      first  no machines yet
     Daemon: running, serving 1 repository; doesn't start at login; `musubi daemon install` makes it
     ");
 }
@@ -5247,7 +5267,11 @@ fn machines_reach_the_hub_over_ssh() {
     );
 
     fetch_history(&alpha, &beta);
-    let out = over_ssh(&beta, &["join", "--hub", "hubhost"]);
+    // A local hub with the same name must not intercept an explicit ssh destination.
+    let local = beta.path().join("hubhost");
+    std::os::unix::fs::symlink(&hub.dir, &local).unwrap();
+    let out = over_ssh(&beta, &["join", "--ssh-hub", "hubhost"]);
+    fs::remove_file(local).unwrap();
     insta::assert_snapshot!(out, @"
     Created an ssh key for musubi: $ROOT/home/musubi-beta/hub_key
     Adding it to ~/.ssh/authorized_keys on hubhost, allowed only to run `musubi hub connect`. ssh may ask for your password.

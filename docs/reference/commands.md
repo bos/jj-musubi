@@ -26,7 +26,7 @@ explains hubs, hives, and copies.
 
 - `--hub <hub>`: the hub, as `musubi hub` prints it. On the hub's machine, its name or
   `localhost` means the hub `musubi hub` serves there without `--dir`, reached without ssh.
-  Without it, they use this machine's default hub: the first it used, unless
+  Without it, they use this machine's default hub, the first it used, unless
   [`musubi.hub`](configuration.md#this-machines) names another.
 - `--machine <name>`: this machine's name, which other machines show its working copies under.
   It sets [`musubi.machine-name`](configuration.md#this-machines), and so the name in all the
@@ -35,6 +35,9 @@ explains hubs, hives, and copies.
   `musubi.machine-name`, or else jj's `operation.hostname`.
 - `--lease <duration>`: forget this copy after that long without a local
   operation, such as `--lease 6h`. Sets `musubi.forget-after` in this copy's repo config.
+
+On `create`, `join` and `hub remove`, use `--ssh-hub devbox` in place of `--hub devbox` to
+reach `devbox` over ssh even beside a local hub directory named `devbox`.
 
 `create` and `join` also take `--full-history`, to share the repo's whole operation
 history rather than its current state, and `--fresh`, to leave out the operation history it
@@ -162,7 +165,7 @@ the daemon if running, or syncs directly with a warning. Each shows progress on 
 
 Interrupting `create`, `join` or `clone` with Ctrl-C while it waits stops the first sync, and
 the repo leaves the hive with none of the hive's history in it; the command exits with status
-130 and names the `musubi join --hive <name>` that joins it again. Closing its terminal or
+130 and prints a `musubi join` command with the hive and hub to use again. Closing its terminal or
 killing it stops the sync too. If the hive's history is already going into the repo, it's too
 late: the sync goes on, the command says so, and `musubi leave` takes the repo out of the hive
 once it has synced. Interrupting `join` in a repo that was part of a hive already, as one that

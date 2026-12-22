@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Recovery commands after an interrupted first sync or an accidental history upload name
+  the original hub. Previously, following the hint could remove a hive with the same name
+  on a different hub. `--ssh-hub devbox` selects ssh even beside a local hub named `devbox`.
+
 - The hub releases the verification records for expired transfers when it removes their
   files.
 

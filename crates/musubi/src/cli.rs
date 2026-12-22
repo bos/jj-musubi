@@ -408,12 +408,27 @@ pub struct Member {
     /// Sets `musubi.forget-after` in repo config, overriding its existing value.
     #[arg(long, value_name = "DURATION", value_parser = parse_lease)]
     pub lease: Option<Duration>,
-    /// The hub, as `musubi hub` prints it: the name this machine ssh-es to the hub's machine
-    /// by, or on that machine, the hub's directory, or the machine's name or `localhost`, for
-    /// the hub `musubi hub` serves there without `--dir`, reached without ssh [default: this
-    /// machine's default hub].
+    #[command(flatten)]
+    pub hub: HubTarget,
+}
+
+/// Commands in recovery hints must be able to name an ssh destination unambiguously.
+#[derive(clap::Args)]
+pub struct HubTarget {
+    /// The hub's host name or directory [default: this machine's default hub].
+    /// On the hub's machine, its name or `localhost` reaches the hub served without --dir.
     #[arg(long, add = ArgValueCandidates::new(completion::hubs))]
     pub hub: Option<String>,
+    /// Connect over ssh even if a local hub directory has this name.
+    #[arg(long, value_name = "HOST", conflicts_with = "hub", value_parser = ssh_destination)]
+    pub ssh_hub: Option<String>,
+}
+
+fn ssh_destination(value: &str) -> Result<String, String> {
+    if value.is_empty() || crate::hub::is_local(value) {
+        return Err("expected an ssh destination".to_owned());
+    }
+    Ok(value.to_owned())
 }
 
 fn parse_lease(text: &str) -> Result<Duration, String> {
@@ -461,9 +476,8 @@ pub enum HubAction {
         /// Delete the hive's stored history on the hub before reporting success.
         #[arg(long)]
         immediately: bool,
-        /// The hub, as `musubi hub` prints it [default: this machine's default hub].
-        #[arg(long, add = ArgValueCandidates::new(completion::hubs))]
-        hub: Option<String>,
+        #[command(flatten)]
+        hub: HubTarget,
     },
     /// Rename a hive.
     Rename {

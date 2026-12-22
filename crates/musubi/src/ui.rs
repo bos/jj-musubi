@@ -325,6 +325,24 @@ pub fn with_hint(err: anyhow::Error, hint: impl Into<String>) -> anyhow::Error {
     })
 }
 
+/// Omit ready-to-run commands where shells could substitute another hub or hive.
+/// zsh expands a leading `=`. Even inside double quotes, PowerShell and cmd expand
+/// different characters, so stick to ordinary names and paths on Windows.
+pub fn can_quote(text: &str) -> bool {
+    !text.starts_with('=')
+        && !text.chars().any(char::is_control)
+        && (!cfg!(windows) || plain_windows_name(text))
+}
+
+fn plain_windows_name(text: &str) -> bool {
+    !text.starts_with('@')
+        // Backslashes before a closing double quote change how Windows reads the argument.
+        && !text.ends_with('\\')
+        && text
+            .chars()
+            .all(|c| c.is_alphanumeric() || r" \/._-+:,@".contains(c))
+}
+
 /// `text`, a path, say, quoted as a shell needs it to take it as one word, for a command a
 /// hint names: unquoted if no shell would take any of its characters for anything else.
 pub fn shell_word(text: &str) -> String {
@@ -464,6 +482,26 @@ fn draw_bar(fraction: f64, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_must_keep_the_literal_destination() {
+        assert!(can_quote(r"C:\team hubs\alpha"));
+        assert!(!can_quote("alpha\nbeta"));
+        assert!(!can_quote("=ls"));
+        for word in [
+            r"C:\hubs\$Team",
+            r"C:\%TEAM%",
+            "!TEAM!",
+            "a`b",
+            "a\"b",
+            "a”b",
+            "@target",
+            r"é\\",
+        ] {
+            assert!(!plain_windows_name(word), "{word}");
+            assert_eq!(can_quote(word), !cfg!(windows), "{word}");
+        }
+    }
 
     #[cfg(windows)]
     #[test]

@@ -157,11 +157,14 @@ If you join a different hive, or start one with `musubi create`, the operation h
 already shared goes with you, with everything it holds, even work you have deleted since. The
 command warns, with the number of operations. To leave that history out, pass `--fresh`, as
 in `musubi create --fresh`: the repo sends its commits and bookmarks as they are now, as a
-repo that was never part of a hive does, and keeps its own operation log. If the warning
-comes too late, take the copy out with `musubi leave`, remove the new hive with `musubi hub
-remove --immediately <hive>`, and run `musubi create --fresh <hive>`. Don't use `--fresh` to
-join the hive you left again, which has that history already: where its commits changed
-since, you would get divergent changes to resolve.
+repo that was never part of a hive does, and keeps its own operation log.
+
+If `musubi create` already sent the history, follow its commands to leave, remove the new
+hive and create it again with `--fresh`. Keep `--hub` or `--ssh-hub` in both commands so
+they use the hub where you shared the repo. If you joined an existing hive, see
+[Purge shared history](../troubleshooting.md#purge-shared-history).
+Don't use `--fresh` to rejoin the hive you left. It already has that history, and where its
+commits changed since, you would get divergent changes to resolve.
 
 To stop using jj-musubi on a machine:
 

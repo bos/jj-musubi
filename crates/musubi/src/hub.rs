@@ -36,6 +36,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use tokio::sync::oneshot;
 
+use crate::cli::HubTarget;
 use crate::config;
 use crate::lock::try_lock;
 use crate::login;
@@ -448,6 +449,30 @@ pub fn is_local(hub: &str) -> bool {
     Path::new(hub).is_absolute()
 }
 
+impl HubTarget {
+    /// A rejoin defaults to the copy's recorded hub. Other commands use the machine's.
+    pub fn resolve(&self, recorded: Option<&str>) -> anyhow::Result<String> {
+        if let Some(dest) = &self.ssh_hub {
+            return Ok(dest.clone());
+        }
+        if self.hub.is_none()
+            && let Some(hub) = recorded
+        {
+            return Ok(hub.to_owned());
+        }
+        config::UserState::hub(self.hub.as_deref())
+    }
+}
+
+/// A directory of the same name can hide an ssh destination when a hint runs.
+pub fn flag(hub: &str) -> &'static str {
+    if is_local(hub) { "--hub" } else { "--ssh-hub" }
+}
+
+pub fn argument(hub: &str) -> String {
+    format!("{}={}", flag(hub), crate::ui::shell_word(hub))
+}
+
 /// `hub` as given to --hub, in the form commands keep: a hub directory here in the form
 /// [`local_dir`] gives, which given relative would be taken for an ssh destination, and a
 /// name for this machine made the directory of its hub, as [`on_this_machine`] does.
@@ -617,9 +642,9 @@ pub async fn remove(
     ui: &Ui,
     hive: String,
     immediately: bool,
-    hub: Option<String>,
+    hub: HubTarget,
 ) -> anyhow::Result<()> {
-    let hub = config::UserState::hub(hub.as_deref())?;
+    let hub = hub.resolve(None)?;
     let reply = ask(
         &hub,
         HubWideRequest::Remove {
@@ -773,6 +798,33 @@ mod tests {
             assert!(!here(dest), "{dest}");
         }
         assert!(!names_this_machine("devbox", None, None));
+    }
+
+    #[test]
+    fn a_saved_ssh_hub_stays_remote() {
+        use crate::cli::{Cli, Command, HubAction};
+        use clap::Parser as _;
+
+        let hub = argument("localhost");
+        assert_eq!(hub, "--ssh-hub=localhost");
+        let args = [
+            "musubi",
+            "hub",
+            "remove",
+            "--immediately",
+            &hub,
+            "--",
+            "alpha",
+        ];
+        let Some(Command::Hub {
+            action: Some(HubAction::Remove { hub, .. }),
+            ..
+        }) = Cli::try_parse_from(args).unwrap().command
+        else {
+            panic!("expected hub remove")
+        };
+        assert_eq!(hub.resolve(None).unwrap(), "localhost");
+        assert!(Cli::try_parse_from(["musubi", "create", "--hub=a", "--ssh-hub=b"]).is_err());
     }
 
     /// However a hub's directory here is spelled, it is one hub, named as `musubi hub` names

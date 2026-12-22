@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::sync::Arc;
 
 use futures::TryStreamExt as _;
@@ -16,41 +15,12 @@ use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo as _;
 use jj_lib::revset::RevsetExpression;
 use musubi_jj::node::NodeRepo;
-use musubi_jj::objects::Backend;
 use musubi_jj::op_id::CanonicalOp;
-use musubi_sync::hive::Hive;
-use musubi_sync::node::Clock;
 use musubi_sync::node::NodeAdapter;
-use musubi_testutil::TestEnv;
 use musubi_testutil::TestRepo;
 
-/// The environment's clock, for its nodes: their operations take their times from it, as
-/// the `jj` commands' do, and they judge copies unused by it.
-pub struct TestClock(pub musubi_testutil::Clock);
-
-impl Clock for TestClock {
-    fn now(&self) -> std::time::SystemTime {
-        self.0.now()
-    }
-
-    fn tick(&self, repo: &mut NodeRepo) {
-        repo.set_settings(self.0.retime(repo.loader().settings()));
-    }
-}
-
-/// Adds `node` to `hive`, keeping `env`'s time.
-pub fn add_node(hive: &mut Hive, env: &TestEnv, node: NodeRepo) {
-    let index = hive.add(node).unwrap();
-    hive.members[index]
-        .adapter
-        .set_clock(Box::new(TestClock(env.clock())));
-}
-
-pub struct Fixture {
-    pub env: TestEnv,
-    pub repos: Vec<TestRepo>,
-    pub hive: Hive,
-}
+pub use crate::hive_fixture::Fixture;
+use crate::hive_fixture::TestClock;
 
 impl Fixture {
     /// One colocated repository per name, each with its workspace named after it, all
@@ -65,81 +35,11 @@ impl Fixture {
     /// As `new`, with `setup` run on the hive once it is synced, before it is recorded under
     /// `key`, a name of its own for the setup.
     pub fn recorded(names: &[&str], key: &str, setup: impl FnOnce(&mut Self)) -> Self {
-        let base = Path::new(env!("CARGO_TARGET_TMPDIR"));
         let mut name = format!("fixture-{}", names.join("-"));
         if !key.is_empty() {
             name = format!("{name}-{key}");
         }
-        let saved = musubi_testutil::recorded(base, &name, |dir| {
-            let env = TestEnv::new();
-            let repos = names.iter().map(|name| env.init_repo(name)).collect();
-            let mut fixture = Self::join(env, repos);
-            setup(&mut fixture);
-            let Self { env, repos, hive } = fixture;
-            // Its nodes finish writing what they realized as they close.
-            drop(hive);
-            // Where jj keeps each repository's config, which a copy keeps in the same place
-            // in its own environment: asking jj for each test's copy would start it again.
-            let configs: Vec<String> = repos
-                .iter()
-                .map(|repo| {
-                    let path = repo.repo_config_path();
-                    let path = path
-                        .strip_prefix(env.root())
-                        .expect("jj keeps repo config in the environment's home");
-                    path.to_str().unwrap().to_owned()
-                })
-                .collect();
-            env.save(dir);
-            std::fs::write(dir.join("configs"), configs.join("\n")).unwrap();
-            // Gone even where MUSUBI_KEEP_TEST_DIRS keeps the rest: jj takes a repository
-            // whose recorded path is still there for a copy, and gives a copy a config of its
-            // own.
-            std::fs::remove_dir_all(env.root()).unwrap();
-        });
-        let env = TestEnv::restore(&saved);
-        let repos: Vec<TestRepo> = names.iter().map(|name| env.repo_handle(name)).collect();
-        let configs = std::fs::read_to_string(saved.join("configs")).unwrap();
-        let mut hive = Hive::open(&env.root().join("hub")).unwrap();
-        for (repo, config) in repos.iter().zip(configs.lines()) {
-            let node = NodeRepo::open(&repo.repo_path(), &repo.settings())
-                .unwrap()
-                .with_repo_config(Some(env.root().join(config)));
-            add_node(&mut hive, &env, node);
-        }
-        Self { env, repos, hive }
-    }
-
-    /// Joins already-created repositories to a fresh hive and syncs.
-    pub fn join(env: TestEnv, repos: Vec<TestRepo>) -> Self {
-        let mut fixture = Self::unsynced(env, repos);
-        fixture.sync();
-        fixture
-    }
-
-    /// Joins repositories without syncing.
-    pub fn unsynced(env: TestEnv, repos: Vec<TestRepo>) -> Self {
-        let mut hive = Hive::new(&env.root().join("hub"), Backend::GIT).unwrap();
-        for repo in &repos {
-            let mut node = NodeRepo::open(&repo.repo_path(), &repo.settings())
-                .unwrap()
-                .with_repo_config(Some(repo.repo_config_path()));
-            node.create_join_operation(&format!("musubi: {} joins", repo.machine()))
-                .unwrap();
-            add_node(&mut hive, &env, node);
-        }
-        Self { env, repos, hive }
-    }
-
-    /// Joins another repository to the hive, without syncing.
-    pub fn add(&mut self, repo: TestRepo) {
-        let mut node = NodeRepo::open(&repo.repo_path(), &repo.settings())
-            .unwrap()
-            .with_repo_config(Some(repo.repo_config_path()));
-        node.create_join_operation(&format!("musubi: {} joins", repo.machine()))
-            .unwrap();
-        add_node(&mut self.hive, &self.env, node);
-        self.repos.push(repo);
+        Self::from_recording(names, &name, setup)
     }
 
     pub fn sync(&mut self) {

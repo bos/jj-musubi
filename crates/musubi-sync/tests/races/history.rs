@@ -10,7 +10,7 @@ use musubi_sync::node::history_lost;
 use musubi_testutil::TestEnv;
 
 use crate::fixture::Fixture;
-use crate::fixture::add_node;
+use crate::hive_fixture::add_node;
 
 /// Both machines' workspaces called `default`, as they are unless renamed.
 fn default_workspaces() -> Fixture {

@@ -7,7 +7,6 @@
 #![allow(clippy::unwrap_used)]
 
 use std::collections::HashSet;
-use std::path::Path;
 
 use hegel::TestCase;
 use hegel::generators as gs;
@@ -15,19 +14,16 @@ use musubi_core::message::HeadKind;
 use musubi_core::message::Reply;
 use musubi_core::message::Request;
 use musubi_core::node::LocalRepo as _;
-use musubi_jj::node::NodeRepo;
-use musubi_jj::objects::Backend;
 use musubi_sync::Attachment;
 use musubi_sync::OpId;
 use musubi_sync::hive::Hive;
-use musubi_sync::node::Clock;
 use musubi_sync::wire::map_reply;
 use musubi_sync::wire::map_request;
-use musubi_testutil::TestEnv;
 use musubi_testutil::TestRepo;
 
 use crate::faults::brief;
 use crate::faults::pick;
+use crate::hive_fixture::Fixture;
 
 const ALPHA: usize = 0;
 const BETA: usize = 1;
@@ -46,7 +42,11 @@ const BETA: usize = 1;
 /// replies before, of the operations and bundles alpha sent, and of its own head.
 #[hegel::test(profile = "slow-cases", test_cases = 30)]
 fn nodes_recover_from_wrong_replies(tc: TestCase) {
-    let (_env, repos, mut hive) = fixture();
+    let Fixture {
+        env: _env,
+        repos,
+        mut hive,
+    } = fixture();
     let mut lies = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
     let mut seen = Seen::default();
     // alpha's own operation, before the hub has it: a hub may say it accepted that.
@@ -401,83 +401,19 @@ fn ops(tc: &TestCase, seen: &Seen) -> Vec<OpId> {
         .collect()
 }
 
-/// The environment's clock, for its nodes, so that a case replays exactly.
-struct TestClock(musubi_testutil::Clock);
-
-impl Clock for TestClock {
-    fn now(&self) -> std::time::SystemTime {
-        self.0.now()
-    }
-
-    fn tick(&self, repo: &mut NodeRepo) {
-        repo.set_settings(self.0.retime(repo.loader().settings()));
-    }
-}
-
-/// alpha and beta, joined to a hive: beta has pushed two commits, and alpha has one of its
-/// own, and knows nothing of beta's. Made once per build of the test binary
-/// (`musubi_testutil::recorded`); each case gets a copy, with nodes that know nothing of
-/// the hub yet, as after a restart.
-fn fixture() -> (TestEnv, Vec<TestRepo>, Hive) {
-    let names = ["alpha", "beta"];
-    let saved = musubi_testutil::recorded(Path::new(env!("CARGO_TARGET_TMPDIR")), "lies", |dir| {
-        let env = TestEnv::new();
-        let repos: Vec<TestRepo> = names.iter().map(|name| env.init_repo(name)).collect();
-        let mut hive = Hive::new(&env.root().join("hub"), Backend::GIT).unwrap();
-        for repo in &repos {
-            let mut node = open(repo, &repo.repo_config_path());
-            node.create_join_operation(&format!("musubi: {} joins", repo.machine()))
-                .unwrap();
-            add(&mut hive, &env, node);
-        }
-        hive.sync_all().unwrap();
-        let beta = &repos[BETA];
+/// Beta has pushed two commits, and alpha has one of its own and knows nothing of beta's.
+fn fixture() -> Fixture {
+    Fixture::from_recording(&["alpha", "beta"], "lies", |fixture| {
+        let beta = &fixture.repos[BETA];
         beta.write_file("one", "one");
         beta.jj(&["commit", "-m", "one from beta"]);
         beta.write_file("two", "two");
         beta.jj(&["commit", "-m", "two from beta"]);
-        hive.sync(BETA).unwrap();
-        repos[ALPHA].write_file("alpha", "alpha");
-        repos[ALPHA].jj(&["commit", "-m", "from alpha"]);
-        // Its nodes finish writing what they realized as they close.
-        drop(hive);
-        // Where jj keeps each repository's config, which a copy keeps in the same place in
-        // its own environment.
-        let configs: Vec<String> = repos
-            .iter()
-            .map(|repo| {
-                let path = repo.repo_config_path();
-                let path = path.strip_prefix(env.root()).unwrap();
-                path.to_str().unwrap().to_owned()
-            })
-            .collect();
-        env.save(dir);
-        std::fs::write(dir.join("configs"), configs.join("\n")).unwrap();
-        // jj takes a repository whose recorded path is still there for a copy.
-        std::fs::remove_dir_all(env.root()).unwrap();
-    });
-    let env = TestEnv::restore(&saved);
-    let repos: Vec<TestRepo> = names.iter().map(|name| env.repo_handle(name)).collect();
-    let configs = std::fs::read_to_string(saved.join("configs")).unwrap();
-    let mut hive = Hive::open(&env.root().join("hub")).unwrap();
-    for (repo, config) in repos.iter().zip(configs.lines()) {
-        let node = open(repo, &env.root().join(config));
-        add(&mut hive, &env, node);
-    }
-    (env, repos, hive)
-}
-
-fn open(repo: &TestRepo, config: &Path) -> NodeRepo {
-    NodeRepo::open(&repo.repo_path(), &repo.settings())
-        .unwrap()
-        .with_repo_config(Some(config.to_owned()))
-}
-
-fn add(hive: &mut Hive, env: &TestEnv, node: NodeRepo) {
-    let index = hive.add(node).unwrap();
-    hive.members[index]
-        .adapter
-        .set_clock(Box::new(TestClock(env.clock())));
+        fixture.hive.sync(BETA).unwrap();
+        let alpha = &fixture.repos[ALPHA];
+        alpha.write_file("alpha", "alpha");
+        alpha.jj(&["commit", "-m", "from alpha"]);
+    })
 }
 
 fn visible(repo: &TestRepo) -> String {

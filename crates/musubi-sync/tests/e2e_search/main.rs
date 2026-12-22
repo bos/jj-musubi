@@ -43,6 +43,8 @@
 #[allow(dead_code)]
 #[path = "../races/fixture.rs"]
 mod fixture;
+#[path = "../support/hive_fixture.rs"]
+mod hive_fixture;
 
 mod checks;
 mod coverage;

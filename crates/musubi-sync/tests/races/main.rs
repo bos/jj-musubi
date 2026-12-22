@@ -6,6 +6,9 @@
 
 #![allow(clippy::unwrap_used)]
 
+#[path = "../support/hive_fixture.rs"]
+mod hive_fixture;
+
 mod fixture;
 #[path = "../../../musubi-core/tests/support/oracle.rs"]
 #[allow(dead_code)]

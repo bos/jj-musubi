@@ -282,18 +282,18 @@ theorem survivor_ancestry (s : State) (selected : List Nat)
     Anc (Contract.cpar (parents s) (dropped selected)) a x ↔
       Anc (parents s) a x := Contract.anc_cpar_iff hlt ha
 
+private def sameMembers [BEq α] (xs ys : List α) : Bool :=
+  xs.all ys.contains && ys.all xs.contains
+
 /-- Native preparation is read back through canonicalization. This executable check runs
 before op heads move, and compares content sets, not only their aggregate sizes. -/
 def preparedMatches (cs : Commits) (known : List Nat)
     (source preview actual : State) : Bool :=
+  let kept := protectedRoots actual.operations
   actual.view == source.view && actual.context == source.context &&
-  (protectedRoots actual.operations).all (references actual.operations).contains &&
-  ((protectedRoots actual.operations).all (protectedRoots source.operations).contains &&
-    (protectedRoots source.operations).all (protectedRoots actual.operations).contains) &&
-  ((charged cs known actual.operations).all
-      (charged cs known preview.operations).contains &&
-    (charged cs known preview.operations).all
-      (charged cs known actual.operations).contains)
+  kept.all (references actual.operations).contains &&
+  sameMembers kept (protectedRoots source.operations) &&
+  sameMembers (charged cs known actual.operations) (charged cs known preview.operations)
 
 /-- The source-head check and prepared-effect check both precede installation. The caller
 also verifies unselected native bodies' saved views and frozen intent. -/
@@ -314,35 +314,33 @@ theorem uncertain_cleanup_refused (cs : Commits) (known expected : List Nat)
     applyCleanup cs known expected s selected fresh actual = none := by
   simp [applyCleanup, h]
 
-theorem installed_keeps_view_context (cs : Commits) (known expected : List Nat)
-    (s actual installed : State) (selected : List Nat) (fresh : Nat)
+private theorem installed_effect {cs : Commits} {known expected : List Nat}
+    {s actual installed : State} {selected : List Nat} {fresh : Nat}
     (h : applyCleanup cs known expected s selected fresh actual = some installed) :
-    installed.view = s.view ∧ installed.context = s.context := by
+    (installed.view = s.view ∧ installed.context = s.context) ∧
+      ∀ c ∈ protectedRoots s.operations, c ∈ references installed.operations := by
   unfold applyCleanup at h
   split at h
   · rename_i condition
-    simp only [Bool.and_eq_true, preparedMatches] at condition
-    have checks := condition.2
-    simp only [beq_iff_eq] at checks
     cases h
-    exact ⟨checks.1.1.1.1, checks.1.1.1.2⟩
+    simp only [preparedMatches, sameMembers, Bool.and_eq_true, beq_iff_eq,
+      List.all_eq_true, List.contains_iff_mem] at condition
+    obtain ⟨_, ⟨⟨⟨unchanged, referenced⟩, _, retained⟩, _⟩⟩ := condition
+    exact ⟨unchanged, fun c hc => referenced c (retained c hc)⟩
   · contradiction
+
+theorem installed_keeps_view_context (cs : Commits) (known expected : List Nat)
+    (s actual installed : State) (selected : List Nat) (fresh : Nat)
+    (h : applyCleanup cs known expected s selected fresh actual = some installed) :
+    installed.view = s.view ∧ installed.context = s.context :=
+  (installed_effect h).1
 
 /-- The installed result, not just the planner, still references every intentional version. -/
 theorem installed_keeps_intentional (cs : Commits) (known expected : List Nat)
     (s actual installed : State) (selected : List Nat) (fresh c : Nat)
     (happly : applyCleanup cs known expected s selected fresh actual = some installed)
     (hc : c ∈ protectedRoots s.operations) :
-    c ∈ references installed.operations := by
-  unfold applyCleanup at happly
-  split at happly
-  · rename_i condition
-    simp only [Bool.and_eq_true, preparedMatches] at condition
-    have checks := condition.2
-    cases happly
-    have hactual : c ∈ protectedRoots actual.operations := by
-      simpa using List.all_eq_true.mp checks.1.2.2 c hc
-    simpa using List.all_eq_true.mp checks.1.1.2 c hactual
-  · contradiction
+    c ∈ references installed.operations :=
+  (installed_effect happly).2 c hc
 
 end Musubi.Publication

@@ -198,17 +198,15 @@ impl NodeRepo {
             // change id, so it's the change's one visible commit; a change with none was
             // abandoned, and one with several diverged, so neither says where to go.
             let mut parent = wc_commit;
-            while !is_visible(repo, parent.id())? {
-                if parent.id() != wc
-                    && let Some(rewrite) = visible_rewrite(repo, parent.change_id())?
-                {
+            while let Some(first) = parent.parent_ids().first() {
+                parent = repo.store().get_commit_async(first).block_on()?;
+                if is_visible(repo, parent.id())? {
+                    break;
+                }
+                if let Some(rewrite) = visible_rewrite(repo, parent.change_id())? {
                     parent = repo.store().get_commit_async(&rewrite).block_on()?;
                     break;
                 }
-                let Some(first) = parent.parent_ids().first().cloned() else {
-                    break;
-                };
-                parent = repo.store().get_commit_async(&first).block_on()?;
             }
             head.edit(&mut tx)
                 .check_out(name.clone(), &parent)
@@ -286,9 +284,7 @@ fn new_parents(repo: &ReadonlyRepo, parents: &[CommitId]) -> Result<Vec<CommitId
             continue;
         }
         if is_visible(repo, &id)? {
-            if !new.contains(&id) {
-                new.push(id);
-            }
+            new.push(id);
             continue;
         }
         let commit = repo.store().get_commit_async(&id).block_on()?;

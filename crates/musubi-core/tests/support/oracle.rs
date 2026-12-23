@@ -106,16 +106,16 @@ impl Oracle {
 
     pub fn reset(&mut self, nodes: usize) -> Value {
         self.steady = false;
-        let reply = self.call(&json!({"op": "reset", "nodes": nodes}));
+        let mut reply = self.call(&json!({"op": "reset", "nodes": nodes}));
         assert_eq!(reply["ok"], true, "oracle reset failed: {reply}");
-        reply["state"].clone()
+        reply["state"].take()
     }
 
     /// Applies an action; the model's new state, or why the model rejects the action.
     pub fn step(&mut self, action: &Value) -> Result<Value, String> {
-        let reply = self.call(&json!({"op": "step", "action": action, "steady": self.steady}));
+        let mut reply = self.call(&json!({"op": "step", "action": action, "steady": self.steady}));
         if reply["ok"] == true {
-            Ok(reply["state"].clone())
+            Ok(reply["state"].take())
         } else {
             Err(reply["error"]
                 .as_str()

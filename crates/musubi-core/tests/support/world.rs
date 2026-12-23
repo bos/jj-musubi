@@ -1,7 +1,6 @@
 //! A hub and nodes running the real core over a network the test controls completely, with
 //! every step translated into Lean model actions (docs/internals/conformance.md).
 
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use musubi_core::hub;
@@ -164,7 +163,7 @@ impl World {
             published_by_misled: BTreeSet::new(),
         };
         if let Some(oracle) = &mut world.oracle {
-            world.oracle_state = oracle.reset(nodes);
+            world.oracle_state = canonical_state(oracle.reset(nodes));
         }
         world
     }
@@ -208,35 +207,39 @@ impl World {
     /// Records a model action and, with an oracle, checks it is a legal step leading to the
     /// state the Rust side is in.
     fn act(&mut self, action: Value) {
-        self.act_all(vec![action]);
+        self.act_all([action]);
     }
 
     /// Records model actions that one Rust event performs together, such as taking in a
     /// `Fetched` reply, and checks that they lead to the state the Rust side is in.
-    fn act_all(&mut self, actions: Vec<Value>) {
-        self.trace.extend(actions.iter().cloned());
+    fn act_all(&mut self, actions: impl IntoIterator<Item = Value>) {
+        let start = self.trace.len();
+        self.trace.extend(actions);
         // Without an oracle there is nothing to check against, and building the state took
         // most of the time of the tests that run without one.
-        let Some(mut oracle) = self.oracle.take() else {
+        let Some(oracle) = &mut self.oracle else {
             return;
         };
-        let expected = self.state_json();
-        let mut state = std::mem::take(&mut self.oracle_state);
-        for action in &actions {
-            state = oracle.step(action).unwrap_or_else(|error| {
-                panic!(
+        let actions = &self.trace[start..];
+        let mut last = None;
+        for action in actions {
+            last = Some(match oracle.step(action) {
+                Ok(state) => state,
+                Err(error) => panic!(
                     "the Lean model rejects {action}: {error}\ntrace:\n{}",
                     self.compact_trace()
-                )
+                ),
             });
         }
-        let (got, want) = (canonical_state(&state), canonical_state(&expected));
+        // A failed storage call can have no model actions. Its state must still match.
+        if let Some(state) = last {
+            self.oracle_state = canonical_state(state);
+        }
         assert_eq!(
-            got, want,
+            self.oracle_state,
+            canonical_state(self.state_json()),
             "state differs from the Lean model after {actions:?}"
         );
-        self.oracle_state = state;
-        self.oracle = Some(oracle);
     }
 
     fn send(&mut self, model: Vec<Value>, payload: Payload) {
@@ -990,13 +993,11 @@ impl World {
                 })
             })
             .collect();
-        // Compact JSON remains the ordering/deduplication key. Protocol numbers are integer
-        // IDs and counts, so each key identifies its original Value without reparsing it.
-        let net: BTreeMap<String, &Value> = self
+        let net = self
             .net
             .iter()
             .flat_map(|message| &message.model)
-            .map(|message| (message.to_string(), message))
+            .cloned()
             .collect();
         Value::Object(
             [
@@ -1006,7 +1007,7 @@ impl World {
                     "ops": self.hub.ops, "objs": self.hub.objs, "head": self.hub.head, "seq": self.hub.seq,
                 })),
                 ("nodes".to_owned(), Value::Array(nodes)),
-                ("net".to_owned(), Value::Array(net.into_values().cloned().collect())),
+                ("net".to_owned(), Value::Array(net)),
             ]
             .into_iter()
             .collect(),
@@ -1017,85 +1018,53 @@ impl World {
 /// Normalizes a state for comparison: sets become sorted arrays and `net` a sorted,
 /// deduplicated list. Pairs (`known`) and node order are kept. Only the fields of
 /// `Exec.lean`'s state are compared.
-fn canonical_state(state: &Value) -> Value {
-    fn set(value: &Value) -> Value {
-        let mut numbers: Vec<u64> = value
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_u64)
-            .collect();
-        numbers.sort_unstable();
-        numbers.dedup();
-        json!(numbers)
+fn canonical_state(mut state: Value) -> Value {
+    fn array(value: &mut Value) -> &mut Vec<Value> {
+        value
+            .as_array_mut()
+            .expect("expected an array in model state")
     }
-    /// `value` with only `kept` of its fields, those in `sets` normalized as sets.
-    fn project(value: &Value, kept: &[&str], sets: &[&str]) -> Value {
-        Value::Object(
-            kept.iter()
-                .filter_map(|&field| {
-                    let entry = value.get(field)?;
-                    let entry = if sets.contains(&field) {
-                        set(entry)
-                    } else {
-                        entry.clone()
-                    };
-                    Some((field.to_owned(), entry))
-                })
-                .collect(),
-        )
+
+    fn set(value: &mut Value) {
+        let ids = array(value);
+        assert!(ids.iter().all(Value::is_u64), "invalid set of ids: {ids:?}");
+        ids.sort_unstable_by_key(Value::as_u64);
+        ids.dedup();
     }
-    fn with_sets(value: &Value, fields: &[&str]) -> Value {
-        let mut value = value.clone();
-        for field in fields {
-            if let Some(entry) = value.get(*field) {
-                let normalized = set(entry);
-                value[*field] = normalized;
+
+    fn project(record: &mut Value, fields: &[&str], sets: &[&str]) {
+        record
+            .as_object_mut()
+            .expect("expected a record in model state")
+            .retain(|key, _| fields.contains(&key.as_str()) || sets.contains(&key.as_str()));
+        for &field in sets {
+            set(&mut record[field]);
+        }
+    }
+
+    project(&mut state, &["next", "ops", "hub", "nodes", "net"], &[]);
+    project(&mut state["hub"], &["head", "seq"], &["ops", "objs"]);
+    for node in array(&mut state["nodes"]) {
+        project(node, &["known"], &["lops", "lobj", "heads", "sops", "sobj"]);
+    }
+    let ops = array(&mut state["ops"]);
+    for op in &mut *ops {
+        set(&mut op["parents"]);
+        set(&mut op["objs"]);
+    }
+    ops.sort_by_key(|op| op["id"].as_u64().expect("expected an operation id"));
+
+    let net = array(&mut state["net"]);
+    for message in &mut *net {
+        for field in ["ops", "objs"] {
+            if let Some(ids) = message.get_mut(field) {
+                set(ids);
             }
         }
-        value
     }
-    let mut ops: Vec<Value> = state["ops"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|op| with_sets(op, &["parents", "objs"]))
-        .collect();
-    ops.sort_by_key(|op| op["id"].as_u64());
-    let nodes: Vec<Value> = state["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|node| {
-            let sets = ["lops", "lobj", "heads", "sops", "sobj"];
-            let kept = ["lops", "lobj", "heads", "known", "sops", "sobj"];
-            project(node, &kept, &sets)
-        })
-        .collect();
-    let mut net: Vec<Value> = state["net"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|msg| with_sets(msg, &["ops", "objs"]))
-        .collect();
+    // A Fetched reply represents several messages. Compare them as a set only
+    // after normalizing their payloads, including those of repeated deliveries.
     net.sort_by_cached_key(Value::to_string);
     net.dedup();
-    Value::Object(
-        [
-            ("next".to_owned(), state["next"].clone()),
-            ("ops".to_owned(), Value::Array(ops)),
-            (
-                "hub".to_owned(),
-                project(
-                    &state["hub"],
-                    &["ops", "objs", "head", "seq"],
-                    &["ops", "objs"],
-                ),
-            ),
-            ("nodes".to_owned(), Value::Array(nodes)),
-            ("net".to_owned(), Value::Array(net)),
-        ]
-        .into_iter()
-        .collect(),
-    )
+    state
 }

@@ -608,8 +608,10 @@ Two consequences of the model that the Rust test implementations must match:
 }
 ```
 
-Every array is sorted ascending. `net` is sorted by `(msg, node, ...)`. `ops` lists every
-created operation except the root.
+Arrays representing sets of IDs are sorted ascending. The oracle lists operations in `ops`
+by ID, omitting the root, and orders `net` by message kind, node and compact JSON. The Rust
+comparison normalizes sets and message order on both sides. It preserves node order and the
+order of each `known` pair (sequence number, head).
 
 ## Presence
 

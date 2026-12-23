@@ -47,7 +47,7 @@ fn e2e_records_snapshots_from_commands_and_looking() {
             .commands
             .contains_key(&world::merge_key(&snapshot))
     );
-    world.converge();
+    world.check_and_exercise_workspaces();
 
     // The captured native payload bounds translation even when it itself diverges. Both
     // versions come from the real snapshot/describe interval above, with one change id.
@@ -151,7 +151,7 @@ fn e2e_command_rerun_past_jj_duplicate_commit_bug() {
         );
         assert!(world.evidence.commands.contains_key(&world::merge_key(op)));
     }
-    world.converge();
+    world.check_and_exercise_workspaces();
 }
 
 /// jj's import of a branch git moved rewrites, by change id, the commits only its old target
@@ -174,7 +174,7 @@ fn e2e_imports_follow_what_jj_makes_of_a_git_move() {
         a,
         "jj takes the move of topic as a rewrite of a"
     );
-    world.converge();
+    world.check_and_exercise_workspaces();
     // Without `feature`, only `topic`'s commit, rebased, differs from its older version.
     let (b, a) = (old_topic.id, head_rev(&world, "feature"));
     world.jj(0, &["bookmark", "delete", "feature"]);
@@ -223,7 +223,7 @@ fn e2e_merges_of_two_abandons_rebase_one_commit_alike() {
     let child = head_rev(&world, "@");
     world.jj(0, &["new", "root()"]);
     // Converging forgets which machine made `child`, so that beta's rebase alone rewrote it.
-    world.converge();
+    world.check_and_exercise_workspaces();
     let before = world.latest_op_head(1);
     world.jj(1, &["rebase", "-s", &child, "-o", &parent]);
     world.sync(1);
@@ -231,7 +231,7 @@ fn e2e_merges_of_two_abandons_rebase_one_commit_alike() {
     world.sync(0);
     world.jj_at_op(1, &before, &["abandon", &parent]);
     world.observe(1);
-    world.converge();
+    world.check_and_exercise_workspaces();
     let children = world.raw_jj(
         0,
         &[
@@ -284,7 +284,7 @@ fn head_rev(world: &World, rev: &str) -> String {
 fn expect_unexplained(mut world: World, what: &str) {
     let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         world.jj(0, &["status"]);
-        world.converge();
+        world.check_and_exercise_workspaces();
     }))
     .expect_err("an import the record of git's refs caused fails the check");
     let message = failed.downcast_ref::<String>().unwrap();

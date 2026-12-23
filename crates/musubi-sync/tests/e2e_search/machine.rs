@@ -859,7 +859,7 @@ impl Search<'_> {
         tc.assume(self.converges < MAX_CONVERGES);
         self.converges += 1;
         fired("converge");
-        self.world.converge();
+        self.world.check_and_exercise_workspaces();
         self.note(&tc);
     }
 

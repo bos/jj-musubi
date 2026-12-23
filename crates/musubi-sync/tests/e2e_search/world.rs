@@ -804,7 +804,7 @@ fn a_native_return_allows_only_the_parent_version_jj_brought_back() {
     world.jj(0, &["bookmark", "create", "after", "-r", "@"]);
     world.op_abandon(0, &removed);
     world.jj_at_op(0, &old, &["bookmark", "create", "resumed", "-r", "@"]);
-    world.converge();
+    world.check_and_exercise_workspaces();
     let dropped = world
         .abandoned
         .iter_mut()

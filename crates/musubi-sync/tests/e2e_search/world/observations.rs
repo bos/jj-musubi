@@ -28,7 +28,18 @@ use super::World;
 impl World {
     /// Runs `jj`, which must succeed, recording nothing.
     pub fn raw_jj(&self, m: usize, args: &[&str]) -> String {
-        let output = self.fx.repo(m).jj_output(args);
+        self.command_text(m, args, self.fx.repo(m).jj_output(args))
+    }
+
+    /// Read without snapshotting, importing or advancing the next actor's seed and clock.
+    pub(crate) fn inspect_jj(&self, m: usize, args: &[&str]) -> String {
+        let repo = self.fx.repo(m);
+        let mut command = vec!["--ignore-working-copy"];
+        command.extend_from_slice(args);
+        self.command_text(m, args, repo.checker_jj(repo.path(), &command))
+    }
+
+    fn command_text(&self, m: usize, args: &[&str], output: std::process::Output) -> String {
         if !output.status.success() {
             self.fail(&format!(
                 "`jj {}` failed on {}:\n{}",
@@ -53,7 +64,7 @@ impl World {
 
     /// What machine `m` saw at an operation, read-only: no snapshot, import, or merge.
     pub fn view_at(&self, m: usize, op: &str) -> View {
-        View::parse(&self.raw_jj(
+        View::parse(&self.inspect_jj(
             m,
             &[
                 "--at-op",
@@ -294,18 +305,11 @@ impl World {
     ) -> Vec<(String, HistoryKey)> {
         let template = format!(r#"id ++ " " ++ {OP_KEY_TEMPLATE}"#);
         let limit = limit.map(|n| n.to_string());
-        let mut args = vec![
-            "--ignore-working-copy",
-            "op",
-            "log",
-            "--no-graph",
-            "-T",
-            &template,
-        ];
+        let mut args = vec!["op", "log", "--no-graph", "-T", &template];
         if let Some(limit) = &limit {
             args.extend(["-n", limit]);
         }
-        self.raw_jj(m, &args)
+        self.inspect_jj(m, &args)
             .lines()
             .filter_map(|line| line.split_once(' '))
             .map(|(id, key)| (id.to_owned(), HistoryKey::from_template(key)))
@@ -434,21 +438,24 @@ impl World {
             .map(|ws| ws.name.clone())
             .chain(self.logical_extras[m].iter().cloned())
             .map(|name| {
-                let id = self.raw_jj(
-                    m,
-                    &[
-                        "log",
-                        "--ignore-working-copy",
-                        "--no-graph",
-                        "-r",
-                        &format!("{name}@"),
-                        "-T",
-                        "commit_id",
-                    ],
-                );
+                let id = self.working_copy(m, &name);
                 (name, id)
             })
             .collect()
+    }
+
+    pub(crate) fn working_copy(&self, m: usize, name: &str) -> String {
+        self.inspect_jj(
+            m,
+            &[
+                "log",
+                "--no-graph",
+                "-r",
+                &format!("{name}@"),
+                "-T",
+                "commit_id",
+            ],
+        )
     }
 
     /// The first line of the description of machine `m`'s operation `op`, read at that

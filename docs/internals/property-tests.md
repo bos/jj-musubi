@@ -105,8 +105,11 @@ A convergence checkpoint has an explicit order:
 
 1. `settle` syncs, snapshots pending edits and loads stale workspaces, recording what those
    actors do. Its final fixture comparison can sync too.
-2. `check_converged_history` checks heads, fresh translation, retained operations, tags,
-   workspaces and the history's divergence/conflicts against the reference.
+2. `check_converged_history` reads the settled heads and checks fresh translation, retained
+   operations, tags, workspaces and the history's divergence and conflicts against the reference.
+   It reads the live mapping without translating missing heads. The replay uses a copy. Its
+   read-only jj commands use a separate seed, so even the next actor's clock stays put. The
+   caller takes the observed workspace names and trace notes once all checks pass.
 3. `exercise_workspace_visibility` makes new work in every workspace and checks what the other
    machines show. This phase intentionally changes the repositories.
 4. Only then does the ledger reset for the next generated prefix.

@@ -193,7 +193,7 @@ fn walk(tc: TestCase, config: Config, setup: Setup, prefix: impl FnOnce(&TestCas
         .steps(config.steps)
         .run(tc);
     let walked = started.elapsed();
-    world.converge();
+    world.check_and_exercise_workspaces();
     coverage::checked();
     if let Some(path) = std::env::var_os("MUSUBI_SEARCH_FINGERPRINTS") {
         let mut file = std::fs::OpenOptions::new()
@@ -242,7 +242,7 @@ fn e2e_lost_acceptance() {
             "poll alone should settle the sender"
         );
         assert_eq!(world.hub_seq(), seq + 1);
-        world.converge(); // The visibility probes write again on both machines.
+        world.check_and_exercise_workspaces(); // The visibility probes write again on both machines.
         coverage::checked();
     });
 }

@@ -19,16 +19,24 @@ use crate::view::View;
 use crate::world::World;
 use crate::world::join_fingerprint;
 
+/// What the next walk needs from a successful, read-only history check.
+struct Checkpoint {
+    extras: Vec<BTreeSet<String>>,
+    notes: Vec<String>,
+}
+
 impl World {
     /// Finishes a generated prefix and checks it before starting the ledger afresh.
     ///
     /// Preparation may run native commands and syncs. The history checks use the evidence
     /// captured by those actors; the final workspace exercise then checks new writes from
     /// every workspace. Keep this order: resetting the ledger earlier would lose evidence.
-    pub fn converge(&mut self) {
+    pub fn check_and_exercise_workspaces(&mut self) {
         self.record("converge".to_owned());
         self.settle();
-        self.check_converged_history();
+        let checkpoint = self.check_converged_history();
+        self.logical_extras = checkpoint.extras;
+        self.trace.extend(checkpoint.notes);
         self.exercise_workspace_visibility();
         let view = self.view_at_head(0);
         self.ledger.reset(&view);
@@ -102,18 +110,19 @@ impl World {
     }
 
     /// Checks agreement, retention and translation, then judges the same history against jj.
-    fn check_converged_history(&mut self) {
+    fn check_converged_history(&self) -> Checkpoint {
         let views: Vec<View> = (0..self.nodes()).map(|m| self.view_at_head(m)).collect();
         self.check_heads();
         self.check_translation();
         self.check_operations();
         self.check_tags();
         let mut reference = Reference::build(self);
-        self.check_workspaces(&views);
+        let extras = self.check_workspaces(&views);
         self.check_history(&mut reference);
         let beyond = reference.beyond_jj();
-        self.check_divergence(&views[0], &mut reference, &beyond);
-        self.check_conflicts(&reference, &beyond);
+        let notes = self.check_divergence(&views[0], &mut reference, &beyond);
+        self.check_conflicts(&reference, &beyond, &notes);
+        Checkpoint { extras, notes }
     }
 
     /// Syncs every node, repeatedly, until a whole round changes nothing, as
@@ -157,14 +166,17 @@ impl World {
     }
 
     /// Every node's canonical head is the hub's.
-    fn check_heads(&mut self) {
-        let hub = self.fx.hive.hub_head();
+    fn check_heads(&self) {
+        let hub = CanonicalOp(self.fx.hive.hub_head());
         for m in 0..self.nodes() {
-            let heads = match self.fx.hive.members[m].adapter.repo_mut().canonical_heads() {
-                Ok(heads) => heads,
-                Err(err) => self.fail(&format!("{}'s heads: {err}", self.machine(m))),
-            };
-            if heads != vec![CanonicalOp(hub.clone())] {
+            // The sync must already have translated the head. Calling canonical_heads
+            // here could repair the translation or even reparent a late operation.
+            let repo = self.fx.hive.members[m].adapter.repo();
+            let heads = repo
+                .local_heads()
+                .unwrap_or_else(|err| self.fail(&format!("{}'s heads: {err}", self.machine(m))));
+            if !matches!(heads.as_slice(), [head] if repo.canonical_of(head).as_ref() == Some(&hub))
+            {
                 self.fail(&format!(
                     "{}'s canonical heads are not the hub's head",
                     self.machine(m)
@@ -252,7 +264,7 @@ impl World {
     /// its own, like its git branches.)
     fn check_tags(&self) {
         let template = r#"if(!remote, name ++ ":" ++ if(conflict, "conflict:", "") ++ added_targets.map(|c| c.commit_id()).join(",") ++ "\n")"#;
-        let tags = |m: usize| self.raw_jj(m, &["tag", "list", "-T", template]);
+        let tags = |m: usize| self.inspect_jj(m, &["tag", "list", "-T", template]);
         let first = tags(0);
         for m in 1..self.nodes() {
             let mine = tags(m);
@@ -270,7 +282,8 @@ impl World {
     /// copies are visible, but for a machine the hive has forgotten, whose working copy can
     /// stay on the hidden commit its forget abandoned until its next work. (It shows the other
     /// machines' too, as `machine/workspace`: `exercise_workspace_visibility`.)
-    fn check_workspaces(&mut self, views: &[View]) {
+    fn check_workspaces(&self, views: &[View]) -> Vec<BTreeSet<String>> {
+        let mut observed = Vec::new();
         // No rule names a workspace with a `/` (`WORKSPACES`, and the machines' own names), so
         // a copy given one took another machine's workspace, as it shows it (`beta/default`),
         // for its own.
@@ -285,7 +298,7 @@ impl World {
         let shown = self.fx.shown_machines();
         for (m, view) in views.iter().enumerate() {
             let listed: BTreeSet<String> = self
-                .raw_jj(m, &["workspace", "list", "-T", "name ++ \"\\n\""])
+                .inspect_jj(m, &["workspace", "list", "-T", "name ++ \"\\n\""])
                 .lines()
                 .filter(|name| !name.contains('/'))
                 .map(str::to_owned)
@@ -315,12 +328,13 @@ impl World {
                     self.machine(m)
                 ));
             }
-            self.logical_extras[m] = extras;
+            observed.push(extras);
             if !shown.contains(&self.fx.machine_key(m)) {
                 continue;
             }
             let visible: BTreeSet<String> = view.commits.iter().map(|c| c.id.clone()).collect();
-            for (name, wc) in self.working_copies(m) {
+            for name in listed {
+                let wc = self.working_copy(m, &name);
                 if !visible.contains(&wc) {
                     self.fail(&format!(
                         "{}'s workspace {name} is at {wc}, which is not visible",
@@ -329,6 +343,7 @@ impl World {
                 }
             }
         }
+        observed
     }
 
     /// A change diverges only as jj diverges it given the same operations in one repository
@@ -338,29 +353,23 @@ impl World {
     /// commit alike, not each for users' commands of its own, where jj's own merge of
     /// neither's parents does (`Reference::same_rebase_twice`). jj's own repeat, after
     /// `jj op abandon`, goes in the trace instead.
-    fn check_divergence(&mut self, view: &View, reference: &mut Reference, beyond: &[String]) {
+    fn check_divergence(
+        &self,
+        view: &View,
+        reference: &mut Reference,
+        beyond: &[String],
+    ) -> Vec<String> {
+        let mut notes = Vec::new();
         let alike = self.ledger.alike_commits(view, |a, b| {
-            let diff = self.raw_jj(
-                0,
-                &[
-                    "--ignore-working-copy",
-                    "diff",
-                    "--summary",
-                    "--from",
-                    a,
-                    "--to",
-                    b,
-                ],
-            );
+            let diff = self.inspect_jj(0, &["diff", "--summary", "--from", a, "--to", b]);
             // A commit and its own rewrite can match too, when the rewrite changed nothing
             // (squashing an empty commit into it): the original stays visible under a
             // descendant jj leaves in place, as it leaves the children of a divergently
             // rewritten commit. That is no copy.
             let rewritten_from = |new: &str, old: &str| {
-                self.raw_jj(
+                self.inspect_jj(
                     0,
                     &[
-                        "--ignore-working-copy",
                         "evolog",
                         "--no-graph",
                         "-r",
@@ -382,7 +391,7 @@ impl World {
         for change in &alike {
             match reference.same_rebase_twice(change) {
                 RebaseTwice::No => {}
-                RebaseTwice::ByJj => self.record(format!(
+                RebaseTwice::ByJj => notes.push(format!(
                     "{change}: two alike commits, the same rebase done twice by jj's own merge \
                      too, as after `jj op abandon` (docs/internals/races.md, \"Known jj \
                      limitations\"): not musubi's"
@@ -409,7 +418,7 @@ impl World {
             for change in &spurious {
                 let change = change.split(' ').next().unwrap_or(change);
                 for commit in &changes[change] {
-                    history.push_str(&self.raw_jj(0, &["evolog", "-r", commit]));
+                    history.push_str(&self.inspect_jj(0, &["evolog", "-r", commit]));
                     for m in 0..self.nodes() {
                         history.push_str(&self.visibility_history(m, commit));
                     }
@@ -417,18 +426,20 @@ impl World {
                 }
             }
             self.fail(&format!(
-                "spurious divergence: {}\n{history}\n{}\n{}",
+                "{}\nspurious divergence: {}\n{history}\n{}\n{}",
+                notes.join("\n"),
                 details.join(", "),
                 reference.deviation_report(),
-                self.raw_jj(0, &["op", "log", "-n", "40", "--no-graph"])
+                self.inspect_jj(0, &["op", "log", "-n", "40", "--no-graph"])
             ));
         }
+        notes
     }
 
     /// The operations of machine `m`, oldest first, at which `commit` became visible or
     /// hidden: for explaining a failure.
     fn visibility_history(&self, m: usize, commit: &str) -> String {
-        let ops = self.raw_jj(
+        let ops = self.inspect_jj(
             m,
             &[
                 "op",
@@ -445,16 +456,20 @@ impl World {
         let mut visible = None;
         for line in ops.lines().rev() {
             let id = line.split(' ').next().unwrap_or_default();
-            let output = self.fx.repo(m).jj_output(&[
-                "--at-op",
-                id,
-                "log",
-                "--no-graph",
-                "-r",
-                &revset,
-                "-T",
-                "commit_id",
-            ]);
+            let repo = self.fx.repo(m);
+            let output = repo.checker_jj(
+                repo.path(),
+                &[
+                    "--at-op",
+                    id,
+                    "log",
+                    "--no-graph",
+                    "-r",
+                    &revset,
+                    "-T",
+                    "commit_id",
+                ],
+            );
             let now = output.status.success() && !output.stdout.is_empty();
             if visible != Some(now) {
                 writeln!(
@@ -472,14 +487,15 @@ impl World {
 
     /// A bookmark or tag is conflicted only as jj conflicts it given the same operations in
     /// one repository (`Reference::beyond_jj`).
-    fn check_conflicts(&self, reference: &Reference, beyond: &[String]) {
+    fn check_conflicts(&self, reference: &Reference, beyond: &[String], notes: &[String]) {
         let spurious: Vec<&str> = beyond
             .iter()
             .filter_map(|made| made.strip_suffix(" conflicts"))
             .collect();
         if !spurious.is_empty() {
             self.fail(&format!(
-                "spurious conflicts: {}\n{}",
+                "{}\nspurious conflicts: {}\n{}",
+                notes.join("\n"),
                 spurious.join(", "),
                 reference.deviation_report()
             ));
@@ -688,7 +704,7 @@ fn translation_failure(
 }
 
 #[test]
-fn translation_replay_preserves_actor_bytes_clock_and_randomness() {
+fn history_checks_preserve_actor_bytes_clock_and_randomness() {
     use crate::world::{Naming, Setup};
 
     let run = |observe| {
@@ -729,7 +745,8 @@ fn translation_replay_preserves_actor_bytes_clock_and_randomness() {
                 assert_eq!(replay.operation_hostname(), actor.operation_hostname());
                 assert!(!std::sync::Arc::ptr_eq(&replay.get_rng(), &actor.get_rng()));
             }
-            world.check_translation();
+            world.check_converged_history();
+            world.visibility_history(0, crate::view::ROOT);
         }
         world.assert_observer_state(&before);
         (world.fingerprint(), world.next_actor_randomness())
@@ -772,6 +789,5 @@ fn a_listed_workspace_without_a_directory_needs_a_name_its_copy_created() {
     );
     let birth = format!("{}/stray", world.fx.machine_key(0));
     world.evidence.workspace_births.insert(birth);
-    world.check_workspaces(&views);
-    assert!(world.logical_extras[0].contains("stray"));
+    assert!(world.check_workspaces(&views)[0].contains("stray"));
 }

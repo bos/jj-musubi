@@ -3,6 +3,7 @@
 //! latest work is older than that.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::time::Duration;
 use std::time::SystemTime;
 
@@ -197,7 +198,7 @@ impl NodeRepo {
         if due.is_empty() {
             return Ok(vec![]);
         }
-        let names = self.shown_names(&head.canonical)?;
+        let names = self.shown_names(head)?;
         let mut forgotten = vec![];
         for (key, last) in due {
             let name = names
@@ -214,8 +215,9 @@ impl NodeRepo {
     /// Each copy present in the hive as of this machine's (merged) op head, this one
     /// included if it is: when it last worked, and how long it may go unused.
     pub fn activity(&mut self) -> Result<Vec<Activity>, NodeError> {
-        let (canonical, presence) = self.present_copies()?;
-        let names = self.shown_names(&canonical)?;
+        let head = self.merged_head()?;
+        let names = self.shown_names(&head)?;
+        let presence = head.presence;
         let mut copies = vec![];
         for key in presence.copies() {
             let name = if key == self.machine.key() {
@@ -290,18 +292,15 @@ impl NodeRepo {
     /// The name of each other present copy, by machine key, even with no workspaces.
     pub(super) fn shown_names(
         &self,
-        canonical: &CanonicalOp,
+        head: &MergedHead,
     ) -> Result<BTreeMap<String, String>, NodeError> {
-        if canonical == self.canonical.root_operation_id() {
+        if &head.canonical == self.canonical.root_operation_id() {
             return Ok(BTreeMap::new());
         }
-        let view = self.canonical.read_operation_view(canonical)?;
-        let presence = self.presence(canonical)?;
-        Ok(self
-            .machine_prefixes(canonical, &view)?
-            .into_iter()
-            .filter(|(key, _)| key != self.machine.key() && presence.is_present(key))
-            .collect())
+        let view = self.canonical.read_operation_view(&head.canonical)?;
+        let mut names = self.prefixes_with_own(&view, &head.presence, &BTreeSet::new())?;
+        names.retain(|key, _| key != self.machine.key() && head.presence.is_present(key));
+        Ok(names)
     }
 }
 

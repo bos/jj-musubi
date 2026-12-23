@@ -14,10 +14,10 @@ use jj_lib::op_store::RefTarget;
 use jj_lib::op_store::View;
 use jj_lib::ref_name::WorkspaceName;
 use jj_lib::ref_name::WorkspaceNameBuf;
-use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo as _;
 use pollster::FutureExt as _;
 
+use super::MergedHead;
 use super::NodeError;
 use super::NodeRepo;
 use super::index_err;
@@ -80,10 +80,8 @@ impl NodeRepo {
     /// The copies present as of this machine's (merged) op head, and the canonical form of
     /// that head.
     pub fn present_copies(&mut self) -> Result<(CanonicalOp, Arc<Presence<Work>>), NodeError> {
-        let head = self.merge_heads()?;
-        let canonical = self.canonicalize(&head)?;
-        let presence = self.presence(&canonical)?;
-        Ok((canonical, presence))
+        let head = self.merged_head()?;
+        Ok((head.canonical, head.presence))
     }
 
     /// The key of the other machine shown here as `name`, as of this machine's op head: the
@@ -92,37 +90,27 @@ impl NodeRepo {
     /// it, or its plain name (`laptop` for one shown as `laptop-1a2b`), or a whole machine key
     /// (`laptop#1a2b3c4d`), names it too, if no other machine shown here has it.
     pub fn machine_named(&mut self, name: &str) -> Result<Option<String>, NodeError> {
-        let head = self.merge_heads()?;
-        let canonical = self.canonicalize(&head)?;
-        let shown = self.shown_names(&canonical)?;
-        let presence = self.presence(&canonical)?;
-        let only = |matches: Vec<&String>| match matches.as_slice() {
-            [one] => Some((*one).clone()),
-            _ => None,
-        };
-        Ok(only(
-            shown
-                .iter()
-                .filter(|(machine, prefix)| *prefix == name || *machine == name)
-                .map(|(machine, _)| machine)
-                .collect(),
-        )
+        fn only<'a>(mut matches: impl Iterator<Item = &'a String>) -> Option<String> {
+            let first = matches.next()?;
+            matches.next().is_none().then(|| first.clone())
+        }
+
+        let head = self.merged_head()?;
+        let shown = self.shown_names(&head)?;
+        let presence = &head.presence;
+        Ok(only(shown.iter().filter_map(|(machine, prefix)| {
+            (prefix == name || machine == name).then_some(machine)
+        }))
         .or_else(|| {
-            only(
-                shown
-                    .keys()
-                    .filter(|machine| {
-                        workspaces::could_be_shown_as(presence.name(machine), machine, name)
-                    })
-                    .collect(),
-            )
+            only(shown.keys().filter(|machine| {
+                workspaces::could_be_shown_as(presence.name(machine), machine, name)
+            }))
         })
         .or_else(|| {
             only(
                 shown
                     .keys()
-                    .filter(|machine| presence.name(machine) == name)
-                    .collect(),
+                    .filter(|machine| presence.name(machine) == name),
             )
         }))
     }
@@ -132,21 +120,13 @@ impl NodeRepo {
     /// abandoning each working-copy commit that is empty, and that the hive takes as a forget
     /// of the copy. Writes nothing, and returns false, if the copy isn't present.
     pub fn forget_copy(&mut self, copy: &str, display: &str) -> Result<bool, NodeError> {
-        let repo = self.merged_repo()?;
-        let canonical = self.canonicalize(&LocalOp(repo.op_id().clone()))?;
-        if !self.presence(&canonical)?.is_present(copy) {
+        let head = self.merged_head()?;
+        if !head.presence.is_present(copy) {
             return Ok(false);
         }
-        let names: Vec<WorkspaceNameBuf> = self
-            .other_names(&canonical)?
-            .into_iter()
-            .filter(|(_, key)| workspaces::split_key(key.as_str()).is_some_and(|(m, _)| m == copy))
-            .map(|(name, _)| name)
-            .collect();
-        forget_workspaces(
-            &repo,
-            &names,
-            copy,
+        self.forget_at(
+            &head,
+            &[copy],
             &musubi_description(format_args!("forget {display}")),
         )?;
         Ok(true)
@@ -160,40 +140,48 @@ impl NodeRepo {
         &mut self,
         keep: &BTreeSet<String>,
     ) -> Result<Vec<String>, NodeError> {
-        self.forget_copies_where(
-            |copy| !keep.contains(copy),
-            &musubi_description("forget copies of another hive"),
-        )
+        let head = self.merged_head()?;
+        let forgotten: Vec<_> = head
+            .presence
+            .copies()
+            .filter(|&key| key != self.machine.key() && !keep.contains(key))
+            .collect();
+        if !forgotten.is_empty() {
+            self.forget_at(
+                &head,
+                &forgotten,
+                &musubi_description("forget copies of another hive"),
+            )?;
+        }
+        Ok(forgotten.into_iter().map(str::to_owned).collect())
     }
 
-    fn forget_copies_where(
-        &mut self,
-        forget: impl Fn(&str) -> bool,
+    /// Remove the selected workspaces and record the copies, even those with no
+    /// workspaces, in a single operation. Both a singleton and a subsequence
+    /// of `Presence::copies` are sorted by key.
+    fn forget_at(
+        &self,
+        head: &MergedHead,
+        copies: &[&str],
         description: &str,
-    ) -> Result<Vec<String>, NodeError> {
-        let repo = self.merged_repo()?;
-        let canonical = self.canonicalize(&LocalOp(repo.op_id().clone()))?;
-        let own = self.machine.key().to_owned();
-        let forgotten: Vec<String> = self
-            .presence(&canonical)?
-            .copies()
-            .filter(|copy| *copy != own && forget(copy))
-            .map(str::to_owned)
-            .collect();
-        if forgotten.is_empty() {
-            return Ok(forgotten);
+    ) -> Result<(), NodeError> {
+        let names = self.other_names(&head.canonical, &head.presence)?;
+        let mut tx = head.transaction();
+        for (name, key) in names {
+            if workspaces::split_key(key.as_str())
+                .is_some_and(|(machine, _)| copies.binary_search(&machine).is_ok())
+                && tx.repo().view().get_wc_commit_id(&name).is_some()
+            {
+                tx.repo_mut()
+                    .remove_workspace(&name)
+                    .block_on()
+                    .map_err(index_err)?;
+            }
         }
-        let names: Vec<WorkspaceNameBuf> = self
-            .other_names(&canonical)?
-            .into_iter()
-            .filter(|(_, key)| {
-                workspaces::split_key(key.as_str())
-                    .is_some_and(|(machine, _)| forgotten.iter().any(|copy| copy == machine))
-            })
-            .map(|(name, _)| name)
-            .collect();
-        forget_workspaces(&repo, &names, &forgotten.join(" "), description)?;
-        Ok(forgotten)
+        tx.repo_mut().rebase_descendants().block_on()?;
+        tx.set_attribute(FORGET_ATTRIBUTE.to_owned(), copies.join(" "));
+        tx.commit(description).block_on()?;
+        Ok(())
     }
 
     /// Forgets this machine's copy, as `musubi leave` does before it stops syncing: an
@@ -208,13 +196,13 @@ impl NodeRepo {
     pub fn forget_self(
         &mut self,
     ) -> Result<Option<Vec<(WorkspaceNameBuf, RemovedWorkspace)>>, NodeError> {
-        let repo = self.merged_repo()?;
-        let canonical = self.canonicalize(&LocalOp(repo.op_id().clone()))?;
-        if !self.presence(&canonical)?.is_present(self.machine.key()) {
+        let head = self.merged_head()?;
+        if !head.presence.is_present(self.machine.key()) {
             return Ok(None);
         }
-        let own: Vec<(WorkspaceNameBuf, RemovedWorkspace)> = self
-            .own_workspaces(repo.view(), &canonical)
+        let repo = &head.repo;
+        let own: Vec<_> = self
+            .own_workspaces(repo.view(), &head.canonical)
             .map(|(name, commit)| {
                 let git_head = repo.view().git_head(name).clone();
                 (
@@ -486,17 +474,18 @@ impl NodeRepo {
     pub(super) fn other_names(
         &self,
         canonical: &CanonicalOp,
+        presence: &Presence<Work>,
     ) -> Result<BTreeMap<WorkspaceNameBuf, WorkspaceNameBuf>, NodeError> {
         if canonical == self.canonical.root_operation_id() {
             return Ok(BTreeMap::new());
         }
         let view = self.canonical.read_operation_view(canonical)?;
-        let prefixes = self.machine_prefixes(canonical, &view)?;
-        Ok(self
-            .names_of(&view, &prefixes)
-            .into_iter()
-            .filter(|(key, _)| !self.is_own_key(key))
-            .map(|(key, name)| (name, key))
+        let prefixes = self.prefixes_with_own(&view, presence, &BTreeSet::new())?;
+        Ok(view
+            .wc_commit_ids
+            .into_keys()
+            .filter(|key| !self.is_own_key(key))
+            .filter_map(|key| Some((self.local_name(&key, &prefixes)?, key)))
             .collect())
     }
 
@@ -513,26 +502,4 @@ impl NodeRepo {
     ) -> Result<BTreeMap<String, String>, NodeError> {
         self.prefixes_with_own(view, &*self.presence(canonical)?, &BTreeSet::new())
     }
-}
-
-/// Removes the selected workspaces and records the copies forgotten, in one operation.
-fn forget_workspaces(
-    repo: &Arc<ReadonlyRepo>,
-    names: &[WorkspaceNameBuf],
-    copies: &str,
-    description: &str,
-) -> Result<(), NodeError> {
-    let mut tx = repo.start_transaction();
-    for name in names {
-        if tx.repo().view().get_wc_commit_id(name).is_some() {
-            tx.repo_mut()
-                .remove_workspace(name)
-                .block_on()
-                .map_err(index_err)?;
-        }
-    }
-    tx.repo_mut().rebase_descendants().block_on()?;
-    tx.set_attribute(FORGET_ATTRIBUTE.to_owned(), copies.to_owned());
-    tx.commit(description).block_on()?;
-    Ok(())
 }

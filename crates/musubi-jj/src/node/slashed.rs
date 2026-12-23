@@ -303,6 +303,11 @@ impl NodeRepo {
     /// them went back to.
     fn shown_at(&self, head: &LocalOp) -> Result<BTreeSet<WorkspaceNameBuf>, NodeError> {
         let mut shown = BTreeSet::new();
+        let mut include = |canonical| -> Result<(), NodeError> {
+            let presence = self.presence(&canonical)?;
+            shown.extend(self.other_names(&canonical, &presence)?.into_keys());
+            Ok(())
+        };
         let mut seen = HashSet::new();
         let mut stack = vec![head.clone()];
         while let Some(local) = stack.pop() {
@@ -310,7 +315,7 @@ impl NodeRepo {
                 continue;
             }
             if let Some(canonical) = self.canonical_of(&local) {
-                shown.extend(self.other_names(&canonical)?.into_keys());
+                include(canonical)?;
                 continue;
             }
             let op = self.loader.op_store().read_operation(&local.0).block_on()?;
@@ -318,7 +323,7 @@ impl NodeRepo {
             if let Some((_, target)) = super::translate::target_of(&op.metadata.description)
                 && let Some(canonical) = self.canonical_of(&LocalOp(target))
             {
-                shown.extend(self.other_names(&canonical)?.into_keys());
+                include(canonical)?;
             }
             stack.extend(LocalOp::parents_of(&op));
         }

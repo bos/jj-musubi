@@ -173,7 +173,9 @@ async fn create_hive(server: &HubServer, repo: &TestRepo) -> String {
 }
 
 fn driver(repo: &TestRepo, transport: Arc<dyn Transport>, hive: &str) -> NodeDriver {
-    let mut node = NodeRepo::open(&repo.repo_path(), &repo.settings()).unwrap();
+    let mut node = NodeRepo::open(&repo.repo_path(), &repo.settings())
+        .unwrap()
+        .with_repo_config(Some(repo.repo_config_path()));
     node.create_join_operation("musubi: join").unwrap();
     let remote = RemoteHub::new(
         transport,
@@ -183,6 +185,28 @@ fn driver(repo: &TestRepo, transport: Arc<dyn Transport>, hive: &str) -> NodeDri
     )
     .unwrap();
     NodeDriver::new(node, remote).unwrap()
+}
+
+/// Recording a newly configured timeout is one maintenance pass and one push.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sync_counts_maintenance_and_its_push() {
+    let env = TestEnv::new();
+    let alpha = env.init_repo("alpha");
+    alpha.jj(&["commit", "-m", "first"]);
+    let dir = env.root().join("hub");
+    std::fs::create_dir(&dir).unwrap();
+    let server = HubServer::open(&dir).unwrap();
+    let hive = create_hive(&server, &alpha).await;
+    let network = MemoryNetwork::new(1, 1024 * 1024);
+    let worker = RunningWorker::start(&server, &network, &hive, None).await;
+    let mut node = driver(&alpha, Arc::new(network.connect()), &hive);
+    node.sync().await.unwrap();
+    let seq = node.known().seq;
+    alpha.jj(&["config", "set", "--repo", "musubi.forget-after", "1h"]);
+    assert_eq!(node.sync().await.unwrap(), 2);
+    assert_eq!(node.known().seq, seq + 1);
+    assert_eq!(node.sync().await.unwrap(), 0);
+    worker.stop().await;
 }
 
 /// A node's link to a hub that takes longer than the node's timeout to work out the answer

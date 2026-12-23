@@ -157,7 +157,8 @@ impl Hive {
     }
 
     /// Polls the hub, then runs the node's policy until it has nothing left to do. Returns
-    /// how many steps it took.
+    /// how many steps it took, counting an idle pass that found work as one step,
+    /// as [`crate::driver::NodeDriver::sync`] does.
     pub fn sync(&mut self, node: usize) -> anyhow::Result<usize> {
         self.sync_through(node, &mut |_, reply| reply)
     }

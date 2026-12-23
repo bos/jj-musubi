@@ -74,7 +74,8 @@ impl NodeDriver {
     }
 
     /// Asks the hub for its head and anything new, then runs the policy until there is
-    /// nothing left to do. Returns how many steps that took.
+    /// nothing left to do. Count each policy step and each idle pass that found work.
+    /// The opening poll and final idle check count for nothing.
     pub async fn sync(&mut self) -> anyhow::Result<usize> {
         self.tally = Tally::default();
         // Polled first: what the hub sends says whether it took this node's last push, which
@@ -88,10 +89,8 @@ impl NodeDriver {
             // remain independent; every outgoing request names immutable operations.
             let _publication = musubi_jj::node::publication_lock(self.adapter.repo().repo_path())?;
             match self.core.step(&mut self.adapter)? {
+                Step::Idle if self.adapter.when_idle()? => {}
                 Step::Idle => {
-                    if self.adapter.when_idle()? {
-                        continue;
-                    }
                     // Learning the head alone, as after a restart, changes nothing here.
                     let Tally { pushed, realized } = self.tally;
                     if pushed > 0 || realized > 0 {

@@ -8,8 +8,6 @@ use std::fs;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::SystemTime;
 
@@ -980,13 +978,7 @@ impl<'a> Session<'a> {
             Ok(_) => {
                 self.backoff.reset();
                 self.retried_on_reconnect = false;
-                if self
-                    .gc_checked
-                    .is_none_or(|checked| checked.elapsed() >= GC_CHECK_INTERVAL)
-                {
-                    self.gc_checked = Some(std::time::Instant::now());
-                    collect_garbage(&self.located);
-                }
+                collect_garbage(&self.located, &mut self.gc_checked);
                 Ok(Flow::Wait)
             }
             // Renaming a workspace with a `/` in its name wakes the next sync, so there's no
@@ -1074,29 +1066,34 @@ fn doing(activity: Activity) -> String {
     }
 }
 
-/// Whether a gc runs, in any repository the daemon serves: one at a time is enough.
-static COLLECTING: AtomicBool = AtomicBool::new(false);
-
-/// Starts a gc in the repository on a thread of its own, if it is due (see `musubi_jj::gc`)
-/// and none is running, so that syncs go on meanwhile.
-fn collect_garbage(located: &Located) {
-    if !musubi_jj::gc::due(&located.repo_path, SystemTime::now())
-        || COLLECTING.swap(true, Ordering::AcqRel)
-    {
-        return;
+/// Each session checks at most hourly. Only one repository at a time can collect.
+/// Take the slot before counting files or querying the battery.
+fn gc_permit(
+    checked: &mut Option<std::time::Instant>,
+    now: std::time::Instant,
+    waited: impl FnOnce() -> bool,
+) -> Option<tokio::sync::SemaphorePermit<'static>> {
+    static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    if checked.is_some_and(|last| now.duration_since(last) < GC_CHECK_INTERVAL) {
+        return None;
     }
+    let permit = SLOT.try_acquire().ok()?;
+    *checked = Some(now);
+    waited().then_some(permit)
+}
+
+/// The thread owns the permit. Dropping the closure releases it even if spawning fails.
+fn collect_garbage(located: &Located, checked: &mut Option<std::time::Instant>) {
+    let Some(permit) = gc_permit(checked, std::time::Instant::now(), || {
+        musubi_jj::gc::waited(&located.repo_path, SystemTime::now())
+    }) else {
+        return;
+    };
     let (workspace_root, repo_path) = (located.workspace_root.clone(), located.repo_path.clone());
     let spawned = std::thread::Builder::new()
         .name(format!("gc {}", repo_path.display()))
         .spawn(move || {
-            /// Lets the next gc start once this one ends, however it ends.
-            struct Done;
-            impl Drop for Done {
-                fn drop(&mut self) {
-                    COLLECTING.store(false, Ordering::Release);
-                }
-            }
-            let _done = Done;
+            let _permit = permit;
             let collected = crate::settings::load(&workspace_root, &repo_path)
                 .and_then(|settings| Ok(musubi_jj::gc::collect_if_due(&repo_path, &settings)?));
             match collected {
@@ -1108,7 +1105,6 @@ fn collect_garbage(located: &Located) {
             }
         });
     if let Err(err) = spawned {
-        COLLECTING.store(false, Ordering::Release);
         tracing::warn!("starting gc: {err}");
     }
 }
@@ -1166,6 +1162,23 @@ fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn garbage_collection_shares_one_slot_across_hourly_checks() {
+        let mut first = None;
+        let mut second = None;
+        let now = std::time::Instant::now();
+        let later = now + GC_CHECK_INTERVAL;
+        let unexpected = || panic!("checked the gc marker needlessly");
+        assert!(gc_permit(&mut first, now, || false).is_none());
+        assert!(gc_permit(&mut first, later - Duration::from_secs(1), unexpected).is_none());
+        let job = gc_permit(&mut second, now, || true).expect("slot released when not due");
+        assert!(gc_permit(&mut first, later, unexpected).is_none());
+        drop(job);
+        assert!(gc_permit(&mut first, later, || true).is_some());
+        assert!(gc_permit(&mut first, later, unexpected).is_none());
+        assert!(gc_permit(&mut second, later, || true).is_some());
+    }
 
     /// A missing watch leaves the timer running. A long first sync doesn't queue a
     /// separate fetch for each missed period.

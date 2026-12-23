@@ -130,7 +130,7 @@ fn due_unless(repo_path: &Path, now: SystemTime, on_battery: impl Fn() -> bool) 
 }
 
 /// Whether [`INTERVAL`] has passed since gc last ran, or failed, by `now`.
-fn waited(repo_path: &Path, now: SystemTime) -> bool {
+pub fn waited(repo_path: &Path, now: SystemTime) -> bool {
     let last = fs::metadata(marker(repo_path)).and_then(|meta| meta.modified());
     !last.is_ok_and(|last| now.duration_since(last).is_ok_and(|age| age < INTERVAL))
 }
@@ -152,11 +152,8 @@ fn collect_if_due_at(
     repo_path: &Path,
     settings: &UserSettings,
     now: SystemTime,
-    on_battery: impl Fn() -> bool + Copy,
+    on_battery: impl Fn() -> bool,
 ) -> Result<bool, GcError> {
-    if !due_unless(repo_path, now, on_battery) {
-        return Ok(false);
-    }
     let lock_path = repo_path.join("musubi/gc.lock");
     let lock = fs::OpenOptions::new()
         .write(true)
@@ -169,7 +166,8 @@ fn collect_if_due_at(
         Err(fs::TryLockError::WouldBlock) => return Ok(false),
         Err(fs::TryLockError::Error(err)) => return Err(io_err(&lock_path)(err)),
     }
-    // Another process may have run it while this one waited to look.
+    // Count files and ask about power once, under the lock. A different process
+    // may have collected since the daemon last checked the marker.
     if !due_unless(repo_path, now, on_battery) {
         return Ok(false);
     }
@@ -261,7 +259,13 @@ mod tests {
         let now = SystemTime::now();
         assert!(!due_unless(&path, now, || true));
         assert!(!collect_if_due_at(&path, &repo.settings(), now, || true).unwrap());
-        assert!(collect_if_due_at(&path, &repo.settings(), now, mains).unwrap());
+        let checks = std::cell::Cell::new(0);
+        let battery = || {
+            checks.set(checks.get() + 1);
+            false
+        };
+        assert!(collect_if_due_at(&path, &repo.settings(), now, battery).unwrap());
+        assert_eq!(checks.get(), 1);
         assert!(!waited(&path, now + DAY));
         assert!(!collect_if_due_at(&path, &repo.settings(), now + DAY, mains).unwrap());
         assert!(waited(&path, now + INTERVAL));

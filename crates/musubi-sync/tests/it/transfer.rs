@@ -415,22 +415,117 @@ fn a_remade_hive_fills_from_its_machines() {
     assert_eq!(hive.members[a].core.known().seq, hive.hub.store().head().0);
 }
 
-/// The entire poll, preparation, policy and idle maintenance of a settled copy.
-#[test]
-fn idle_sync_does_no_history_walk_or_transaction() {
+fn observe<T>(target: &'static str, run: impl FnOnce() -> T) -> (T, Vec<&'static str>) {
     use std::sync::{Arc, Mutex};
     use tracing_subscriber::layer::{Context, SubscriberExt as _};
 
-    #[derive(Clone, Default)]
-    struct Work(Arc<Mutex<Vec<&'static str>>>);
+    struct Work(&'static str, Arc<Mutex<Vec<&'static str>>>);
     impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Work {
         fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
-            if event.metadata().target() == "musubi::work" {
-                self.0.lock().unwrap().push(event.metadata().name());
+            if event.metadata().target() == self.0 {
+                self.1.lock().unwrap().push(event.metadata().name());
             }
         }
     }
+    let calls = Arc::default();
+    let events = tracing_subscriber::registry().with(Work(target, Arc::clone(&calls)));
+    let result = tracing::subscriber::with_default(events, run);
+    (result, std::mem::take(&mut *calls.lock().unwrap()))
+}
 
+/// A diamond above an accepted prefix, with one view shared across the boundary.
+#[test]
+fn closure_reads_each_operation_and_view_once() {
+    use jj_lib::op_store::{Operation, View};
+    use musubi_hub::store::HubStore;
+
+    let dir = musubi_testutil::tempdir();
+    let mut hub = HubStore::init(&dir.path().join("hub"), Backend::Simple).unwrap();
+    let view = hub
+        .canonical()
+        .write_view(&View::make_root(Backend::Simple.root_commit()))
+        .unwrap();
+    let write = |hub: &HubStore, name: &str, parents: &[&CanonicalOp]| {
+        let mut op = Operation::make_root(view.clone());
+        op.metadata.description = name.to_owned();
+        op.parents = parents.iter().map(|p| p.0.clone()).collect();
+        hub.canonical().write_operation(&op).unwrap()
+    };
+    let mut base = hub.canonical().root_operation_id().clone();
+    for _ in 0..32 {
+        base = write(&hub, "prefix", &[&base]);
+    }
+    let checked = hub.check_closure(&base.0).unwrap();
+    hub.set_head(1, checked).unwrap();
+    // An incomplete push has no connectivity check, so shouldn't read the boundary.
+    let absent = CanonicalOp(jj_lib::op_store::OperationId::from_bytes(&[1; 64]));
+    let (incomplete, calls) = observe("musubi::log", || hub.check_closure(&absent.0).unwrap());
+    assert!(!incomplete.missing().is_empty());
+    assert!(calls.is_empty());
+
+    // An operation can arrive before its commits. Read its view, but leave the
+    // accepted head's distinct view alone until there is connectivity to check.
+    let missing = jj_lib::backend::CommitId::from_bytes(&[7; 64]);
+    let mut novel = View::make_root(missing);
+    novel.head_ids.insert(Backend::Simple.root_commit());
+    let mut op = Operation::make_root(hub.canonical().write_view(&novel).unwrap());
+    op.parents.push(base.0.clone());
+    let pending = hub.canonical().write_operation(&op).unwrap();
+    let (incomplete, calls) = observe("musubi::log", || hub.check_closure(&pending.0).unwrap());
+    assert!(
+        incomplete
+            .missing()
+            .iter()
+            .any(|s| s.starts_with("commit "))
+    );
+    assert_eq!(calls, ["operation", "operation", "view"]);
+
+    let left = write(&hub, "left", &[&base]);
+    let right = write(&hub, "right", &[&base]);
+    let tip = write(&hub, "merge", &[&left, &right]);
+    let (checked, mut calls) = observe("musubi::log", || hub.check_closure(&tip.0).unwrap());
+    assert!(checked.missing().is_empty());
+    assert!(checked.reaches_head());
+    calls.sort_unstable();
+    assert_eq!(
+        calls,
+        ["operation", "operation", "operation", "operation", "view"]
+    );
+}
+
+/// Rebuilding backwards from the proposed tip would repeatedly apply the same deltas.
+#[test]
+fn closure_rebuilds_a_chain_of_views_in_one_pass() {
+    use jj_lib::op_store::{Operation, View};
+    use musubi_hub::store::HubStore;
+
+    let dir = musubi_testutil::tempdir();
+    let path = dir.path().join("hub");
+    let mut hub = HubStore::init(&path, Backend::Simple).unwrap();
+    let mut tip = hub.canonical().root_operation_id().clone();
+    let root = Backend::Simple.root_commit();
+    for i in 0..12 {
+        let mut view = View::make_root(root.clone());
+        view.wc_commit_ids
+            .insert(format!("w{i}").into(), root.clone());
+        let mut op = Operation::make_root(hub.canonical().write_view(&view).unwrap());
+        op.parents.push(tip.0);
+        tip = hub.canonical().write_operation(&op).unwrap();
+        if i == 9 {
+            let checked = hub.check_closure(&tip.0).unwrap();
+            hub.set_head(1, checked).unwrap();
+        }
+    }
+    drop(hub);
+    let cold = HubStore::open(&path).unwrap();
+    let (checked, calls) = observe("musubi::delta", || cold.check_closure(&tip.0).unwrap());
+    assert!(checked.missing().is_empty());
+    assert_eq!(calls, ["apply"; 11]);
+}
+
+/// The entire poll, preparation, policy and idle maintenance of a settled copy.
+#[test]
+fn idle_sync_does_no_history_walk_or_transaction() {
     let env = TestEnv::new();
     let alpha = env.init_repo("alpha");
     let beta = env.init_repo("beta");
@@ -439,16 +534,10 @@ fn idle_sync_does_no_history_walk_or_transaction() {
     let b = join(&mut hive, &beta);
     hive.sync_all().unwrap();
 
-    let observe = |hive: &mut Hive| {
-        let work = Work::default();
-        let events = tracing_subscriber::registry().with(work.clone());
-        let steps = tracing::subscriber::with_default(events, || hive.sync(a).unwrap());
-        let calls = std::mem::take(&mut *work.0.lock().unwrap());
-        (steps, calls)
-    };
+    let poll = |hive: &mut Hive| observe("musubi::work", || hive.sync(a).unwrap());
     let head = hive.hub_head();
     let before = hive.members[a].adapter.repo().local_heads().unwrap();
-    let (steps, mut calls) = observe(&mut hive);
+    let (steps, mut calls) = poll(&mut hive);
     assert_eq!(steps, 0);
     assert_eq!(hive.hub_head(), head);
     assert_eq!(
@@ -465,7 +554,7 @@ fn idle_sync_does_no_history_walk_or_transaction() {
 
     // Exercise the probes. One new setting costs a transaction and a push.
     alpha.jj(&["config", "set", "--repo", "musubi.forget-after", "1h"]);
-    let (steps, calls) = observe(&mut hive);
+    let (steps, calls) = poll(&mut hive);
     assert_eq!(steps, 2);
     assert_eq!(
         calls.iter().filter(|&&name| name == "transaction").count(),
@@ -485,7 +574,7 @@ fn idle_sync_does_no_history_walk_or_transaction() {
             .unwrap()
     );
     hive.sync_all().unwrap();
-    let (steps, calls) = observe(&mut hive);
+    let (steps, calls) = poll(&mut hive);
     assert_eq!(steps, 0);
     assert!(!calls.contains(&"transaction"), "{calls:?}");
 }

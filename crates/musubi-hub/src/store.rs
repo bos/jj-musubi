@@ -30,6 +30,7 @@ use jj_lib::op_store::OperationId;
 use musubi_jj::canonical::CanonicalError;
 use musubi_jj::canonical::CanonicalStore;
 use musubi_jj::canonical::PresenceMemo;
+use musubi_jj::canonical::Requirements;
 use musubi_jj::canonical::Work;
 use musubi_jj::objects::Backend;
 use musubi_jj::objects::GitObjects;
@@ -323,7 +324,7 @@ impl HubStore {
     /// commits of those it reached and of the head.
     pub fn check_closure(&self, op: &OperationId) -> Result<Closure, StoreError> {
         let mut missing = vec![];
-        let mut reached = vec![];
+        let mut reached = Requirements::default();
         let mut boundary = BTreeSet::from([self.head().1.clone()]);
         let mut origins = HashMap::new();
         let mut seen = HashSet::new();
@@ -358,18 +359,25 @@ impl HubStore {
                 missing.push(format!("view {}", operation.view_id.hex()));
                 continue;
             }
+            self.canonical
+                .require(&mut reached, &canonical, &operation)?;
             stack.extend(operation.parents);
-            reached.push(id);
         }
-        let wanted: Vec<CommitId> = self.required_commits(&reached)?.into_iter().collect();
+        // An incomplete walk cannot check connectivity, so it needs no accepted views.
+        let boundary: Vec<_> = if missing.is_empty() {
+            boundary.into_iter().map(CanonicalOp).collect()
+        } else {
+            vec![]
+        };
+        let (wanted, known) = self.canonical.closure_commits(reached, &boundary)?;
+        let wanted: Vec<_> = wanted.into_iter().collect();
         let objects = self.object_store();
         let absent = objects.missing(&wanted)?;
         missing.extend(absent.iter().map(|id| format!("commit {}", id.hex())));
-        if absent.is_empty() && missing.is_empty() {
+        if missing.is_empty() {
             // Imports check connectivity, but verify anyway: a head is accepted at most
             // once, and accepting one with a hole would break every node that adopts it.
-            let boundary: Vec<OperationId> = boundary.into_iter().collect();
-            let haves: Vec<CommitId> = self.required_commits(&boundary)?.into_iter().collect();
+            let haves: Vec<_> = self.canonical.resolve(known)?.into_iter().collect();
             if let Err(err) = objects.check_connected(&wanted, &haves) {
                 missing.push(err.to_string());
             }

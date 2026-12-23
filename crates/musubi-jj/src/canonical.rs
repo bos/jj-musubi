@@ -122,6 +122,27 @@ pub struct CanonicalStore {
     meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
+/// Commit requirements of operations already decoded during a closure check. Defer
+/// reading their views until the walk finds the boundary with accepted history.
+#[derive(Default)]
+pub struct Requirements {
+    views: HashSet<ViewId>,
+    named: HashSet<Vec<u8>>,
+}
+
+impl Requirements {
+    fn insert(&mut self, id: &[u8]) {
+        if !self.named.contains(id) {
+            self.named.insert(id.to_vec());
+        }
+    }
+
+    fn finish(mut self, store: &CanonicalStore) -> BTreeSet<CommitId> {
+        self.named.remove(store.shared.root_commit_id.as_bytes());
+        self.named.into_iter().map(CommitId::new).collect()
+    }
+}
+
 /// The store as jj's [`OpStore`], for jj's walks over operations.
 #[derive(Debug)]
 struct Shared {
@@ -508,35 +529,101 @@ impl CanonicalStore {
         &self,
         ops: &[CanonicalOp],
     ) -> Result<BTreeSet<CommitId>, CanonicalError> {
-        let len = self.shared.root_commit_id.as_bytes().len();
-        let mut views = HashSet::new();
-        let mut named: HashSet<Vec<u8>> = HashSet::new();
-        let mut found = |id: &[u8]| {
-            (id.len() == len).then(|| {
-                if !named.contains(id) {
-                    named.insert(id.to_vec());
+        self.resolve(self.requirements(ops)?)
+    }
+
+    /// Include the predecessors of a decoded operation, even if it shares its view
+    /// with an earlier operation.
+    pub fn require(
+        &self,
+        wanted: &mut Requirements,
+        id: &CanonicalOp,
+        op: &Operation,
+    ) -> Result<(), CanonicalError> {
+        for commit in op_commit_ids(op) {
+            if commit.as_bytes().len() != self.shared.root_commit_id.as_bytes().len() {
+                return Err(CanonicalError::MalformedOperation(id.0.hex()));
+            }
+            wanted.insert(commit.as_bytes());
+        }
+        if !is_root_view(&op.view_id) {
+            wanted.views.insert(op.view_id.clone());
+        }
+        Ok(())
+    }
+
+    /// Read each shared view once. Leave unrelated accepted views for the
+    /// connectivity check, which runs only if all wanted commits are present.
+    pub fn closure_commits(
+        &self,
+        wanted: Requirements,
+        boundary: &[CanonicalOp],
+    ) -> Result<(BTreeSet<CommitId>, Requirements), CanonicalError> {
+        let mut known = self.requirements(boundary)?;
+        let wanted = self.resolve_views(wanted, &mut known)?;
+        Ok((wanted, known))
+    }
+
+    /// Finish collecting the commits named by these operations and their views.
+    pub fn resolve(&self, required: Requirements) -> Result<BTreeSet<CommitId>, CanonicalError> {
+        self.resolve_views(required, &mut Requirements::default())
+    }
+
+    fn resolve_views(
+        &self,
+        mut required: Requirements,
+        pending: &mut Requirements,
+    ) -> Result<BTreeSet<CommitId>, CanonicalError> {
+        let requested = std::mem::take(&mut required.views);
+        let bases = self.shared.log.bases(&requested, &pending.views);
+        let mut views: Vec<_> = requested.iter().chain(&bases).collect();
+        self.shared.log.order_views(&mut views);
+        for view in views {
+            let wanted = requested.contains(view);
+            let known = pending.views.remove(view);
+            self.view_commits(view, |id| {
+                if wanted {
+                    required.insert(id);
                 }
-            })
-        };
+                if known {
+                    pending.insert(id);
+                }
+            })?;
+        }
+        Ok(required.finish(self))
+    }
+
+    fn requirements(&self, ops: &[CanonicalOp]) -> Result<Requirements, CanonicalError> {
+        let len = self.shared.root_commit_id.as_bytes().len();
+        let mut required = Requirements::default();
         for id in ops {
             if id == self.root_operation_id() {
                 continue;
             }
             let op = self.operation_bytes(id)?;
             let malformed = || CanonicalError::MalformedOperation(id.0.hex());
-            let view_id = ViewId::new(encoded_view_id(&op).ok_or_else(malformed)?.to_vec());
-            encoded_op_commits(&op, &mut found).ok_or_else(malformed)?;
-            // Predecessors belong to each operation, but many operations can share
-            // one view. The implicit root view refers only to the root commit.
-            if is_root_view(&view_id) || !views.insert(view_id.clone()) {
-                continue;
+            let view = ViewId::new(encoded_view_id(&op).ok_or_else(malformed)?.to_vec());
+            encoded_op_commits(&op, &mut |id| {
+                (id.len() == len).then(|| required.insert(id))
+            })
+            .ok_or_else(malformed)?;
+            if !is_root_view(&view) {
+                required.views.insert(view);
             }
-            let view = self.shared.view_bytes(&view_id)?;
-            encoded_view_commits(&view, &mut found)
-                .ok_or_else(|| CanonicalError::MalformedView(view_id.hex()))?;
         }
-        named.remove(self.shared.root_commit_id.as_bytes());
-        Ok(named.into_iter().map(CommitId::new).collect())
+        Ok(required)
+    }
+
+    fn view_commits(
+        &self,
+        id: &ViewId,
+        mut found: impl FnMut(&[u8]),
+    ) -> Result<(), CanonicalError> {
+        let view = self.shared.view_bytes(id)?;
+        encoded_view_commits(&view, &mut |commit| {
+            (commit.len() == self.shared.root_commit_id.as_bytes().len()).then(|| found(commit))
+        })
+        .ok_or_else(|| CanonicalError::MalformedView(id.hex()))
     }
 
     /// Verifies and stores an operation received from a peer. The operation's view must
@@ -945,6 +1032,32 @@ mod tests {
         let mut next = operation(&op_id, op.view_id.clone());
         next.commit_predecessors = Some(BTreeMap::from([(commit(18), vec![commit(19)])]));
         let next_id = store.write_operation(&next).unwrap();
+        // The closure check already decoded the second operation. Only the view is
+        // shared with the accepted boundary, not either operation's predecessors.
+        let mut pending = Requirements::default();
+        store.require(&mut pending, &next_id, &next).unwrap();
+        let (wanted, known) = store
+            .closure_commits(pending, std::slice::from_ref(&op_id))
+            .unwrap();
+        assert_eq!(store.resolve(known).unwrap(), expected);
+        let mut next_required = referenced_commits(&next, &view);
+        next_required.remove(&root_commit);
+        assert_eq!(wanted, next_required);
+
+        // The stored delta for a different view uses the accepted view as its
+        // base. Rebuilding through it must not mix the two sets of commits.
+        let distinct = View::make_root(commit(20));
+        let child = operation(&op_id, store.write_view(&distinct).unwrap());
+        let child_id = store.write_operation(&child).unwrap();
+        let cold = CanonicalStore::open(dir.path(), root_commit.clone()).unwrap();
+        let mut pending = Requirements::default();
+        cold.require(&mut pending, &child_id, &child).unwrap();
+        let (wanted, known) = cold
+            .closure_commits(pending, std::slice::from_ref(&op_id))
+            .unwrap();
+        assert_eq!(wanted, BTreeSet::from([commit(20)]));
+        assert_eq!(cold.resolve(known).unwrap(), expected);
+
         expected.extend([commit(18), commit(19)]);
         assert_eq!(store.required_commits(&[op_id, next_id]).unwrap(), expected);
     }

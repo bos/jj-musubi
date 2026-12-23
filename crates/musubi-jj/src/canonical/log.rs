@@ -29,6 +29,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fs;
 use std::fs::File;
 use std::io;
@@ -393,6 +394,7 @@ impl Log {
 
     /// An operation's encoding, if the log has it.
     pub fn operation(&self, id: &OperationId) -> io::Result<Option<Vec<u8>>> {
+        tracing::trace!(name: "operation", target: "musubi::log", "reading an operation");
         let span = self
             .index_having(|index| index.ops.contains_key(id))?
             .ops
@@ -454,8 +456,40 @@ impl Log {
         Ok(provisional[id])
     }
 
+    /// Which accepted views we'll reconstruct anyway on the way to wanted ones.
+    /// A delta always uses the previous view. Stopping at the previous wanted
+    /// view keeps these walks disjoint.
+    pub fn bases(&self, wanted: &HashSet<ViewId>, accepted: &HashSet<ViewId>) -> Vec<ViewId> {
+        let mut bases = vec![];
+        if !accepted.is_empty() {
+            let index = self.index();
+            let recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+            for mut at in wanted {
+                while recent.as_ref().is_none_or(|(id, _)| id != at)
+                    && let Some(base) = index.views.get(at).and_then(|entry| entry.base.as_ref())
+                    && !wanted.contains(base)
+                {
+                    if accepted.contains(base) {
+                        bases.push(base.clone());
+                    }
+                    at = base;
+                }
+            }
+        }
+        bases
+    }
+
+    /// Read stored views in log order so each can seed rebuilding the next.
+    pub fn order_views(&self, views: &mut [&ViewId]) {
+        if views.len() > 1 {
+            let index = self.index();
+            views.sort_by_cached_key(|id| index.views.get(*id).map(|entry| entry.payload.offset));
+        }
+    }
+
     /// A view in normal form, if the log has it.
     pub fn view(&self, id: &ViewId) -> io::Result<Option<Arc<Vec<u8>>>> {
+        tracing::trace!(name: "view", target: "musubi::log", "reading a view");
         let index = self.index_having(|index| index.views.contains_key(id))?;
         if !index.views.contains_key(id) {
             return Ok(None);
@@ -472,6 +506,7 @@ impl Log {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let apply = |base: &[u8], delta| {
+            tracing::trace!(name: "apply", target: "musubi::delta", "applying a view delta");
             bundle::apply_view_delta(base, &self.read(delta)?)
                 .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
         };
@@ -982,6 +1017,10 @@ mod tests {
             b.index().views[&second_id].base,
             Some(ViewId::from_bytes(&first.id))
         );
+        let first_id = ViewId::from_bytes(&first.id);
+        let mut views = [&second_id, &first_id];
+        b.order_views(&mut views);
+        assert_eq!(views, [&first_id, &second_id]);
         assert_eq!(a.unread().unwrap(), 0);
     }
 }

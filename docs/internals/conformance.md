@@ -329,6 +329,16 @@ It checks partway through an out-of-order import, after filling the holes and af
 The index supplies the parents of unsettled operations, so provisional generations need no
 operation reads and live for one walk.
 
+`transfer::closure_reads_each_operation_and_view_once` checks a merge and its two parents
+above a 32-operation accepted prefix. The log sees four operation requests (the three new
+operations and their boundary), one for the view they share and none for a missing proposal.
+A proposal missing a commit reads its own view and skips the distinct accepted view.
+`encoded_commits_are_referenced_commits` checks that both sides of the boundary keep commits
+from the shared view but only their own operations' predecessors. These counts measure requests
+to the log. `closure_rebuilds_a_chain_of_views_in_one_pass` counts actual delta applications
+on a cold log. Twelve successive views cost eleven applications even with ten already
+accepted.
+
 `transfer::idle_sync_does_no_history_walk_or_transaction` traces a full round on two settled
 colocated repositories. It counts the node's head reads and merged-repository loads, probes
 the canonical ancestry walks, maintenance transactions and activity timestamp reads, and

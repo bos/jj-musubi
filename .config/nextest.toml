@@ -11,6 +11,12 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 # profile); the protocol core's false replies run everywhere.
 default-filter = "not test(/^e2e_search_/) and not test(=lies::nodes_recover_from_wrong_replies)"
 
+# A broken ancestry guard can spin in a sync. Check the law first so mutation runs
+# fail on the wrong answer even with a single test worker.
+[[profile.default.overrides]]
+filter = "test(=adapter::ancestry_distinguishes_a_base_from_its_descendant)"
+priority = 95
+
 [profile.ci]
 default-filter = "not test(/^e2e_search_/)"
 

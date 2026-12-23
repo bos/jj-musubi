@@ -400,6 +400,14 @@ production boundary, rather than by changing a protocol fake:
 
 | Change | Caught by |
 | --- | --- |
+| Resubscribe after the last listener has gone away | `attach_resubscribes_a_full_table` |
+| Answer an incomplete push with a stale-head rejection or walk closure twice | `push_storage_retries` in [Kani](bounded-verification.md#mutation-evidence-and-cost) |
+| Forget the pushed head or its acknowledgement until the fetch base advances | `objects::a_push_is_protected_as_soon_as_its_reply_is_learned` |
+| Treat unreadable push records as absent | `objects::an_unreadable_push_record_is_not_an_absent_one` |
+| Omit base objects on the strength of an incomplete local view | `objects::an_empty_object_reply_retries_from_the_remade_hub` |
+| Probe a complete or incomplete base again without a poll or base change | `one_completeness_probe_per_base_per_round` |
+| Bypass a snapshot hold when only one limit is enabled | The [publication tests](../../crates/musubi-sync/tests/it/publication.rs) exercise each limit alone |
+| Drop the reverse merge check | `found::a_loop_through_a_forgotten_workspace_names_the_rebase` and `found::rebases_that_form_a_loop_pause_instead_of_breaking_jj` |
 | Peer timeout becomes a generic error | [Stream failure classification][stream-failures] |
 | Native ancestry is constant or inverted | [Native ancestry law][native-ancestry] |
 | Every error permanently pauses a copy | [Retryable-error classification][native-recovery] |

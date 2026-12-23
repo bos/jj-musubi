@@ -259,7 +259,7 @@ mutants-adapter *args: oracle
     hooks='pushing|permit_publication|learned'
     MUSUBI_ORACLE=$PWD/formal/.lake/build/bin/oracle cargo mutants \
         --package musubi-sync --file crates/musubi-sync/src/node.rs \
-        --re "history_lost|NodeAdapter::(read_heads|note_accepted)|>::(accepted_base|is_ancestor|objects_missing|$hooks)" \
+        --re "history_lost|HistoryChecks::check|read_optional_op|base_complete|NodeAdapter::(read_heads|note_accepted)|>::(accepted_base|is_ancestor|objects_missing|$hooks)" \
         --test-tool nextest --build-timeout 600 --timeout 120 \
         --output mutants.out-adapter "$@" \
         -- --max-fail 1:immediate --lib --test races --test it -E "$filter"

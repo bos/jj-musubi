@@ -1394,15 +1394,28 @@ cannot change an observable result rather than adding implementation-shaped asse
 kill them. These campaigns sample particular assumptions; they do not replace the proofs,
 conformance tests, faults, fuzzing or generated search.
 
-#### Interpreting the adapter survivor
+#### Controls for redundant work
 
-The selected adapter campaign has a known survivor: inverting the cached-base equality filter
-in `accepted_base`. The adapter clears the cache when polling or changing the saved base, so
-in its supported lifecycle the entry is absent or tagged with that base. Inverting the filter
-recomputes completeness. With stable repository contents it gives the same answer; extra I/O
-can fail or notice concurrent collection sooner. This loses an optimization without returning
-an incorrect cached answer. With this generator the adapter recipe exits 2 for that survivor;
-inspect any other survivor separately.
+Inverting the base cache key comparison used to survive the adapter campaign. It can give
+the correct answer while asking the store about the same commits again.
+`one_completeness_probe_per_base_per_round` counts probes for complete and incomplete
+bases, a base change, invalidation and a failed read. `history_checks_only_walk_new_history`
+exercises the native checks beyond the core's `heads` call. On a fast-forward the last head
+already known to contain both watched operations suffices. If the old head is gone the
+checks must still distinguish keeping those operations from losing them. A fork where
+only the base survives catches reuse of the wrong ancestry result.
+
+A stream mutation retaining subscriptions with no listeners passed all 29 transport tests.
+`attach_resubscribes_a_full_table` now reconnects with 1,024, one and zero live subscriptions.
+It caught 1,024 requests where only one was needed. The generated stream campaign caught
+all 13 compilable mutants on Linux on 2026-12-22. Eleven others failed to compile.
+
+The adapter campaign on that date started with ten survivors and one timeout. The
+ancestry law now runs first so a constant answer fails before a longer sync can loop.
+With the revised checks the campaign caught 36 mutants, six failed to compile and
+none timed out. The core campaign caught 51 and 25 failed to compile. The campaign
+selections change with the code. See the
+[defect examples](conformance.md#evidence-that-the-check-has-teeth) for what failed.
 
 A hand-made control checks an assumption the generator does not mutate: limiting `history_lost`
 to the outermost error must fail `node::tests::permanent_history_loss_survives_error_context` on

@@ -1311,6 +1311,21 @@ mod tests {
         assert_eq!(store.parents(&orphan_id).unwrap(), [root]);
     }
 
+    /// A small oracle over the generated edges. Visit siblings last to first, the order
+    /// specified by the stack walk. Removing an entry visits it once and stops at gaps.
+    fn take_ancestors(
+        graph: &mut HashMap<CanonicalOp, Vec<CanonicalOp>>,
+        heads: &[CanonicalOp],
+        order: &mut Vec<CanonicalOp>,
+    ) {
+        for head in heads.iter().rev() {
+            if let Some(parents) = graph.remove(head) {
+                take_ancestors(graph, &parents, order);
+                order.push(head.clone());
+            }
+        }
+    }
+
     /// Walking down from both sides in order of generation finds what `ancestors_until`
     /// does when it stops at everything the bases reach, and in the same order, whatever
     /// order the log holds the operations in, and in a store that lacks some of them.
@@ -1322,6 +1337,7 @@ mod tests {
         let view_id = writer.write_view(&view_with_heads(1)).unwrap();
         let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(12));
         let mut ops: Vec<CanonicalOp> = vec![];
+        let mut graph = HashMap::new();
         let mut generations: HashMap<CanonicalOp, u64> = HashMap::from([(root.clone(), 0)]);
         for i in 0..count {
             let mut op = operation(&root, view_id.clone());
@@ -1343,15 +1359,22 @@ mod tests {
                 .unwrap()
                 + 1;
             let id = writer.write_operation(&op).unwrap();
+            graph.insert(
+                id.clone(),
+                op.parents
+                    .iter()
+                    .cloned()
+                    .map(CanonicalOp)
+                    .collect::<Vec<_>>(),
+            );
             generations.insert(id.clone(), generation);
             ops.push(id);
         }
         // The same operations, stored in another order.
+        let view = writer.view_bytes(&view_id).unwrap();
         let reader_dir = dir.path().join("reader");
         let reader = CanonicalStore::open(&reader_dir, commit(0)).unwrap();
-        reader
-            .import_view(&view_id, &writer.view_bytes(&view_id).unwrap())
-            .unwrap();
+        reader.import_view(&view_id, &view).unwrap();
         let mut remaining = ops.clone();
         while !remaining.is_empty() {
             let next = tc.draw(gs::integers::<usize>().max_value(remaining.len() - 1));
@@ -1363,11 +1386,11 @@ mod tests {
         let reopened = CanonicalStore::open(&reader_dir, commit(0)).unwrap();
         // Some of them, as a store that lacks a parent of what it has.
         let partial = CanonicalStore::open(&dir.path().join("partial"), commit(0)).unwrap();
-        partial
-            .import_view(&view_id, &writer.view_bytes(&view_id).unwrap())
-            .unwrap();
+        partial.import_view(&view_id, &view).unwrap();
+        let mut subset = HashMap::new();
         for id in &ops {
             if tc.draw(gs::booleans()) {
+                subset.insert(id.clone(), graph[id].clone());
                 partial
                     .import_operation(id, &writer.operation_bytes(id).unwrap())
                     .unwrap();
@@ -1384,37 +1407,39 @@ mod tests {
         };
         let heads = pick("heads");
         let bases = pick("bases");
-        for (store, complete) in [
-            (&writer, true),
-            (&reader, true),
-            (&reopened, true),
-            (&partial, false),
+        for (store, edges) in [
+            (&writer, &graph),
+            (&reader, &graph),
+            (&reopened, &graph),
+            (&partial, &subset),
         ] {
             for id in &ops {
-                if complete {
+                if edges.len() == graph.len() {
                     // The log works out every one, whatever order it holds them in.
                     assert_eq!(
                         store.shared.log.generation(&id.0).unwrap(),
                         Some(generations[id])
                     );
                     assert_eq!(store.generation(id).unwrap(), generations[id]);
-                } else if store.has_operation(id) {
+                } else if edges.contains_key(id) {
                     for parent in store.parents(id).unwrap() {
                         assert!(store.generation(&parent).unwrap() < store.generation(id).unwrap());
                     }
                 }
             }
-            let below: HashSet<_> = store
-                .ancestors_until(&bases, |_| false)
-                .unwrap()
-                .into_iter()
-                .collect();
+            let mut remaining = edges.clone();
+            let mut below = vec![];
+            take_ancestors(&mut remaining, &bases, &mut below);
+            let mut expected = vec![];
+            take_ancestors(&mut remaining, &heads, &mut expected);
+            assert_eq!(store.ancestors_until(&bases, |_| false).unwrap(), below);
             assert_eq!(
-                store.ancestors_excluding(&heads, &bases).unwrap(),
                 store
                     .ancestors_until(&heads, |id| below.contains(id))
-                    .unwrap()
+                    .unwrap(),
+                expected
             );
+            assert_eq!(store.ancestors_excluding(&heads, &bases).unwrap(), expected);
         }
     }
 

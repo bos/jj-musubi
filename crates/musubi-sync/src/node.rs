@@ -523,9 +523,6 @@ impl LocalRepo for NodeAdapter {
     }
 
     fn staged_parents(&self, op: &OpId) -> anyhow::Result<Option<Vec<OpId>>> {
-        if self.is_local(op)? {
-            return Ok(None);
-        }
         if let Some(parents) = self.staged.get(op) {
             return Ok(Some(parents.clone()));
         }

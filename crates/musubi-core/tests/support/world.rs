@@ -286,11 +286,9 @@ impl World {
             }
             Step::Realized(op) => self.act(json!({"kind": "realize", "node": node, "opId": op})),
             Step::Advanced(_) => self.act(json!({"kind": "advance", "node": node})),
-            Step::Send(requests) => {
-                for request in requests {
-                    self.check_upload(node, &request);
-                    self.send_request(node, request);
-                }
+            Step::Send(request) => {
+                self.check_upload(node, &request);
+                self.send_request(node, request);
             }
         }
         true
@@ -411,7 +409,7 @@ impl World {
         self.round_trip(sent_before);
     }
 
-    /// One policy step whose requests reach the hub at once, and whose replies come
+    /// One policy step whose request reaches the hub at once and whose reply comes
     /// straight back: a fast round trip, interleaved with whatever else is going on.
     pub fn exchange(&mut self, node: usize, merge_objs: usize) {
         let sent_before = self.net.len();

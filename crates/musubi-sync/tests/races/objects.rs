@@ -28,11 +28,10 @@ fn poll(hive: &mut Fixture, node: usize) {
 fn next_request(hive: &mut Fixture, node: usize) -> Request<OpId, Attachment> {
     let member = &mut hive.hive.members[node];
     let step = member.core.step(&mut member.adapter).unwrap();
-    let Step::Send(mut requests) = step else {
+    let Step::Send(request) = step else {
         panic!("expected one request: {step:?}")
     };
-    assert_eq!(requests.len(), 1);
-    requests.pop().unwrap()
+    request
 }
 
 /// A remade hub may know neither an old requested operation nor its objects. Returning

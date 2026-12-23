@@ -433,11 +433,10 @@ debug.commit-timestamp = "2020-01-01T00:00:00Z"
             // Alpha publishes M. Delta realizes it detached, then the hub goes back to Q:
             // delta's physical head is still P, but its labels and local store already hold M.
             let member = &mut hive.members[0];
-            let Step::Send(mut requests) = member.core.step(&mut member.adapter).unwrap() else {
+            let Step::Send(request) = member.core.step(&mut member.adapter).unwrap() else {
                 panic!("alpha must publish its merge")
             };
-            assert_eq!(requests.len(), 1);
-            let handled = hive.handle(requests.pop().unwrap()).unwrap();
+            let handled = hive.handle(request).unwrap();
             assert!(handled.publish.is_some());
             let member = &mut hive.members[0];
             member

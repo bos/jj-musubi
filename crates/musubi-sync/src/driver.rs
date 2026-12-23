@@ -104,10 +104,8 @@ impl NodeDriver {
                     }
                     return Ok(steps);
                 }
-                Step::Send(requests) => {
-                    for request in requests {
-                        self.deliver(request).await?;
-                    }
+                Step::Send(request) => {
+                    self.deliver(request).await?;
                 }
                 Step::Merged => tracing::debug!("merged the op heads"),
                 Step::Realized(op) => {

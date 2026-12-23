@@ -2,7 +2,7 @@
 //!
 //! [`NodeCore`] holds the node's volatile protocol state and implements the policy. Its
 //! persistent state lives in the [`LocalRepo`]: the jj repository in production, a model of
-//! it in tests. Neither performs I/O on the network: [`NodeCore::step`] returns requests to
+//! it in tests. Neither performs I/O on the network: [`NodeCore::step`] returns a request to
 //! send, and [`NodeCore::handle`] consumes replies.
 
 use std::collections::HashMap;
@@ -28,7 +28,7 @@ pub trait LocalRepo {
     type Attachment;
     type Error;
 
-    /// The canonical forms of the local op heads (canonicalizing any new local operations).
+    /// Nonempty canonical op heads, including newly translated local operations.
     fn heads(&mut self) -> Result<Vec<Self::Op>, Self::Error>;
 
     /// Whether `op` is present locally, as an original or a realization.
@@ -76,7 +76,7 @@ pub trait LocalRepo {
         attachment: &Self::Attachment,
     ) -> Result<(), Self::Error>;
 
-    /// The parents of a staged operation, or `None` if it is not staged.
+    /// For a nonlocal operation, its staged parents, or `None` if it is not staged.
     fn staged_parents(&self, op: &Self::Op) -> Result<Option<Vec<Self::Op>>, Self::Error>;
 
     /// The operations among `ops` whose objects are not all present, locally or staged.
@@ -132,7 +132,7 @@ pub enum Step<O, A> {
     Merged,
     Realized(O),
     Advanced(O),
-    Send(Vec<Request<O, A>>),
+    Send(Request<O, A>),
 }
 
 /// What [`NodeCore::handle`] did with a reply.
@@ -161,16 +161,6 @@ pub struct NodeCore<O> {
     plan: VecDeque<O>,
 }
 
-/// What [`NodeCore::survey`] found below `known.head`.
-struct Survey<O> {
-    /// The staged operations that can be realized, parents first.
-    plan: VecDeque<O>,
-    /// Whether some operation is not staged yet.
-    missing_ops: bool,
-    /// The staged operations whose objects are not all here.
-    missing_objects: Vec<O>,
-}
-
 impl<O: Clone + Ord + Hash + Debug> NodeCore<O> {
     /// A node that has just started: it knows only the root operation.
     pub fn new(root: O) -> Self {
@@ -186,11 +176,6 @@ impl<O: Clone + Ord + Hash + Debug> NodeCore<O> {
 
     pub fn known(&self) -> &Head<O> {
         &self.known
-    }
-
-    /// The operations left in the current realization plan, in order.
-    pub fn planned(&self) -> impl ExactSizeIterator<Item = &O> {
-        self.plan.iter()
     }
 
     /// What a node sends when it connects, and on every poll: a `Fetch` of the hub's head,
@@ -211,46 +196,35 @@ impl<O: Clone + Ord + Hash + Debug> NodeCore<O> {
         R: LocalRepo<Op = O>,
     {
         let heads = repo.heads()?;
-        if heads.len() >= 2 {
+        // Heads are nonempty. A merge or a new reply can invalidate what we'd send,
+        // so decide on one request at a time.
+        let [head] = heads.as_slice() else {
             repo.merge_heads()?;
             return Ok(Step::Merged);
-        }
-        let known = self.known.head.clone();
-        if !repo.is_local(&known)? {
-            if self.plan.is_empty() {
-                let survey = Self::survey(repo, &known)?;
-                if survey.plan.is_empty() {
-                    return self.fetch(repo, survey);
-                }
-                self.plan = survey.plan;
+        };
+        let known = &self.known.head;
+        if head != known {
+            if !self.plan.is_empty() || !repo.is_local(known)? {
+                return self.catch_up(repo);
             }
-            let op = self.plan.pop_front().expect("planned above");
-            repo.realize(&op)?;
-            return Ok(Step::Realized(op));
+            if !repo.is_ancestor(known, head)? {
+                repo.advance(known)?;
+                repo.set_accepted_base(known)?;
+                return Ok(Step::Advanced(known.clone()));
+            }
         }
         self.plan.clear();
-        let mut descends = false;
-        for head in &heads {
-            descends |= repo.is_ancestor(&known, head)?;
-        }
-        if !descends {
-            repo.advance(&known)?;
-            repo.set_accepted_base(&known)?;
-            return Ok(Step::Advanced(known));
-        }
         // The hub accepted `known`, and this node has it: fetch from here next time, so
         // that nothing is fetched twice, even when `known` is this node's own push. A
         // restart forgets `known`, so its root says nothing.
-        if self.known.seq > 0 && repo.accepted_base()? != known {
-            repo.set_accepted_base(&known)?;
+        if self.known.seq > 0 && repo.accepted_base()? != *known {
+            repo.set_accepted_base(known)?;
         }
-        // Not two or more heads, and op heads are never empty.
-        let head = &heads[0];
-        if *head == known {
+        if head == known {
             return Ok(Step::Idle);
         }
         // `known ∈ anc*(head)`: push, uploading what the hub lacks with it.
-        Ok(Step::Send(vec![self.push(repo, head)?]))
+        Ok(Step::Send(self.push(repo, head)?))
     }
 
     /// A `Push` of `head`, which descends from `known.head`, uploading what the hub lacks.
@@ -271,94 +245,47 @@ impl<O: Clone + Ord + Hash + Debug> NodeCore<O> {
         })
     }
 
-    /// Walks `anc*(known)` down to the local operations, once: which staged operations can
-    /// be realized now, in an order that puts parents first, and what the rest lack.
-    fn survey<R>(repo: &R, known: &O) -> Result<Survey<O>, R::Error>
+    /// Plan a complete batch, parents first. A missing operation calls for Fetch,
+    /// which brings objects too. Only ask about objects once we have the whole graph.
+    fn catch_up<R>(&mut self, repo: &mut R) -> Result<Step<O, R::Attachment>, R::Error>
     where
         R: LocalRepo<Op = O>,
     {
-        let mut missing_ops = false;
-        let mut local = HashSet::new();
-        let mut parents_of = HashMap::new();
-        // Staged operations, each after its parents.
-        let mut order = vec![];
-        let mut seen = HashSet::new();
-        // (operation, whether its parents have been pushed)
-        let mut stack = vec![(known.clone(), false)];
-        while let Some((op, expanded)) = stack.pop() {
-            if expanded {
-                order.push(op);
-                continue;
-            }
-            if !seen.insert(op.clone()) {
-                continue;
-            }
-            if repo.is_local(&op)? {
-                local.insert(op);
-                continue;
-            }
-            match repo.staged_parents(&op)? {
-                None => missing_ops = true,
-                Some(parents) => {
-                    stack.push((op.clone(), true));
-                    stack.extend(parents.iter().map(|parent| (parent.clone(), false)));
-                    parents_of.insert(op, parents);
+        if self.plan.is_empty() {
+            let mut order = Vec::new();
+            let mut seen = HashSet::new();
+            let mut stack = vec![(self.known.head.clone(), false)];
+            while let Some((op, expanded)) = stack.pop() {
+                if expanded {
+                    order.push(op);
+                } else if seen.insert(op.clone())
+                    && (op == self.known.head || !repo.is_local(&op)?)
+                {
+                    let Some(parents) = repo.staged_parents(&op)? else {
+                        return Ok(Step::Send(self.poll(repo)?));
+                    };
+                    stack.push((op, true));
+                    stack.extend(parents.into_iter().map(|parent| (parent, false)));
                 }
             }
-        }
-        let without_objects: HashSet<O> = if order.is_empty() {
-            HashSet::new()
-        } else {
-            repo.objects_missing(&order)?.into_iter().collect()
-        };
-        let mut plan = VecDeque::new();
-        let mut planned = HashSet::new();
-        for op in order {
-            let parents_ready = parents_of[&op]
-                .iter()
-                .all(|parent| local.contains(parent) || planned.contains(parent));
-            if parents_ready && !without_objects.contains(&op) {
-                planned.insert(op.clone());
-                plan.push_back(op);
+            let mut missing = repo.objects_missing(&order)?;
+            if !missing.is_empty() {
+                missing.sort();
+                return Ok(Step::Send(Request::GetObjects {
+                    haves: repo.objects_request(&missing)?,
+                    base: repo.accepted_base()?,
+                    for_ops: missing,
+                }));
             }
+            self.plan = order.into();
         }
-        let mut missing_objects: Vec<O> = without_objects.into_iter().collect();
-        missing_objects.sort();
-        Ok(Survey {
-            plan,
-            missing_ops,
-            missing_objects,
-        })
-    }
-
-    /// Requests whatever `closure(known.head)` still lacks, as a survey found: operations
-    /// come with their objects from `Fetch`, which asks about the hub's head, the newest
-    /// `known.head`; `GetObjects` asks only for objects of operations already staged.
-    fn fetch<R>(&self, repo: &R, survey: Survey<O>) -> Result<Step<O, R::Attachment>, R::Error>
-    where
-        R: LocalRepo<Op = O>,
-    {
-        let Survey {
-            missing_ops,
-            missing_objects,
-            ..
-        } = survey;
-        let mut requests = vec![];
-        if missing_ops {
-            requests.push(self.poll(repo)?);
+        let op = self.plan.pop_front().expect("known head is not local");
+        // A failed write may have taken effect. Survey again before relying on it.
+        if let Err(error) = repo.realize(&op) {
+            self.plan.clear();
+            return Err(error);
         }
-        if !missing_objects.is_empty() {
-            requests.push(Request::GetObjects {
-                haves: repo.objects_request(&missing_objects)?,
-                base: repo.accepted_base()?,
-                for_ops: missing_objects,
-            });
-        }
-        Ok(if requests.is_empty() {
-            Step::Idle
-        } else {
-            Step::Send(requests)
-        })
+        Ok(Step::Realized(op))
     }
 
     pub fn handle<R>(

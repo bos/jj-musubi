@@ -136,10 +136,8 @@ impl World {
             let member = &mut self.fx.hive.members[m];
             match member.core.step(&mut member.adapter)? {
                 Step::Idle => break,
-                Step::Send(requests) => {
-                    for request in requests {
-                        deliver(self, request)?;
-                    }
+                Step::Send(request) => {
+                    deliver(self, request)?;
                 }
                 Step::Realized(_) => {
                     realized += 1;

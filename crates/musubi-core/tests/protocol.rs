@@ -686,9 +686,7 @@ fn fetch_after_own_push_asks_only_for_newer_operations() {
     }
 }
 
-/// Catching up on a long history costs time linear in its length: each staged operation is
-/// read a bounded number of times, and objects are checked in a few batches, not once per
-/// operation per step.
+/// One traversal and one batched object query for an uninterrupted, fully staged history.
 #[test]
 fn catching_up_is_linear() {
     let length = 200;
@@ -699,9 +697,12 @@ fn catching_up_is_linear() {
         head = *world.local_ops(1).last().unwrap();
     }
     world.quiesce();
-    let (reads, checks) = world.repo_work(0);
-    assert!(reads <= 4 * length, "{reads} reads of staged operations");
-    assert!(checks <= 4, "{checks} object checks");
+    assert_eq!(world.repo_work(0), (length, 1));
+
+    // An idle decision needs no history walk, object query or persistent write.
+    world.arm_storage(usize::MAX, Timing::Before);
+    assert!(!world.node_step(0, 0));
+    assert_eq!(world.stop_storage().0, ["node.heads", "node.accepted_base"]);
 }
 
 /// A node that crashed after staging operations but before staging their objects asks for

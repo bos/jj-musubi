@@ -193,16 +193,14 @@ impl Hive {
         self.members[node].adapter.before_sync()
     }
 
-    /// Takes one policy step and delivers its requests. Returns false if the core is idle;
+    /// Takes one policy step and delivers its request. Returns false if the core is idle;
     /// the caller decides whether to reconcile idle state or stop at this boundary.
     fn step_through(&mut self, node: usize, through: &mut Through<'_>) -> anyhow::Result<bool> {
         let member = &mut self.members[node];
         match member.core.step(&mut member.adapter)? {
             Step::Idle => return Ok(false),
-            Step::Send(requests) => {
-                for request in requests {
-                    self.request(node, request, through)?;
-                }
+            Step::Send(request) => {
+                self.request(node, request, through)?;
             }
             Step::Merged | Step::Realized(_) | Step::Advanced(_) => {}
         }

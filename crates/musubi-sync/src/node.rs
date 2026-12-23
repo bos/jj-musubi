@@ -182,10 +182,14 @@ impl NodeAdapter {
     /// where their parents went (`NodeRepo::replace_abandoned_working_copies`), and the work
     /// that shows it again, such as creating a bookmark, needn't touch them: then nothing
     /// would arrive to realize.
-    pub fn when_idle(&mut self) -> anyhow::Result<bool> {
+    pub fn when_idle(&mut self, core: &NodeCore<OpId>) -> anyhow::Result<bool> {
         self.clock.tick(&mut self.repo);
         self.repo.settle()?;
-        Ok(self.repo.maintain(|| self.clock.now(), EXPIRY_STAGGER)?)
+        Ok(self.repo.maintain(
+            &canonical(&core.known().head),
+            || self.clock.now(),
+            EXPIRY_STAGGER,
+        )?)
     }
 
     /// The repository, for tests that act on it, as by crashing it, with its time moved on

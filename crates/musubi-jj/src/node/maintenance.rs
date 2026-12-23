@@ -49,6 +49,7 @@ impl NodeRepo {
     /// change the heads even between two checks that themselves write nothing.
     pub fn maintain(
         &mut self,
+        idle_head: &CanonicalOp,
         now: impl FnOnce() -> SystemTime,
         stagger: Duration,
     ) -> Result<bool, NodeError> {
@@ -57,6 +58,11 @@ impl NodeRepo {
             Some(head) if head.current(self)? => head,
             _ => self.merged_head()?,
         };
+        // A native command can also arrive between the policy's idle decision
+        // and our first observation. Let the policy see that work first.
+        if head.canonical != *idle_head {
+            return Ok(true);
+        }
         let now = now();
         let mut changed = false;
         type Check = fn(&NodeRepo, &MergedHead) -> Result<bool, NodeError>;

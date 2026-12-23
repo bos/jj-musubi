@@ -173,7 +173,7 @@ impl Hive {
     ) -> anyhow::Result<usize> {
         self.begin_sync(node, through)?;
         for steps in 0..10_000 {
-            if !self.step_through(node, through)? && !self.members[node].adapter.when_idle()? {
+            if !self.step_through(node, through)? {
                 return Ok(steps);
             }
         }
@@ -194,12 +194,11 @@ impl Hive {
         self.members[node].adapter.before_sync()
     }
 
-    /// Takes one policy step and delivers its request. Returns false if the core is idle;
-    /// the caller decides whether to reconcile idle state or stop at this boundary.
+    /// Takes one policy step, including maintenance when idle. Returns whether to continue.
     fn step_through(&mut self, node: usize, through: &mut Through<'_>) -> anyhow::Result<bool> {
         let member = &mut self.members[node];
         match member.core.step(&mut member.adapter)? {
-            Step::Idle => return Ok(false),
+            Step::Idle => return member.adapter.when_idle(&member.core),
             Step::Send(request) => {
                 self.request(node, request, through)?;
             }

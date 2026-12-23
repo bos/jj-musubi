@@ -9,6 +9,7 @@ use std::process::Command;
 use std::time::Duration;
 use std::time::SystemTime;
 
+use musubi_core::node::Step;
 use musubi_jj::node::NodeRepo;
 use musubi_jj::objects::Backend;
 use musubi_jj::op_id::CanonicalOp;
@@ -498,10 +499,23 @@ fn maintenance_notices_concurrent_work() {
     let mut hive = Hive::new(&env.root().join("hub"), Backend::GIT).unwrap();
     let a = join(&mut hive, &alpha);
     hive.sync_all().unwrap();
+    // First change the head after the idle decision, before maintenance starts.
+    hive.fetch(a).unwrap();
+    let member = &mut hive.members[a];
+    assert!(matches!(
+        member.core.step(&mut member.adapter).unwrap(),
+        Step::Idle
+    ));
+    alpha.jj(&["describe", "-m", "before maintenance"]);
+    assert!(member.adapter.when_idle(&member.core).unwrap());
+    hive.sync_all().unwrap();
+
+    // Then change it after maintenance has loaded the head.
     let before = hive.hub_head();
     let node = hive.members[a].adapter.repo_mut();
     let more = node
         .maintain(
+            &CanonicalOp(before.clone()),
             || {
                 alpha.jj(&["describe", "-m", "concurrent work"]);
                 SystemTime::now()

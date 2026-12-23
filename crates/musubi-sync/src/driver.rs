@@ -89,7 +89,7 @@ impl NodeDriver {
             // remain independent; every outgoing request names immutable operations.
             let _publication = musubi_jj::node::publication_lock(self.adapter.repo().repo_path())?;
             match self.core.step(&mut self.adapter)? {
-                Step::Idle if self.adapter.when_idle()? => {}
+                Step::Idle if self.adapter.when_idle(&self.core)? => {}
                 Step::Idle => {
                     // Learning the head alone, as after a restart, changes nothing here.
                     let Tally { pushed, realized } = self.tally;

@@ -128,7 +128,5 @@ just kani --harness push_storage_retries
 just kani
 ```
 
-Use the `just` recipe, which enforces `KANI_MEMORY_MB` (4096 by default), rather than invoking
-Kani directly. The proof is opt-in; `just check` does not compile `cfg(kani)` modules.
-Changes to this proof or the push handler it covers need `just kani` as well as the relevant
-ordinary checks. Keep unwinding assertions enabled.
+Run `just kani` for changes to these proofs or the code they cover. The nightly job runs
+it too. Keep unwinding assertions enabled and check that all five cover properties hold.

@@ -28,7 +28,7 @@ on the next run. *The search* is the generated end-to-end tests below, run with 
 | Example tests | each crate's `tests/` | jj integration details: translation, git refs, objects, joins, transports, the hub's hives, the CLI | ~0.2–0.5 s per test |
 | Fault tests | `crates/musubi-sync/tests/it/faults.rs`, `crates/musubi-sync/tests/it/lies.rs` | Malformed requests reaching the hub's decoders, malformed replies reaching a node's, well-formed but wrong replies reaching its protocol core and repository, and links that die or stall partway through a sync | ~0.2–1.5 s per test |
 | Fuzz targets | `fuzz/` | Bytes no honest peer sends reaching the decoders of frames, messages, bundles, and imported operations and views | Minutes to hours a run; opt-in |
-| Kani proofs | `#[cfg(kani)]` modules | Arithmetic on sizes and offsets, and bounded hub pushes across storage failures and retries | Arithmetic under a second each; storage solver ~11 s on macOS arm64; opt-in |
+| Kani proofs | `#[cfg(kani)]` modules | Arithmetic on sizes and offsets, and bounded hub pushes across storage failures and retries | Arithmetic under a second each; storage solver ~11 s on macOS arm64; nightly and on demand |
 | Generated end-to-end tests | `crates/musubi-sync/tests/e2e_search` | Everything interacting: real `jj` commands, real repositories, faults | Seconds per case; opt-in |
 
 Costs are approximate measurements, mostly on 32 Linux cores; the Kani storage figure is from
@@ -832,34 +832,32 @@ adapter also makes bounded retries tractable:
 
 - `blobs::proofs`: where the bytes of a chunk that extend what a blob's receiver has start,
   for any length so far, offset and chunk length, including offsets near `u64::MAX`.
-- `wire::proofs`: a chunk leaves at least as much room for its envelope at every payload a
-  hub may offer as at the smallest, where the unit test `a_full_chunk_fits` shows that it is
-  enough.
-- `service::proofs`: the hub's check for the last chunk of a download can't overflow, for any
-  offset and length a node asks for, and holds exactly when the read reached the end.
+- `wire::proofs`: for every supported payload, a full chunk uses at least half (rounded
+  down), leaves at most 1 KiB for framing and fits in both directions. Kani sizes the
+  empty envelopes with postcard and substitutes the chunk's encoded length and raw bytes.
+  `a_full_chunk_fits` checks this calculation against both encodings at the minimum payload
+  and where the length prefix grows.
+- `service::proofs`: a download reads as many bytes as the request and remaining data allow,
+  and the end check is exact even when the requested range would overflow.
 - `remote::proofs`: each window of chunks an upload or download sends starts at its offset,
   goes up a chunk at a time without overflowing, and either reaches the end or is a full
   window, of any size up to eight.
 - `musubi-core::storage_proofs`: the production push handler over a three-operation graph,
   with two independently faulty pushes, retained import subsets, a complete honest retry
-  and an idempotent replay. It checks closed monotone heads and truthful replies, in about
-  11 seconds of solver time. [Bounds, adapter assumptions and mutation
-  evidence](bounded-verification.md) distinguish this opt-in check from unbounded liveness
-  or verification of the real storage adapters.
+  and a replay. It checks closed monotone heads, exact reply kinds and a bound on closure
+  checks. See [bounds, adapter assumptions and mutation evidence](bounded-verification.md).
 
 It is slow on code that handles strings or long buffers: a proof that `fit_error` cuts a
 message to fit, which takes more than 1 KiB of message to reach the cut, ran for 15 minutes
 without finishing. Keep that to the fuzz targets and Hegel. A harness that collects into a
 `Vec` can run out of memory where one that walks the same iterator takes a second.
 
-`just kani` runs every proof, and takes cargo-kani's options, as in `just kani --harness
-window`. It skips the CLI crate, which has no proofs and pulls in a version of `futures` that
-fails to build under Kani. Install with `cargo install --locked kani-verifier` and then
-`cargo kani setup`, once.
-The proofs build only under `cargo kani`, so `just check` doesn't build them. CBMC, which Kani
-runs, can take all a machine's memory on a proof it can't finish, and macOS enforces no
-`ulimit` on memory, so `just kani` stops the run once it holds more than `KANI_MEMORY_MB`
-(4096 unless set). Run Kani only through it.
+The [nightly job](../../.github/workflows/kani.yml) runs `just kani` separately from
+`just check`. Run `cargo install --locked --version 0.68.0 kani-verifier` and then
+`cargo kani setup` once. Use `just kani` for all proofs or pass cargo-kani options, as in
+`just kani --harness window`. The recipe skips the CLI crate, which has no proofs and
+depends on a version of `futures` Kani can't compile. Always use the recipe so a runaway
+solver is stopped at `KANI_MEMORY_MB` (4096 by default).
 
 ## Generated end-to-end tests
 

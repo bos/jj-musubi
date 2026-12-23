@@ -1,0 +1,30 @@
+name: Kani
+
+on:
+  schedule:
+    - cron: "13 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: just
+      - run: cargo install --locked --version 0.68.0 kani-verifier
+      - run: cargo kani setup
+      # Kani exits successfully even when a cover goal becomes unreachable.
+      - shell: bash
+        run: |
+          just kani 2>&1 | tee "$RUNNER_TEMP/kani.log"
+          grep -F '5 of 5 cover properties satisfied' "$RUNNER_TEMP/kani.log"

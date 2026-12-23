@@ -353,7 +353,11 @@ Requirements:
 - Once local history is normalized, `canon` is injective on its replicated portion: distinct
   reachable local operations, down to the join points, have distinct canonical forms and
   their parents correspond. This lets properties over canonical ids describe the local
-  graph. History before a join point stays local. An interrupted head move or a delayed jj
+  graph. History before a join point stays local. When the join itself was abandoned,
+  an unmarked root child can still be private, even if it was reparented. Compare against
+  the recorded joins and their ancestors. If garbage collection removed the evidence, keep
+  that branch local. Without any shared head the adapter refuses to sync.
+  An interrupted head move or a delayed jj
   command can temporarily leave two reachable local versions of one canonical operation;
   recovery and reparenting must normalize them before that graph correspondence applies.
   Unreachable realizations are garbage that `jj util gc` can remove.

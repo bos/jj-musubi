@@ -248,6 +248,7 @@ impl NodeAdapter {
             |op| store.has_operation(&canonical(op)),
             |a, b| Ok(store.is_ancestor_of(&canonical(a), &canonical(b))?),
         )?;
+        anyhow::ensure!(!heads.is_empty(), NodeError::MissingJoin);
         Ok(heads)
     }
 
@@ -362,6 +363,7 @@ pub fn history_lost(err: &anyhow::Error) -> bool {
             cause.downcast_ref::<NodeError>(),
             Some(
                 NodeError::UnreachableHistory
+                    | NodeError::MissingJoin
                     | NodeError::RewrittenRealization
                     // Compatibility until 2027-02-25: see `NodeRepo::refuse_retired_keys`.
                     | NodeError::RetiredKeys

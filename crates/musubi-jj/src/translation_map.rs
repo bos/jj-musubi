@@ -6,8 +6,9 @@
 //! without fsync, and a line that a power cut tore, or that the next line was appended to,
 //! is ignored.
 //!
-//! Rows start with `walked`: older two-field rows could cache a child above an identity-only
-//! source alias without walking its parents. Ignore those disposable entries and rebuild them.
+//! Only `checked` rows respect the join boundary after an abandon. Older `walked` rows
+//! could publish pre-join history and two-field rows could omit ancestors. Rebuild both
+//! from jj on first use. Old releases also ignore the new rows.
 
 use std::collections::HashMap;
 use std::fs;
@@ -96,7 +97,7 @@ impl TranslationMap {
         // In one write, not writeln!'s several, so that two processes appending at once
         // don't interleave their lines.
         let start = if self.unended { "\n" } else { "" };
-        let line = format!("{start}walked {} {}\n", local.0.hex(), canonical.0.hex());
+        let line = format!("{start}checked {} {}\n", local.0.hex(), canonical.0.hex());
         self.file.write_all(line.as_bytes())?;
         self.unended = false;
         Ok(())
@@ -123,7 +124,7 @@ impl TranslationMap {
 fn parse(line: &[u8]) -> Option<(LocalOp, CanonicalOp)> {
     let (local, canonical) = std::str::from_utf8(line)
         .ok()?
-        .strip_prefix("walked ")?
+        .strip_prefix("checked ")?
         .split_once(' ')?;
     Some((LocalOp(whole_id(local)?), CanonicalOp(whole_id(canonical)?)))
 }
@@ -161,7 +162,8 @@ mod tests {
         let dir = musubi_testutil::tempdir();
         let path = dir.path().join("translation");
         let (local, canonical) = (local(0xa), canonical(0xb));
-        fs::write(&path, format!("{} {}\n", local.0.hex(), canonical.0.hex())).unwrap();
+        let pair = format!("{} {}", local.0.hex(), canonical.0.hex());
+        fs::write(&path, format!("{pair}\nwalked {pair}\n")).unwrap();
         let mut map = TranslationMap::open(&path).unwrap();
         assert_eq!(map.canonical_of(&local), None);
         assert_eq!(map.local_of(&canonical), None);
@@ -183,7 +185,7 @@ mod tests {
         fs::write(
             &path,
             format!(
-                "walked {} {}\nwalked {} {}",
+                "checked {} {}\nchecked {} {}",
                 a.0.hex(),
                 b.0.hex(),
                 c.0.hex(),
@@ -213,7 +215,7 @@ mod tests {
         let (mut text, mut whole, mut torn) = (String::new(), vec![], vec![]);
         for i in 0..lines {
             let (local, canonical) = (local(2 * i), canonical(2 * i + 1));
-            let line = format!("walked {} {}", local.0.hex(), canonical.0.hex());
+            let line = format!("checked {} {}", local.0.hex(), canonical.0.hex());
             let is_torn = tc.draw(gs::booleans());
             if is_torn {
                 let cut = tc.draw(gs::integers::<usize>().max_value(line.len() - 1));

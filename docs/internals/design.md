@@ -1058,6 +1058,14 @@ the user brings the operations back, as `jj op integrate` can, the heads reach t
 copy syncs on. Otherwise they make a new copy and bring their work across ([troubleshooting.md,
 "Rescue work in a new copy"](../troubleshooting.md#rescue-work-in-a-new-copy)).
 
+There is a separate failure before the first sync. If an abandon removes the join point,
+a command started earlier can leave only history the join was supposed to replace.
+A cached realization of another machine's work can occur on both sides of a fresh join.
+Work by the current machine key in a parent's history places a command after the join.
+Otherwise `is_before_join` checks the old history, including operations jj reparented.
+If missing records make the answer ambiguous or no shared head remains, `MissingJoin`
+pauses this copy. The daemon would otherwise keep retrying the same history.
+
 These are not lost history:
 
 - **History from before the join.** The join operation's parent is the root, so nothing below it

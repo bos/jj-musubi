@@ -248,6 +248,11 @@ pub enum NodeError {
     /// would put them back.
     #[error("{HISTORY_GONE}")]
     UnreachableHistory,
+    #[error(
+        "cannot tell which history to share after `jj op abandon`. Keep this repo and rescue \
+         your work in a new copy"
+    )]
+    MissingJoin,
     /// An operation that realizes one of the hive's no longer has that operation's parents,
     /// as after `jj op abandon`. Which, the log says.
     #[error("{HISTORY_GONE}")]

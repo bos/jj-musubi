@@ -21,8 +21,8 @@ Follow the symptom:
 - **The hub is unreachable:** see [Reaching the hub](#reaching-the-hub).
 - **The hub didn't answer in time:** see [A busy hub](#a-busy-hub).
 - **Sending is held:** see [Accidental files and cleanup](#accidental-files-and-cleanup).
-- **This repository lost history the hive has:**
-  [rescue work in a new copy](#rescue-work-in-a-new-copy).
+- If you see **This repository lost history the hive has** or **Cannot tell which history
+  to share**, [rescue work in a new copy](#rescue-work-in-a-new-copy).
 - **This repository can't sync while its workspace … has a "/" in its name:** rename the
   workspace in its directory, as the hint says; see [Other machines'
   workspaces](how-it-works.md#other-machines-workspaces). If you ran `jj workspace forget` on
@@ -232,11 +232,11 @@ operation ids may no longer exist. The history rewrite and metadata updates leav
 files untouched; the preceding snapshot follows jj's normal colocated Git import/export behavior
 and may update checkout files.
 
-To recover wanted files without approving held history, make a new copy with `musubi clone
-<hive> <new-directory>` and copy only the files you want into it. Don't copy `.jj` or `.git`.
-Describe or commit the copied work with jj, then run `musubi sync` there. Keep the original
-until you've checked the wanted work on another machine. For whole commits, use the rescue
-below; fetching also brings ancestors, which may contain unwanted content.
+To recover wanted files without approving held history, [make and verify a new
+copy](#rescue-work-in-a-new-copy). Copy only the files you want into it. Don't copy
+`.jj` or `.git`. Describe or commit the copied work with jj, then run `musubi sync` there.
+Keep the original until you've checked the wanted work on another machine. Fetching whole
+commits also brings ancestors, which may contain unwanted content.
 
 ## Purge shared history
 
@@ -270,14 +270,24 @@ to each hub removal, creation or clone command if the hive lives elsewhere.
 
 ## Rescue work in a new copy
 
+If sync reports "cannot tell which history to share", musubi couldn't find
+history to send without risking sharing operations from before you joined. This can
+happen after `jj op abandon` removes the operation that was current when you joined,
+especially if jj has since cleaned up old operations. The daemon stops trying to sync this
+copy. Keep the original repo and bring wanted work into a new copy as below.
+
 If the error says this repo lost history the hive has, retrying or rejoining won't help:
 `jj op abandon` removed operations that the hub and other machines still have ([Abandoning
 operations](guides/working-across-machines.md#abandoning-operations)). `musubi status` shows
 the same message. Keep the original repo: its work is still there.
 
-Make a new copy with `musubi clone <hive> <new-directory>`. Bring across work since the last
-successful sync, or all wanted work if the first sync never finished. You can copy files as
-above, or transfer commits:
+In the original copy, print the hive id and hub with
+`musubi status -T 'id ++ "\n" ++ hub ++ "\n"'`. Use those two lines in
+`musubi clone <hive-id> <new-directory> --hub <hub>`. Run the same status command in
+the new copy and check that both lines match before bringing across any work.
+
+Bring across work since the last successful sync, or all wanted work if the first sync
+never finished. You can copy files as above, or transfer commits with these steps.
 
 1. In the original copy, choose the commits you need. If rescuing held history, check their
    ancestors for unwanted content before fetching; transfer

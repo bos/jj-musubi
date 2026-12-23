@@ -9,6 +9,7 @@ use musubi_transport::TransportError;
 fn permanent_history_loss_survives_error_context() {
     for cause in [
         NodeError::UnreachableHistory,
+        NodeError::MissingJoin,
         NodeError::RewrittenRealization,
     ] {
         let error = anyhow::Error::new(cause);

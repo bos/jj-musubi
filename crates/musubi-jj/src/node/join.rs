@@ -9,7 +9,6 @@ use std::io;
 use std::io::Write as _;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use futures::TryStreamExt as _;
 use jj_lib::backend::CommitId;
@@ -553,8 +552,7 @@ fn parse_joins(bytes: &[u8]) -> Vec<(LocalOp, CanonicalOp, String)> {
 }
 
 /// This repository's join points, the canonical join operations they stand for, and the
-/// history from before them. `ancestors` is kept until a join point is recorded; `before` is
-/// never forgotten.
+/// history from before them. Recording a new join can move the boundary.
 #[derive(Default)]
 pub(super) struct Joins {
     /// The canonical join operation each join point maps to, by the join point's
@@ -563,7 +561,7 @@ pub(super) struct Joins {
     /// The local join points, as recorded.
     pub(super) points: Vec<LocalOp>,
     /// The ancestors of the join points, once needed: the history from before the joins.
-    pub(super) ancestors: Option<Arc<HashSet<LocalOp>>>,
+    pub(super) ancestors: Option<HashSet<LocalOp>>,
     /// Local operations found to come from before this repository joined: ancestors of a
     /// join point, and operations all of whose parents are (see [`NodeRepo::canonicalize`]).
     pub(super) before: BTreeSet<LocalOp>,
@@ -576,6 +574,7 @@ impl Joins {
         self.by_fingerprint.insert(fingerprint, canonical);
         self.points.push(local);
         self.ancestors = None;
+        self.before.clear();
     }
 
     /// Whether this repository has joined no hive.

@@ -4,9 +4,9 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use jj_lib::object_id::ObjectId as _;
+use jj_lib::op_store::OpStoreError;
 use jj_lib::op_store::Operation as StoreOperation;
 use jj_lib::op_store::OperationId;
 use jj_lib::op_store::View;
@@ -15,6 +15,7 @@ use pollster::FutureExt as _;
 
 use super::NodeError;
 use super::NodeRepo;
+use super::join::fingerprint;
 use crate::canonical::CanonicalError;
 use crate::canonical::Work;
 use crate::format_guard;
@@ -178,12 +179,15 @@ impl NodeRepo {
         let mut renamed = false;
         let mut current = vec![];
         for parent in parents {
-            if self.joins.before.contains(parent) {
+            // A realization first seen below a fresh join can have acquired
+            // a shared mapping since. Use that mapping wherever it occurs.
+            let Some(canonical) = self.canonical_of(parent) else {
+                assert!(
+                    self.joins.before.contains(parent),
+                    "parents canonicalized first"
+                );
                 continue;
-            }
-            let canonical = self
-                .canonical_of(parent)
-                .expect("parents canonicalized first");
+            };
             // A warm cache can know an old source and its realization under the same
             // canonical id. New children must use the preferred physical parent.
             renamed |= self
@@ -258,18 +262,18 @@ impl NodeRepo {
                 stack.extend(missing.map(|parent| (parent.clone(), None)));
                 continue;
             }
-            let late = parents.iter().any(|parent| self.late.contains(parent));
             let canonical_id = if let Some(canonical) = OpAttrs(&op.metadata.attributes).canonical()
             {
-                if self.is_realization_before_join(&id)? {
+                let Some(named) = self.realized_canonical(&id, &op, &parents, canonical)? else {
                     self.joins.before.insert(id);
                     continue;
-                }
-                self.realized_canonical(&id, &op, canonical)?
-            } else if self.is_before_join(&id, &op)? {
+                };
+                named
+            } else if self.is_before_join(&id, &op, &parents)? {
                 self.joins.before.insert(id);
                 continue;
             } else {
+                let late = parents.iter().any(|parent| self.late.contains(parent));
                 let (parents, renamed) = self.current_parents(&parents);
                 if renamed || late {
                     self.late.push(id.clone());
@@ -294,40 +298,81 @@ impl NodeRepo {
         if self.joins.is_empty() {
             return Ok(false);
         }
-        Ok(self.join_ancestors()?.contains(id))
+        if let Some(ancestors) = &self.joins.ancestors {
+            return Ok(ancestors.contains(id));
+        }
+        let ancestors = self.join_ancestors()?;
+        Ok(self.joins.ancestors.insert(ancestors).contains(id))
     }
 
-    /// Whether a local operation that isn't a join point or a realization, whose parents are
-    /// canonicalized or from before the join, is from before the join too: all of its
-    /// parents are, or it is the first of the history before a join, on the root. Another
-    /// operation on the root, as `jj op abandon` leaves when it abandons everything below
-    /// one, is the hive's, which then finds the history it had abandoned.
-    fn is_before_join(&mut self, id: &LocalOp, op: &StoreOperation) -> Result<bool, NodeError> {
-        let parents = LocalOp::parents_of(op);
-        if parents
-            .iter()
-            .all(|parent| self.joins.before.contains(parent))
-        {
-            return Ok(!parents.is_empty());
-        }
-        if parents.as_slice() != std::slice::from_ref(self.root_op_id()) || self.joins.is_empty() {
+    /// A first join records work under this copy's key. A fresh join gives it
+    /// a new key. A parent with work by this key therefore places a command on
+    /// shared history. A cached realization from another machine cannot do that
+    /// alone: it can be identical on both sides of a fresh join.
+    fn is_before_join(
+        &self,
+        id: &LocalOp,
+        op: &StoreOperation,
+        parents: &[LocalOp],
+    ) -> Result<bool, NodeError> {
+        if self.joins.is_empty() || parents.is_empty() {
             return Ok(false);
         }
-        Ok(self.join_ancestors()?.contains(id))
+        let mut foreign = false;
+        for parent in parents {
+            // The root and parents confined to pre-join history have no mapping.
+            let Some(canonical) = self.map.canonical_of(parent) else {
+                continue;
+            };
+            // canonical_view needs the same cached presence.
+            let presence = self.presences.presence(&self.canonical, canonical)?;
+            if presence.worked(self.machine.key()).is_some() {
+                return Ok(false);
+            }
+            foreign = true;
+        }
+        // Abandoning one side of a private merge can leave the root beside
+        // another private parent. Neither connects it to the hive.
+        if !foreign && parents != std::slice::from_ref(self.root_op_id()) {
+            return Ok(true);
+        }
+        // Only the root or a foreign branch connects this command to shared
+        // history. Match a reparented original by what the rewrite preserves.
+        let store = self.loader.op_store();
+        let mut stack = self.joins.points.clone();
+        let mut seen = HashSet::new();
+        while let Some(ancestor) = stack.pop() {
+            if ancestor == *id {
+                return Ok(true);
+            }
+            if ancestor == *self.root_op_id() || !seen.insert(ancestor.clone()) {
+                continue;
+            }
+            let original = match store.read_operation(&ancestor.0).block_on() {
+                Ok(op) => op,
+                Err(OpStoreError::ObjectNotFound { .. }) if foreign => {
+                    return Err(NodeError::MissingJoin);
+                }
+                Err(OpStoreError::ObjectNotFound { .. }) => return Ok(true),
+                Err(err) => return Err(err.into()),
+            };
+            if original.view_id == op.view_id && fingerprint(&original) == fingerprint(op) {
+                return Ok(true);
+            }
+            stack.extend(LocalOp::parents_of(&original));
+        }
+        Ok(false)
     }
 
-    /// The ancestors of the join points reachable from the op heads, but for the root: the
-    /// history before the joins. A join point `jj op abandon` rewrote is one by its
-    /// fingerprint, as `canonicalize` takes it, with the rewritten history below it.
-    fn join_ancestors(&mut self) -> Result<Arc<HashSet<LocalOp>>, NodeError> {
-        if let Some(ancestors) = &self.joins.ancestors {
-            return Ok(ancestors.clone());
-        }
-        let op_store = self.loader.op_store().clone();
+    /// Ancestors of recorded join points and reachable rewrites of them, but for the root.
+    /// A join point `jj op abandon` rewrote is one by its fingerprint, as `canonicalize`
+    /// takes it, with the rewritten history below it.
+    fn join_ancestors(&self) -> Result<HashSet<LocalOp>, NodeError> {
+        let op_store = self.loader.op_store();
         let root = self.root_op_id().clone();
         let mut seen = HashSet::new();
         let mut stack = self.local_heads()?;
-        let mut below_joins: Vec<LocalOp> = vec![];
+        let mut below_joins = vec![];
         while let Some(id) = stack.pop() {
             if id == root || !seen.insert(id.clone()) {
                 continue;
@@ -342,18 +387,35 @@ impl NodeRepo {
                 stack.extend(LocalOp::parents_of(&op));
             }
         }
+        // GC can expire any unreachable original independently, even a parent of
+        // one it kept. Finish the required live walk first so a hole there fails.
+        let missing_boundary = below_joins.is_empty();
         let mut ancestors = HashSet::new();
-        let mut stack = below_joins;
-        while let Some(id) = stack.pop() {
-            if id == *self.root_op_id() || !ancestors.insert(id.clone()) {
-                continue;
+        let old = self
+            .joins
+            .points
+            .iter()
+            .filter(|id| !seen.contains(*id))
+            .cloned()
+            .collect();
+        for (required, mut stack) in [(true, below_joins), (false, old)] {
+            while let Some(id) = stack.pop() {
+                if id == root || !ancestors.insert(id.clone()) {
+                    continue;
+                }
+                match op_store.read_operation(&id.0).block_on() {
+                    Ok(op) => stack.extend(LocalOp::parents_of(&op)),
+                    Err(OpStoreError::ObjectNotFound { .. }) if !required => {
+                        // Without either boundary even a known realization could
+                        // belong to a previous hive, before a fresh join.
+                        if missing_boundary {
+                            return Err(NodeError::MissingJoin);
+                        }
+                    }
+                    Err(err) => return Err(err.into()),
+                }
             }
-            stack.extend(LocalOp::parents_of(
-                &op_store.read_operation(&id.0).block_on()?,
-            ));
         }
-        let ancestors = Arc::new(ancestors);
-        self.joins.ancestors = Some(ancestors.clone());
         Ok(ancestors)
     }
 
@@ -362,23 +424,34 @@ impl NodeRepo {
     /// metadata, so a rewritten realization still names its canonical operation, but has other
     /// parents: it is the hive's operation on parents that are not its own, which stops this
     /// copy syncing where the abandon dropped operations the hive has. Its parents must already
-    /// be canonicalized.
+    /// be canonicalized. Returns `None` for a realization confined to pre-join history.
     fn realized_canonical(
         &mut self,
         id: &LocalOp,
         op: &StoreOperation,
+        local_parents: &[LocalOp],
         canonical: &str,
-    ) -> Result<CanonicalOp, NodeError> {
+    ) -> Result<Option<CanonicalOp>, NodeError> {
+        let below_join = self.is_realization_before_join(id)?;
         let named = OperationId::try_from_hex(canonical)
             .map(CanonicalOp)
-            .filter(|c| self.canonical.has_operation(c))
-            .ok_or_else(|| NodeError::DanglingAttribute {
+            .filter(|c| self.canonical.has_operation(c));
+        let Some(canonical_id) = named else {
+            if below_join {
+                return Ok(None);
+            }
+            return Err(NodeError::DanglingAttribute {
                 op: id.0.hex(),
                 canonical: canonical.to_owned(),
-            })?;
-        let local_parents = LocalOp::parents_of(op);
-        let canonical_id = named;
-        let (parents, renamed) = self.current_parents(&local_parents);
+            });
+        };
+        let wanted = self.canonical.parents(&canonical_id)?;
+        let (parents, renamed) = self.current_parents(local_parents);
+        // After a fresh join the same realization can also parent new work.
+        // Reuse it only if every native parent still maps to the named history.
+        if below_join && (parents.len() != local_parents.len() || parents != wanted) {
+            return Ok(None);
+        }
         if renamed
             || local_parents
                 .iter()
@@ -386,13 +459,16 @@ impl NodeRepo {
         {
             self.late.push(id.clone());
         }
-        let wanted = self.canonical.parents(&canonical_id)?;
-        if parents != wanted && self.reaches_all(&parents, &wanted)? && !self.late.contains(id) {
+        if parents == wanted {
+            return Ok(Some(canonical_id));
+        }
+        if self.reaches_all(&parents, &wanted)? {
             // Put back on the parents it names, with what is above it, before anything else
             // reads the op heads (`reparent_late`).
-            self.late.push(id.clone());
-        }
-        if parents != wanted && !self.reaches_all(&parents, &wanted)? {
+            if !self.late.contains(id) {
+                self.late.push(id.clone());
+            }
+        } else {
             if !OpAttrs(&op.metadata.attributes).has_original_parents() {
                 // An operation this machine wrote, which musubi rewrote and marked
                 // (`reparent_late`, `with_per_machine`), cut off from what its canonical
@@ -402,7 +478,7 @@ impl NodeRepo {
                 // (`NodeAdapter::read_heads`).
                 let mut op = op.clone();
                 OpAttrs(&mut op.metadata.attributes).remove_canonical();
-                return self.write_canonical(id, &op, parents);
+                return self.write_canonical(id, &op, parents).map(Some);
             }
             // For the daemon's log: the error says what a user needs.
             tracing::info!(
@@ -412,7 +488,7 @@ impl NodeRepo {
             );
             return Err(NodeError::RewrittenRealization);
         }
-        Ok(canonical_id)
+        Ok(Some(canonical_id))
     }
 
     /// Whether every one of `wanted` is one of `have` or below one. `jj op abandon` of an

@@ -731,6 +731,97 @@ fn abandoning_everything_before_the_first_sync_syncs_on() {
     assert!(hive.visible(1).iter().any(|c| c.ends_with(" second")));
 }
 
+/// Abandoning one side all the way to the root leaves a merge on the root and the
+/// other private branch. Neither parent connects that merge to the hive.
+#[test]
+fn abandoning_one_parent_of_a_private_merge_keeps_it_private() {
+    let env = TestEnv::new();
+    let repo = env.init_repo("alpha");
+    repo.jj(&["bookmark", "create", "left", "-r", "@"]);
+    let left = op_log(&repo).swap_remove(0).0;
+    repo.jj(&["--at-op", "@-", "bookmark", "create", "right", "-r", "@"]);
+    repo.jj(&["status"]);
+    repo.jj(&["describe", "-m", "joining"]);
+    let join = op_log(&repo).swap_remove(0).0;
+    let mut hive = Fixture::unsynced(env, vec![repo]);
+    let repo = hive.repo(0);
+    repo.jj(&["describe", "-m", "later"]);
+    repo.jj(&["op", "abandon", &join]);
+    repo.jj(&["op", "abandon", &format!("..{left}")]);
+    hive.reopen(0);
+    assert!(hive.node(0).canonical_heads().unwrap().is_empty());
+}
+
+/// A late command on the join point's parent leaves a second head from before the join.
+/// Once merged, abandoning just the join can leave only that old history in this round's
+/// translation cache. A single physical head can't be merged any further.
+#[test]
+fn abandoning_the_join_during_first_sync_does_not_spin() {
+    let env = TestEnv::new();
+    let alpha = env.init_repo("alpha");
+    let beta = env.init_repo("beta");
+    alpha.jj(&["bookmark", "create", "private", "-r", "@"]);
+    let (old, private) = op_log(&alpha).swap_remove(0);
+    alpha.jj(&["describe", "-m", "joining"]);
+    let (join, _) = op_log(&alpha).swap_remove(0);
+    let mut hive = Fixture::unsynced(env, vec![alpha, beta]);
+    hive.repo(0)
+        .jj(&["--at-op", "@-", "describe", "-m", "late"]);
+    hive.hive.members[0].adapter.before_sync().unwrap();
+    hive.repo(0).jj(&["op", "abandon", &join]);
+
+    assert_eq!(hive.node(0).local_heads().unwrap().len(), 1);
+    let member = &mut hive.hive.members[0];
+    let err = member.core.step(&mut member.adapter).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "cannot tell which history to share after `jj op abandon`. Keep this repo and rescue your work in a new copy"
+    );
+    assert!(hive.node(0).canonical_heads().unwrap().is_empty());
+    // A previous release could cache the pre-join branch as shared before going
+    // offline. Even a complete old cache hit must not bypass the join boundary.
+    let cached = op_log(hive.repo(0)).swap_remove(0).0;
+    std::fs::write(
+        hive.repo(0).repo_path().join("musubi/translation"),
+        format!("walked {cached} {old}\n"),
+    )
+    .unwrap();
+    // A restart loses the in-memory classification. Even after a second abandon
+    // moves the private operation to the root, its history must not be uploaded.
+    hive.reopen(0);
+    assert!(hive.node(0).canonical_heads().unwrap().is_empty());
+    hive.repo(0).jj(&["op", "abandon", &format!("..{old}-")]);
+    assert!(
+        op_log(hive.repo(0))
+            .iter()
+            .any(|(id, d)| d == &private && id != &old)
+    );
+    let original = hive
+        .repo(0)
+        .repo_path()
+        .join("op_store/operations")
+        .join(join);
+    for gc in [false, true] {
+        if gc {
+            hive.repo(0).jj(&["util", "gc", "--expire=now"]);
+        }
+        assert_eq!(original.exists(), !gc);
+        hive.reopen(0);
+        assert!(hive.node(0).canonical_heads().unwrap().is_empty());
+        let retry = hive.hive.sync(0).unwrap_err();
+        assert_eq!(retry.root_cause().to_string(), err.to_string());
+    }
+    hive.node(0)
+        .create_join_operation("musubi: alpha rejoins")
+        .unwrap();
+    hive.repo(0).jj(&["describe", "-m", "after rejoining"]);
+    let (_, shared) = op_log(hive.repo(0)).swap_remove(0);
+    hive.sync();
+    hive.assert_converged();
+    assert!(has_operation(hive.repo(1), &shared), "{shared}");
+    assert!(!has_operation(hive.repo(1), &private), "{private}");
+}
+
 /// A copy that recorded drops to publish, after `jj op abandon` under a release that passed it
 /// on, and was upgraded before publishing them, or that was taking the hub's records, stops as
 /// any other copy that lost history the hive has does, publishing nothing, and keeps what that
@@ -817,7 +908,22 @@ fn op_abandon_of_pre_join_history_is_harmless() {
     hive.sync();
     hive.repo(0)
         .jj(&["op", "abandon", &format!("..{join_point}-")]);
+    // GC expires unreachable files individually. It can leave the original join
+    // operation after collecting its older parents. Rebuild without translations.
+    let original = hive
+        .repo(0)
+        .repo_path()
+        .join("op_store/operations")
+        .join(&join_point);
+    let saved = std::fs::read(&original).unwrap();
     hive.repo(0).jj(&["util", "gc", "--expire=now"]);
+    assert!(!original.exists());
+    std::fs::write(&original, saved).unwrap();
+    std::fs::remove_file(hive.repo(0).repo_path().join("musubi/translation")).unwrap();
+    hive.reopen(0);
+    hive.node(0).canonical_heads().unwrap();
+    std::fs::remove_file(original).unwrap();
+    hive.reopen(0);
     hive.commit(1, "b2", "beta again");
     hive.commit(0, "a2", "alpha again");
     hive.sync();

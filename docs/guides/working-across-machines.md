@@ -241,12 +241,17 @@ your work across, as the [new-copy rescue
 steps](../troubleshooting.md#rescue-work-in-a-new-copy) say.
 
 The daemon sends each operation to the hub soon after jj records it, so the hive has nearly
-every operation. Two kinds of abandon are fine:
+every operation. Keep the jj operation that was current when you first joined or last
+joined with `--fresh`. There may be no separate join entry in `jj op log`. Removing it before
+the first sync can leave musubi unable to tell which history to share. In that case follow
+the [new-copy rescue steps](../troubleshooting.md#rescue-work-in-a-new-copy).
 
-- Abandoning operations from before this copy joined its hive.
-- Abandoning operations this copy hasn't sent yet, such as snapshots held back by the
-  [snapshot limits](snapshots.md). Use `musubi sync --prune` for those instead: it refuses
-  any operation this copy has tried to send, and keeps your current work. Add `--dry-run` to
-  check without changing anything.
+You can abandon operations strictly before that point if the hive never received them.
+A first join with `--full-history` sends earlier operations too. A normal
+[rejoin](manage.md#rejoin-or-stop-using-jj-musubi) carries shared history with it.
+For operations this copy hasn't sent, such as snapshots held back
+by [snapshot limits](snapshots.md), prefer `musubi sync --prune`. It refuses any operation
+this copy has tried to send and keeps your current work. Add `--dry-run` to check without
+changing anything.
 
 Abandoning an operation doesn't remove its data from disk, on this machine or any other.

@@ -30,6 +30,11 @@ fn canonical_ancestry(node: &NodeRepo, head: &CanonicalOp) -> Vec<CanonicalOp> {
 }
 
 fn sync(from: &NodeRepo, to: &mut NodeRepo, head: &CanonicalOp) {
+    stage(from, to, head);
+    to.advance(head).unwrap();
+}
+
+fn stage(from: &NodeRepo, to: &NodeRepo, head: &CanonicalOp) {
     let ops = canonical_ancestry(from, head);
     let wants: Vec<_> = from.required_commits(&ops).unwrap().into_iter().collect();
     let to_store = to.object_store().unwrap();
@@ -54,7 +59,6 @@ fn sync(from: &NodeRepo, to: &mut NodeRepo, head: &CanonicalOp) {
         dst.import_operation(id, &src.operation_bytes(id).unwrap())
             .unwrap();
     }
-    to.advance(head).unwrap();
 }
 
 fn descriptions(repo: &TestRepo) -> BTreeSet<String> {
@@ -287,6 +291,109 @@ fn an_operation_from_before_a_fresh_join_doesnt_bring_its_history() {
                 .keys()
                 .any(|name| name.as_str() == "concurrent"),
             "same hive: {same_hive}"
+        );
+    }
+}
+
+/// The same native realization can sit below a fresh join and also parent
+/// a new shared operation. Rebuilding translations must preserve both uses.
+#[test]
+fn a_fresh_join_can_reuse_a_realization_after_cache_loss() {
+    let env = TestEnv::new();
+    let a = env.init_repo("alpha");
+    let b = env.init_repo("beta");
+    let mut source = open(&a);
+    let head = source.create_join_operation("alpha joins").unwrap();
+    let mut node = open(&b);
+    node.create_join_operation("beta joins").unwrap();
+    sync(&source, &mut node, &head);
+    let original = node.local_of(&head).unwrap();
+    node.merge_heads().unwrap();
+    drop(node);
+
+    NodeRepo::discard_shared_history(&b.repo_path(), |_| {}).unwrap();
+    let mut node = open(&b);
+    node.create_join_operation("fresh join").unwrap();
+    assert!(matches!(
+        node.canonicalize(&original),
+        Err(musubi_jj::node::NodeError::BeforeJoin(_))
+    ));
+    a.jj(&["describe", "-m", "new shared work"]);
+    let child = source.canonical_heads().unwrap().pop().unwrap();
+    sync(&source, &mut node, &child);
+    node.merge_heads().unwrap();
+    assert_eq!(node.local_of(&head).unwrap(), original);
+    // Once the shared parent is back, a command on it must retain its edge.
+    b.jj(&[
+        "--at-op",
+        &original.0.hex(),
+        "--ignore-working-copy",
+        "bookmark",
+        "create",
+        "on-parent",
+        "-r",
+        "heads(all())",
+    ]);
+    let expected = node.canonical_heads().unwrap();
+    assert_eq!(expected.len(), 2);
+    drop(node);
+    std::fs::remove_file(b.repo_path().join("musubi/translation")).unwrap();
+    assert_eq!(open(&b).canonical_heads().unwrap(), expected);
+}
+
+/// A poll can bring back the canonical data behind an old realization. That
+/// doesn't make the private work above it part of the new hive.
+#[test]
+fn losing_the_fresh_join_does_not_publish_an_old_branch() {
+    for (rewrite, warm) in [(false, false), (true, false), (true, true)] {
+        let env = TestEnv::new();
+        let a = env.init_repo("alpha");
+        let b = env.init_repo("beta");
+        let mut source = open(&a);
+        let head = source.create_join_operation("alpha joins").unwrap();
+        let mut node = open(&b);
+        node.create_join_operation("beta joins").unwrap();
+        sync(&source, &mut node, &head);
+        let original = node.local_of(&head).unwrap();
+        node.merge_heads().unwrap();
+        drop(node);
+        b.jj(&["describe", "-m", "private"]);
+        let private = open(&b).local_heads().unwrap().pop().unwrap();
+        b.jj(&["describe", "-m", "fresh"]);
+        NodeRepo::discard_shared_history(&b.repo_path(), |_| {}).unwrap();
+        open(&b).create_join_operation("fresh join").unwrap();
+        let id = private.0.hex();
+        if rewrite {
+            b.jj(&["op", "abandon", "..@-"]);
+            if warm {
+                let mut node = open(&b);
+                stage(&source, &node, &head);
+                assert_eq!(node.realize(&head).unwrap(), original);
+            }
+            b.jj(&[
+                "--ignore-working-copy",
+                "--at-op",
+                &id,
+                "bookmark",
+                "create",
+                "late",
+                "-r",
+                "@",
+            ]);
+        } else {
+            b.jj(&["describe", "-m", "later"]);
+            b.jj(&["op", "abandon", &format!("{id}..@-")]);
+        }
+        b.jj(&["util", "gc", "--expire=now"]);
+        let mut node = open(&b);
+        stage(&source, &node, &head);
+        assert!(
+            matches!(
+                node.canonicalize(&private),
+                Err(musubi_jj::node::NodeError::MissingJoin
+                    | musubi_jj::node::NodeError::BeforeJoin(_))
+            ),
+            "rewrite={rewrite}, warm={warm}"
         );
     }
 }

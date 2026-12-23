@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Abandoning the jj operation current at join time before the first sync could send
+  earlier operations after a restart. musubi now keeps that history local and refuses
+  a sync if it cannot tell which history to share. See
+  [rescuing work](docs/troubleshooting.md#rescue-work-in-a-new-copy). Restart an older
+  daemon with `musubi daemon restart` after upgrading. The first sync rebuilds cached
+  operation mappings as needed. Upgrading cannot recall operations already shared.
+
 - A saved ssh destination keeps using ssh when a local hub later advertises the same name.
   Set `musubi.hub` to the local directory to make that hub the default.
 

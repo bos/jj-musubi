@@ -3,10 +3,24 @@
 A release is a tag on main, a GitHub release with a build for each platform, and the crates
 on crates.io, all at one version.
 
+## Write the release notes
+
+Edit the Unreleased section of [CHANGELOG.md](../../CHANGELOG.md). Compare it with the changes
+since the previous release and the affected user guides. Follow the
+[release note style guide](../../release-notes/AGENTS.md).
+
+Group related changes by what users can do or need to do. Combine commits that solve the
+same problem. Leave out internal changes unless you can explain their effect on users.
+Keep each entry useful to someone who never opens the linked issue or pull request.
+
+Check commands against the built-in help or try them in a disposable repo. Verify upgrade
+advice against the previous release. Distinguish the jj library built into musubi from the
+`jj` command a user needs on their machine. Check links and preview the rendered Markdown.
+
 ## Prepare the version
 
-1. Check that `CHANGELOG.md`'s Unreleased section says what the release breaks and what a
-   user must do on upgrading ([AGENTS.md, "Compatibility"](../../AGENTS.md#compatibility)).
+1. [Write the release notes](#write-the-release-notes). Check that they cover breaking
+   changes, upgrade steps and the dates when compatibility code can go.
 2. Review changes since the latest `v*` tag (`jj tag list`) against
    [AGENTS.md, "Compatibility"](../../AGENTS.md#compatibility). Each change to what machines
    and hubs must agree on needs its own `PROTOCOL_VERSION` bump, including changes between
@@ -40,9 +54,13 @@ jj git push --remote origin --tag v0.6.0
 (x86_64 and aarch64), with build provenance attestations, and attaches the archives and
 their checksums to a draft GitHub release.
 
-Review the draft, put the version's section of `CHANGELOG.md` at the top of its notes, and
-publish it. Running the workflow by hand from the Actions tab builds the same archives
-without releasing anything.
+Put the version's section of `CHANGELOG.md` at the top of the draft. In the GitHub release
+body, join wrapped lines within paragraphs and list items. Point relative links at the
+corresponding files and headings under the release tag. Preview the result and check the
+links before publishing.
+
+To build just the archives, run the workflow from the Actions tab and select a branch.
+Selecting a release tag also creates a draft.
 
 ## Publish the Dev Container Feature
 

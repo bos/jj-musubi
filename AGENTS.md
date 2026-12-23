@@ -120,7 +120,7 @@ Finally:
   source between releases by when it was deployed, not by its version.
 - Say what changes, what a user must do on upgrading, and what stops working when the
   compatibility code goes, under an Unreleased heading at the top of `CHANGELOG.md`, adding
-  the heading if it's missing.
+  the heading if it's missing. Follow the [release note style guide](release-notes/AGENTS.md).
 
 ## Building against jj's main branch
 

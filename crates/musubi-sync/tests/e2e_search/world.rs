@@ -75,7 +75,7 @@ fn native_head(repo: &TestRepo) -> OpId {
 }
 
 /// A native abandon changes an operation's parents but preserves the rest of its identity.
-fn join_fingerprint(op: &jj_lib::op_store::Operation) -> OpId {
+pub(crate) fn join_fingerprint(op: &jj_lib::op_store::Operation) -> OpId {
     let mut op = op.clone();
     op.parents.clear();
     OpId::new(jj_lib::content_hash::blake2b_hash(&op).to_vec())
@@ -558,6 +558,15 @@ impl World {
     pub fn next(&mut self) -> usize {
         self.counter += 1;
         self.counter
+    }
+
+    /// Replaying without a cache or simulating a lost write requires the file to be gone.
+    pub(crate) fn remove_if_present(&self, path: PathBuf) -> bool {
+        match fs::remove_file(&path) {
+            Ok(()) => true,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            Err(err) => self.fail(&format!("removing {}: {err}", path.display())),
+        }
     }
 
     pub fn fail(&self, message: &str) -> ! {
@@ -1088,6 +1097,9 @@ fn replicated_history_stops_at_the_captured_join_after_native_reparenting() {
         assert_eq!(actual, expected);
         assert!(!expected.contains(&grandparent));
         fingerprints.push(world.fingerprint());
+        // Replay translation without the cache, across the same rewritten join.
+        world.sync(0);
+        world.check_translation();
     }
     assert_eq!(fingerprints[0], fingerprints[1]);
 }

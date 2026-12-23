@@ -5,7 +5,6 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::fs;
 
 use futures::executor::block_on;
 use musubi_jj::node::NodeRepo;
@@ -18,6 +17,7 @@ use crate::reference::RebaseTwice;
 use crate::reference::Reference;
 use crate::view::View;
 use crate::world::World;
+use crate::world::join_fingerprint;
 
 impl World {
     /// Finishes a generated prefix and checks it before starting the ledger afresh.
@@ -184,7 +184,7 @@ impl World {
     /// A translation remembered wrongly would pass all that, so the check translates again from
     /// nothing, as a machine that lost its translation cache does, in a copy of the repository,
     /// and requires the same answers.
-    fn check_translation(&self) {
+    pub(crate) fn check_translation(&self) {
         let hub = self.fx.hive.hub_head();
         for m in 0..self.nodes() {
             let node = self.fx.hive.members[m].adapter.repo();
@@ -192,10 +192,12 @@ impl World {
             let dir = musubi_testutil::tempdir();
             let copy = dir.path().join("copy");
             musubi_testutil::copy_tree(repo.path(), &copy);
-            fs::remove_file(copy.join(".jj/repo/musubi/translation")).ok();
+            self.remove_if_present(copy.join(".jj/repo/musubi/translation"));
             let failure = NodeRepo::open(&copy.join(".jj/repo"), &self.observer_settings(m))
                 .map_err(|err| format!("reopening a copy: {err}"))
-                .and_then(|mut fresh| translation_failure(node, &mut fresh, &hub))
+                .and_then(|mut fresh| {
+                    translation_failure(node, &mut fresh, &hub, &self.evidence.join_points[m])
+                })
                 .err();
             if let Some(failure) = failure {
                 self.fail(&format!("{}'s translation: {failure}", self.machine(m)));
@@ -572,7 +574,12 @@ impl World {
 
 /// What [`World::check_translation`] finds wrong with `node`'s translation, where `fresh`
 /// is the same repository with no translation cache and `hub` the hive's head.
-fn translation_failure(node: &NodeRepo, fresh: &mut NodeRepo, hub: &OpId) -> Result<(), String> {
+fn translation_failure(
+    node: &NodeRepo,
+    fresh: &mut NodeRepo,
+    hub: &OpId,
+    join: &OpId,
+) -> Result<(), String> {
     let err = |err: &dyn std::fmt::Display| err.to_string();
     let hub = CanonicalOp(hub.clone());
     let before: BTreeSet<CanonicalOp> = fresh
@@ -589,7 +596,8 @@ fn translation_failure(node: &NodeRepo, fresh: &mut NodeRepo, hub: &OpId) -> Res
     }
     // The local operations reachable from the op heads, down to the join points.
     let op_store = fresh.loader().op_store().clone();
-    let mut stack = fresh.local_heads().map_err(|e| err(&e))?;
+    let settled = fresh.local_heads().map_err(|e| err(&e))?;
+    let mut stack = settled.clone();
     let mut seen: BTreeSet<LocalOp> = BTreeSet::new();
     let mut canonical_forms: BTreeMap<CanonicalOp, LocalOp> = BTreeMap::new();
     while let Some(local) = stack.pop() {
@@ -602,15 +610,12 @@ fn translation_failure(node: &NodeRepo, fresh: &mut NodeRepo, hub: &OpId) -> Res
                 local.0
             ));
         };
-        if node
-            .canonical_of(&local)
-            .is_some_and(|known| known != canonical)
+        if let Some(known) = node.canonical_of(&local)
+            && known != canonical
         {
             return Err(format!(
                 "{} is remembered as {}, but translates to {}",
-                local.0,
-                node.canonical_of(&local).unwrap().0,
-                canonical.0
+                local.0, known.0, canonical.0
             ));
         }
         if let Some(other) = canonical_forms.insert(canonical.clone(), local.clone()) {
@@ -619,48 +624,41 @@ fn translation_failure(node: &NodeRepo, fresh: &mut NodeRepo, hub: &OpId) -> Res
                 other.0, local.0, canonical.0
             ));
         }
-        let parents =
-            LocalOp::parents_of(&block_on(op_store.read_operation(&local.0)).map_err(|e| err(&e))?);
+        let op = block_on(op_store.read_operation(&local.0)).map_err(|e| err(&e))?;
         let expected = fresh
             .canonical_store()
             .parents(&canonical)
             .map_err(|e| err(&e))?;
-        // A join point: its join operation's only parent is the root, and what came before it
-        // here is not the hive's, though a command at an operation from then can give it
-        // canonical forms.
+        // Only the independently observed join point can hide its parents. Its fingerprint
+        // survives a native abandon. Trusting the translated root edge alone would also
+        // excuse a translator that dropped a shared parent.
         if expected == [fresh.canonical_store().root_operation_id().clone()]
-            && parents != [LocalOp(op_store.root_operation_id().clone())]
+            && join_fingerprint(&op) == *join
         {
             continue;
         }
         // Source aliases establish identity without filling the disposable cache below
         // them. Reconstruct those mappings too, without permitting a head move here.
-        let before_heads = fresh.local_heads().map_err(|e| err(&e))?;
-        for parent in &parents {
-            match fresh.canonicalize(parent) {
-                Ok(_) | Err(musubi_jj::node::NodeError::BeforeJoin(_)) => {}
+        let mut hive_parents = vec![];
+        for parent in LocalOp::parents_of(&op) {
+            match fresh.canonicalize(&parent) {
+                Ok(id) => {
+                    hive_parents.push(id);
+                    stack.push(parent);
+                }
+                Err(musubi_jj::node::NodeError::BeforeJoin(_)) => {}
                 Err(e) => return Err(err(&e)),
             }
+            if fresh.local_heads().map_err(|e| err(&e))? != settled {
+                return Err("translating a parent changed the op heads".to_owned());
+            }
         }
-        if fresh.local_heads().map_err(|e| err(&e))? != before_heads {
-            return Err("translating a parent changed the op heads".to_owned());
-        }
-        // A parent with no canonical form is from before the join, which a merge leaves out.
-        let hive_parents: Vec<CanonicalOp> = parents
-            .iter()
-            .filter_map(|parent| fresh.canonical_of(parent))
-            .collect();
         if hive_parents != expected {
             return Err(format!(
                 "{}'s parents translate to {hive_parents:?}, but {}'s are {expected:?}",
                 local.0, canonical.0
             ));
         }
-        stack.extend(
-            parents
-                .into_iter()
-                .filter(|parent| fresh.canonical_of(parent).is_some()),
-        );
     }
     let history = fresh
         .canonical_store()

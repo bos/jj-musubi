@@ -1181,7 +1181,8 @@ and the test checks that:
   canonical operation, gives distinct local operations reachable from the op heads distinct
   canonical forms, with the parents' forms as their parents but at a join point, and gives every
   operation of the hive's history a realization that translates back to it. Reconstructing
-  an alias's parent mappings must not move the already settled op heads;
+  an alias's parent mappings must not move the already settled op heads. A cache removal
+  error fails the case unless the cache was already absent;
 - all repositories agree on visible commits, change ids, bookmarks, tags, and remote bookmarks;
 - no copy has a workspace whose name has a `/` in the hub's head: no rule makes one, so such a
   name is another machine's workspace, as this machine shows it, taken for its own;

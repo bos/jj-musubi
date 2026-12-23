@@ -39,7 +39,7 @@ pub struct NativeEvidence {
     pub(super) baseline_ids: Vec<BTreeSet<String>>,
     pub baseline_keys: Vec<BTreeSet<HistoryKey>>,
     /// Each copy's join point, observed before joining, apart from its parents.
-    pub(super) join_points: Vec<OpId>,
+    pub(crate) join_points: Vec<OpId>,
     /// Actual native inputs captured before the fixture joins or adds a copy.
     pub(super) join_inputs: Vec<OpId>,
     /// The keys of every machine's operations once the hive was set up: what a copy made

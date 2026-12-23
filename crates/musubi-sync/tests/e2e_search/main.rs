@@ -2,8 +2,8 @@
 //! state machine drives two or three real colocated repositories, each a musubi node of an
 //! in-process hive, through local `jj` work, workspaces, forgotten and new copies, a shared
 //! `origin`, git-side work, partial syncs, and faults, then syncs to a fixed point and checks
-//! that the hive converged. `coverage` prints the rules and events that never fired in a test
-//! (with `--no-capture`).
+//! that the hive converged. `coverage` distinguishes events reached from those seen in walks
+//! that passed the final checks.
 //!
 //! After every rule, every op head of every repository a sync or fault touched loads, every `jj`
 //! command and sync step must succeed (but for stops a user gets past as the error says:
@@ -30,6 +30,7 @@
 //! - `MUSUBI_SEARCH_SHRINK`: `1` shrinks a failure, `0` reports it unshrunk (default: the
 //!   shards shrink, and the smoke tests, `e2e_smoke` and `e2e_join_after_upstream_rewrite`,
 //!   don't);
+//! - `MUSUBI_SEARCH_COVERAGE`: directory for each test's counts of walks per rule or event;
 //! - `MUSUBI_SEARCH_TIMING`: print how long each case took;
 //! - `MUSUBI_SEARCH_VERIFY_OBSERVATIONS`: compare read-only staleness observations with
 //!   the original native `jj` probes, retaining their command seeds;
@@ -155,16 +156,19 @@ fn search(tc: TestCase, config: Config) {
 
 /// The hive a case of `search` starts from.
 fn draw_setup(tc: &TestCase) -> Setup {
-    let nodes = tc.draw(gs::integers::<usize>().min_value(2).max_value(3));
-    let naming = tc.draw(gs::sampled_from(&NAMINGS[..]));
-    let prejoin = tc.draw(gs::booleans());
-    let secondary = tc.draw(gs::booleans());
-    let setup = Setup {
-        nodes,
-        naming,
-        prejoin,
-        secondary,
-    };
+    Setup {
+        nodes: tc.draw(gs::integers::<usize>().min_value(2).max_value(3)),
+        naming: tc.draw(gs::sampled_from(&NAMINGS[..])),
+        prejoin: tc.draw(gs::booleans()),
+        secondary: tc.draw(gs::booleans()),
+    }
+}
+
+/// A case: the hive `setup` makes, which `prefix` takes further, a generated walk from there,
+/// and convergence.
+fn walk(tc: TestCase, config: Config, setup: Setup, prefix: impl FnOnce(&TestCase, &mut World)) {
+    let started = std::time::Instant::now();
+    coverage::begin();
     for (event, happened) in [
         ("setup:three_machines", setup.nodes == 3),
         (
@@ -182,13 +186,6 @@ fn draw_setup(tc: &TestCase) -> Setup {
             fired(event);
         }
     }
-    setup
-}
-
-/// A case: the hive `setup` makes, which `prefix` takes further, a generated walk from there,
-/// and convergence.
-fn walk(tc: TestCase, config: Config, setup: Setup, prefix: impl FnOnce(&TestCase, &mut World)) {
-    let started = std::time::Instant::now();
     let mut world = World::new(setup);
     prefix(&tc, &mut world);
     let set_up = started.elapsed();
@@ -197,6 +194,7 @@ fn walk(tc: TestCase, config: Config, setup: Setup, prefix: impl FnOnce(&TestCas
         .run(tc);
     let walked = started.elapsed();
     world.converge();
+    coverage::checked();
     if let Some(path) = std::env::var_os("MUSUBI_SEARCH_FINGERPRINTS") {
         let mut file = std::fs::OpenOptions::new()
             .create(true)
@@ -218,14 +216,42 @@ fn walk(tc: TestCase, config: Config, setup: Setup, prefix: impl FnOnce(&TestCas
 
 #[test]
 fn e2e_smoke() {
-    let _report = coverage::Report::new("smoke");
-    search(Config::smoke());
+    coverage::report("smoke", || search(Config::smoke()));
+}
+
+/// A lost reply need not be the reply to a push, let alone one that advanced
+/// the hub. Force that case and restart the sender before it takes another step.
+#[test]
+fn e2e_lost_acceptance() {
+    coverage::report("lost-acceptance", || {
+        coverage::begin();
+        let mut world = World::new(Setup {
+            nodes: 2,
+            naming: Naming::Own,
+            prejoin: false,
+            secondary: false,
+        });
+        world.commit(0, 0, 0);
+        let seq = world.hub_seq();
+        world.sync_partial(0, 1, Some(1));
+        assert!(coverage::reached("lost:new_acceptance"));
+        world.restart(0);
+        assert_eq!(
+            world.sync_counted(0),
+            0,
+            "poll alone should settle the sender"
+        );
+        assert_eq!(world.hub_seq(), seq + 1);
+        world.converge(); // The visibility probes write again on both machines.
+        coverage::checked();
+    });
 }
 
 #[test]
 fn e2e_join_after_upstream_rewrite() {
-    let _report = coverage::Report::new("join-rewrite");
-    join_after_upstream_rewrite(Config::smoke());
+    coverage::report("join-rewrite", || {
+        join_after_upstream_rewrite(Config::smoke());
+    });
 }
 
 /// Reach the ambiguous admission boundary before continuing the ordinary generated walk.
@@ -245,37 +271,34 @@ fn join_after_upstream_rewrite(tc: TestCase, config: Config) {
             world.origin.advance();
             world.jj(0, &["git", "fetch", "--remote", "origin"]);
             world.sync(0);
-            world.origin.rewrite();
+            let rewritten = world.origin.rewrite();
             world.join_existing_copy(2);
-            // An ambiguous name would make this native revision lookup fail.
-            world.raw_jj(
+            assert!(coverage::reached("join:fetch_conflict"));
+            let actual = world.raw_jj(
                 2,
                 &["log", "--no-graph", "-r", "main@origin", "-T", "commit_id"],
             );
+            assert_eq!(actual.trim(), rewritten);
         },
     );
 }
 
 #[test]
 fn e2e_search_shard_0() {
-    let _report = coverage::Report::new("shard-0");
-    search(Config::shard(0));
+    coverage::report("shard-0", || search(Config::shard(0)));
 }
 
 #[test]
 fn e2e_search_shard_1() {
-    let _report = coverage::Report::new("shard-1");
-    search(Config::shard(1));
+    coverage::report("shard-1", || search(Config::shard(1)));
 }
 
 #[test]
 fn e2e_search_shard_2() {
-    let _report = coverage::Report::new("shard-2");
-    search(Config::shard(2));
+    coverage::report("shard-2", || search(Config::shard(2)));
 }
 
 #[test]
 fn e2e_search_shard_3() {
-    let _report = coverage::Report::new("shard-3");
-    search(Config::shard(3));
+    coverage::report("shard-3", || search(Config::shard(3)));
 }

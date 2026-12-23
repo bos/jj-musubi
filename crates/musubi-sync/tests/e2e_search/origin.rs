@@ -61,16 +61,17 @@ impl Origin {
     /// Someone else pushes a new commit on top of origin's `main`. The seed fetches first,
     /// so that the push is a fast-forward of whatever the hive pushed there.
     pub fn advance(&mut self) -> String {
-        self.write_commit(false)
+        self.write_commit(false).0
     }
 
     /// An external writer replaces the tip with a sibling, including replacing a root.
     /// Its new observation cannot be ordered against an old one by commit ancestry.
     pub fn rewrite(&mut self) -> String {
-        self.write_commit(true)
+        self.write_commit(true).1
     }
 
-    fn write_commit(&mut self, rewrite: bool) -> String {
+    /// The pushed message and commit id.
+    fn write_commit(&mut self, rewrite: bool) -> (String, String) {
         self.pushes += 1;
         let bare = self.bare.to_str().unwrap().to_owned();
         let has_main = !self
@@ -127,7 +128,7 @@ impl Origin {
         }
         push.extend([bare.as_str(), "HEAD:refs/heads/main"]);
         self.git(&self.seed, &push);
-        message
+        (message, id.trim().to_owned())
     }
 
     fn git_with_input(&self, dir: &Path, args: &[&str], input: &str) -> String {

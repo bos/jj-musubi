@@ -1,9 +1,8 @@
-//! Which of the search's rules and events never fired in a test, printed when the test ends
-//! (shown with `--no-capture`): a rule that never fires is one the search doesn't exercise.
+//! Count walks reaching each rule or event, and how many passed all the checks afterwards.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::rc::Rc;
 
 /// Every rule of the state machine, and the setup choices, for listing those that never
 /// fired.
@@ -69,6 +68,9 @@ pub const EVENTS: &[&str] = &[
     "setup:empty",
     "push:accepted",
     "crash:writes_in_flight",
+    "crash:cache_removed",
+    "lost:reply",
+    "lost:new_acceptance",
     // Imports of git refs, by what explains each ref they changed (`imports`).
     "import:git_move",
     "import:concurrent_records",
@@ -80,63 +82,82 @@ pub const EVENTS: &[&str] = &[
     "join:fetch_conflict",
 ];
 
-type Fired = Rc<RefCell<BTreeSet<&'static str>>>;
-
-thread_local! {
-    #[cfg_attr(
-        any(target_os = "illumos", target_os = "solaris"),
-        allow(
-            clippy::missing_const_for_thread_local,
-            reason = "clippy wrongly reports this on illumos, but only when the \
-                      rust-src component is installed, so it's allowed rather than expected"
-        )
-    )]
-    static FIRED: RefCell<Option<Fired>> = const { RefCell::new(None) };
+#[derive(Default, serde::Serialize)]
+struct Count {
+    reached: usize,
+    checked: usize,
 }
 
-/// Notes a rule that passed its precondition, or an observed setup or outcome event, even
-/// if a later assumption or check stops the case.
-pub fn fired(rule: &'static str) {
+#[derive(Default)]
+struct Coverage {
+    walks: Count,
+    current: BTreeSet<&'static str>,
+    counts: BTreeMap<&'static str, Count>,
+}
+
+thread_local! {
+    static COVERAGE: RefCell<Coverage> = RefCell::new(Coverage::default());
+}
+
+pub fn begin() {
+    COVERAGE.with_borrow_mut(|c| {
+        // A rejected or failed walk may never have reached its final checkpoint.
+        c.current.clear();
+        c.walks.reached += 1;
+    });
+}
+
+/// A repeated event in the same walk counts once.
+pub fn fired(event: &'static str) {
     debug_assert!(
-        RULES.contains(&rule) || EVENTS.contains(&rule),
-        "unlisted rule {rule}"
+        RULES.contains(&event) || EVENTS.contains(&event),
+        "unlisted event {event}"
     );
-    FIRED.with(|current| {
-        if let Some(fired) = current.borrow().as_ref() {
-            fired.borrow_mut().insert(rule);
+    COVERAGE.with_borrow_mut(|c| {
+        if c.current.insert(event) {
+            c.counts.entry(event).or_default().reached += 1;
         }
     });
 }
 
-/// One test's rules and events, from `new` until it is dropped, when it prints those that
-/// never fired.
-pub struct Report {
-    name: &'static str,
-    fired: Fired,
+pub fn reached(event: &str) -> bool {
+    COVERAGE.with_borrow(|c| c.current.contains(event))
 }
 
-impl Report {
-    pub fn new(name: &'static str) -> Self {
-        let fired = Fired::default();
-        FIRED.with(|current| current.replace(Some(fired.clone())));
-        Self { name, fired }
-    }
-}
-
-impl Drop for Report {
-    fn drop(&mut self) {
-        FIRED.with(|current| current.take());
-        let fired = self.fired.borrow();
-        let never: Vec<&str> = RULES
-            .iter()
-            .chain(EVENTS)
-            .copied()
-            .filter(|rule| !fired.contains(rule))
-            .collect();
-        if never.is_empty() {
-            eprintln!("{}: every listed rule and event fired", self.name);
-        } else {
-            eprintln!("{}: never fired: {}", self.name, never.join(", "));
+pub fn checked() {
+    COVERAGE.with_borrow_mut(|c| {
+        c.walks.checked += 1;
+        for event in &c.current {
+            c.counts.get_mut(event).unwrap().checked += 1;
         }
+    });
+}
+
+pub fn report(name: &str, test: impl FnOnce()) {
+    COVERAGE.take();
+    test();
+    let mut c = COVERAGE.take();
+    assert!(c.walks.checked > 0, "{name} checked no walks");
+    for event in RULES.iter().chain(EVENTS) {
+        c.counts.entry(event).or_default();
+    }
+    let mut never = vec![];
+    let mut unchecked = vec![];
+    for (&event, count) in &c.counts {
+        if count.reached == 0 {
+            never.push(event);
+        } else if count.checked == 0 {
+            unchecked.push(event);
+        }
+    }
+    eprintln!(
+        "{name} checked {}/{} walks. Never fired: {never:?}. Fired only in unfinished walks: {unchecked:?}",
+        c.walks.checked, c.walks.reached
+    );
+    if let Some(dir) = std::env::var_os("MUSUBI_SEARCH_COVERAGE") {
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = std::path::Path::new(&dir).join(format!("{name}.json"));
+        let report = serde_json::json!({"walks": c.walks, "events": c.counts});
+        std::fs::write(path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
     }
 }

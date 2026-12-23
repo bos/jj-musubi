@@ -1073,8 +1073,9 @@ stale view, git can move a branch jj hasn't imported, a node can stop halfway th
   past its `musubi.forget-after`; forget one, abandon an operation the hive doesn't have, and
   sync the rest of the hive twice while the forgotten copy is away, as one rule, which a sequence
   would rarely do by itself; rename a machine with `musubi.machine-name`, often to another's
-  name; or, with two machines, have a third join, with an empty copy made as `musubi clone`
-  makes one.
+  name; or have a third machine clone or join with its own observations of `origin`.
+  `e2e_join_after_upstream_rewrite` requires a conflicting join and checks that fetching
+  resolves `main@origin` to the exact commit upstream pushed before the generated walk.
 - **The remote**: someone outside the hive advances `origin`; a machine fetches or pushes.
 - **Git-side work**: move or delete a branch with `git`.
 - **Sync**: one node syncs until it is idle, or takes only a few steps of a sync, which may stop
@@ -1330,8 +1331,19 @@ To keep the search effective:
   replay exactly fails the run at once, saying where the replay diverged.
   `MUSUBI_SEARCH_FINGERPRINTS` writes each case's trace without the ids that differ between runs,
   for checking that two runs of a case did the same;
-- the run ends by listing rules that never fired. An unreached rule is a search problem: give
-  it a richer starting state or fix its precondition.
+- each run lists rules and events never reached or reached only in unfinished walks. Every
+  run must complete a walk. For a rare boundary, seed a walk that must reach it, as the
+  conflicting join does above.
+
+Set `MUSUBI_SEARCH_COVERAGE` to a directory to save the counts as JSON. The nightly Search
+workflow saves each successful shard's file as an artifact. Each rule or event counts once
+per walk in `reached`, and in `checked` only if the walk passed its final convergence checks.
+Replays count as separate walks. Compare `lose_reply` with `lost:reply` and
+`lost:new_acceptance` to distinguish choosing a request number, actually losing its reply,
+and losing the reply to a newly accepted push. `e2e_lost_acceptance` forces that last case
+and restarts the sender. A poll must settle it with no further policy steps or hub advances.
+Count those advances before the visibility checks, which edit each workspace.
+`crash:cache_removed` counts actual deletions during `lose_cache`.
 
 ## Testing the tests
 

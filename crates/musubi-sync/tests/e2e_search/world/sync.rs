@@ -2,8 +2,6 @@
 //! crashes. Source evidence is captured around each effect; supported refusals pass through
 //! the recovery policy rather than weakening a property's expected result.
 
-use std::fs;
-
 use jj_lib::object_id::ObjectId as _;
 use musubi_core::message::Head;
 use musubi_core::message::HeadKind;
@@ -14,6 +12,7 @@ use musubi_sync::Attachment;
 use musubi_sync::OpId;
 
 use super::World;
+use crate::coverage::fired;
 
 impl World {
     /// A node's first policy step merges its op heads if there are several (`NodeCore::step`).
@@ -163,7 +162,12 @@ impl World {
     ) -> anyhow::Result<()> {
         let hive = &mut self.fx.hive;
         let handled = hive.handle(request)?;
-        if !lost {
+        if lost {
+            fired("lost:reply");
+            if handled.publish.is_some() {
+                fired("lost:new_acceptance");
+            }
+        } else {
             let member = &mut hive.members[m];
             member
                 .core
@@ -264,15 +268,10 @@ impl World {
                 .repo_path()
                 .join("op_store/operations")
                 .join(local.0.hex());
-            if path.exists() {
-                fs::remove_file(path).unwrap();
-            }
+            self.remove_if_present(path);
         }
-        if lose_cache {
-            let path = repo.repo_path().join("musubi/translation");
-            if path.exists() {
-                fs::remove_file(path).unwrap();
-            }
+        if lose_cache && self.remove_if_present(repo.repo_path().join("musubi/translation")) {
+            fired("crash:cache_removed");
         }
         self.fx.reopen(m);
         self.touched.insert(m);

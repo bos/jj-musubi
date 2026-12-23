@@ -600,8 +600,8 @@ mod tests {
         }
     }
 
-    /// A connection made with a full subscription table takes a subscription frame for
-    /// every subject and still has its own room for `MAX_QUEUED` more.
+    /// Even with a full table, reconnect sends one frame per live subject and none for
+    /// dropped subscriptions, leaving room for `MAX_QUEUED` more frames.
     #[test]
     fn attach_resubscribes_a_full_table() {
         let shared = empty_shared(1);
@@ -615,21 +615,25 @@ mod tests {
             };
             shared.lock().subscriptions.insert(sid, subscribed);
         }
-        let mut frames = shared.attach(Arc::new(Notify::new()), 1024);
-        let out = shared.lock().out.clone().unwrap();
-        assert_eq!(out.capacity(), MAX_QUEUED);
-        let mut sids = vec![];
-        while let Ok(encoded) = frames.try_recv() {
-            match Frame::decode(Bytes::from(encoded[4..].to_vec())).unwrap() {
-                Frame::Sub { sid, subject } => {
-                    assert_eq!(subject, format!("musubi.test.{sid}"));
-                    sids.push(sid);
-                }
-                other => panic!("{other:?}"),
+        for live in [MAX_SUBSCRIPTIONS, 1, 0] {
+            held.truncate(live);
+            let mut frames = shared.attach(Arc::new(Notify::new()), 1024);
+            assert_eq!(frames.capacity(), MAX_QUEUED);
+            assert_eq!(frames.len(), live);
+            let mut sids = vec![];
+            while let Ok(encoded) = frames.try_recv() {
+                let Frame::Sub { sid, subject } =
+                    Frame::decode(Bytes::from(encoded).slice(4..)).unwrap()
+                else {
+                    panic!("expected a subscription");
+                };
+                assert_eq!(subject, format!("musubi.test.{sid}"));
+                sids.push(sid);
             }
+            sids.sort_unstable();
+            assert_eq!(sids, (1..=live as u64).collect::<Vec<_>>());
+            shared.detach();
         }
-        sids.sort_unstable();
-        assert_eq!(sids, (1..=MAX_SUBSCRIPTIONS as u64).collect::<Vec<_>>());
     }
 
     /// Service-side reply inboxes can discard duplicates before they become stream frames.

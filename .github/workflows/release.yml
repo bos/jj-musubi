@@ -1,8 +1,8 @@
 name: Release
 
 # Pushing a tag such as v0.1.0 builds musubi for every platform and attaches the archives to
-# a draft GitHub release, to review and publish by hand. Running the workflow by hand builds
-# the same archives as workflow artifacts and releases nothing.
+# a draft GitHub release with the notes from release-notes/v0.1.0.md. Running the workflow
+# on a branch builds just the archives.
 on:
   push:
     tags: ["v[0-9]*"]
@@ -39,6 +39,14 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Check the release notes
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          notes="release-notes/$GITHUB_REF_NAME.md"
+          if ! grep -q '[^[:space:]]' "$notes"; then
+            echo "::error file=$notes::Add release notes for $GITHUB_REF_NAME."
+            exit 1
+          fi
 
   build:
     name: Build (${{ matrix.target }})
@@ -120,6 +128,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: release-notes
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
@@ -131,4 +143,5 @@ jobs:
         run: |
           sha256sum jj-musubi-* > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-            --title "jj-musubi $GITHUB_REF_NAME" --generate-notes jj-musubi-* SHA256SUMS
+            --title "jj-musubi $GITHUB_REF_NAME" --notes-file "../release-notes/$GITHUB_REF_NAME.md" \
+            jj-musubi-* SHA256SUMS

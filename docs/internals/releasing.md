@@ -50,13 +50,13 @@ jj tag set v0.6.0 -r main
 jj git push --remote origin --tag v0.6.0
 ```
 
-`.github/workflows/release.yml` checks that the tag matches the workspace's version. It
-builds `musubi` for Linux (static), macOS and Windows, each on x86_64 and aarch64, with
-build provenance attestations. It attaches the archives and their checksums to a draft
-GitHub release.
+`.github/workflows/release.yml` checks that the tag matches the workspace's version and
+that the matching notes file has content. It then builds `musubi` for Linux (static), macOS and
+Windows, each on x86_64 and aarch64, with build provenance attestations. It attaches the
+archives and their checksums to a draft GitHub release.
 
-Copy the tagged notes file into the draft. Review the rendered notes and check the links
-against the new tag before publishing.
+The draft uses `release-notes/<tag>.md` as its body. Review the rendered notes and check
+the links against the new tag before publishing.
 
 To build just the archives, run the workflow from the Actions tab and select a branch.
 Selecting a release tag also creates a draft.

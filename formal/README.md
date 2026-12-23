@@ -898,9 +898,10 @@ or earlier version had where the commit no longer does, as a move leaves it.
 - `delta_mem_tree`: a charged version is in a pending commit's tree, so pruning the operations
   that retain it clears it. `quiet_fits`: pending commits that add nothing are never held.
   `delta_congr`: the charge reads only the pending commits, their parents, merged parents and
-  earlier versions, and the intentional commits' trees. `delta_mono`: fewer pending commits
-  or more intentional ones never charge more. `freeObjects_free`: a free object is one free
-  history has.
+  earlier versions, and the intentional commits' trees. `delta_by_side`: looking up each
+  distinct raw tree of the intentional commits once at the candidate paths suffices, even when
+  commits share sides of a conflict. `delta_mono`: fewer pending commits or more intentional
+  ones never charge more. `freeObjects_free`: a free object is one free history has.
 
 `Publication.lean` derives the pending commits, earlier versions and intentional versions from
 jj's operation facts, and decides whether a plan may be sent (`maySend`).

@@ -391,16 +391,16 @@ pub(super) fn report(
         all.extend(result.versions);
     }
 
-    // Exempt versions an intentional commit the hub lacks has at the same path.
-    if !all.is_empty() {
-        let paths = paths_by_dir(&all);
-        let mut kept = BTreeSet::new();
+    // Intentional commits can share a tree, including one side of a conflict. Look
+    // up the candidate paths once per distinct tree (PublicationDelta.delta_by_side).
+    if !all.is_empty() && !protected.is_empty() {
+        let mut trees = BTreeSet::new();
         for id in &protected {
             if !known.has(id)? {
-                let ref_sides = sides(store.get_commit(id)?.tree_ids());
-                kept.extend(graph.values_at(&ref_sides, &paths)?);
+                trees.extend(store.get_commit(id)?.tree_ids().iter().cloned());
             }
         }
+        let kept = graph.values_at(&trees, &paths_by_dir(&all))?;
         all.retain(|file| !kept.contains(file));
     }
 

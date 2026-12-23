@@ -82,6 +82,23 @@ theorem mem_delta {g : Graph} {pend ref : List Nat} {f : File} :
       (∃ c ∈ pend, f ∈ introduced g c) ∧ ∀ r ∈ ref, f ∉ g.tree r := by
   simp [delta, List.mem_filter, List.mem_eraseDups, List.mem_flatMap, List.all_eq_true]
 
+/-- To exempt intentional content, look up each distinct raw tree only once, at the
+candidate paths. Several commits may share a tree, including one side of a conflict. -/
+theorem delta_by_side {g : Graph} {pend ref : List Nat} (sides : Nat → List Nat)
+    (leaves : Nat → List File) (f : File)
+    (h : ∀ r ∈ ref, f ∈ g.tree r ↔ ∃ t ∈ sides r, f ∈ leaves t) :
+    f ∈ delta g pend ref ↔ (∃ c ∈ pend, f ∈ introduced g c) ∧
+      ∀ t ∈ (ref.flatMap sides).eraseDups, f ∉ leaves t := by
+  rw [mem_delta]
+  apply and_congr Iff.rfl
+  constructor
+  · intro absent t ht hf
+    obtain ⟨r, hr, ht⟩ := List.mem_flatMap.mp (List.mem_eraseDups.mp ht)
+    exact absent r hr ((h r hr).mpr ⟨t, ht, hf⟩)
+  · intro absent r hr hf
+    obtain ⟨t, ht, hf⟩ := (h r hr).mp hf
+    exact absent t (List.mem_eraseDups.mpr (List.mem_flatMap.mpr ⟨r, hr, ht⟩)) hf
+
 theorem mem_introduced {g : Graph} {c : Nat} {f : File} :
     f ∈ introduced g c ↔
       f ∈ g.tree c ∧ f ∉ g.base c ∧ (∀ q ∈ g.parents c, f ∉ g.tree q) ∧

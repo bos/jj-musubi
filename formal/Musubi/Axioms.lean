@@ -70,6 +70,7 @@ open Musubi
 #assert_axioms PublicationDelta.coverage
 #assert_axioms PublicationDelta.old_subset
 #assert_axioms PublicationDelta.extra_free
+#assert_axioms PublicationDelta.delta_by_side
 #assert_axioms PublicationDelta.delta_mem_tree
 #assert_axioms PublicationDelta.quiet_fits
 #assert_axioms PublicationDelta.delta_congr

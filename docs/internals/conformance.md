@@ -1550,8 +1550,12 @@ hash-visible annotation step before `Contract.cpar` changes ordered parents. The
 ancestry theorems of `Contract.lean` are used directly, rather than assuming that a flat list
 proves graph safety.
 
-`node::publication::tests` builds repositories using jj commands. It numbers commits after
-both parents and recorded predecessors, building ancestry through parents alone. The oracle
+`node::publication::tests` builds repositories using jj commands. Its `model` module captures
+the history before requesting a report. It checks the fast protobuf scan against jj's
+`all_referenced_commit_ids` on each decoded operation and view. It numbers commits after both
+parents and recorded predecessors, building ancestry through parents alone. Grouping ancestors
+of the accepted view's heads by change id checks which versions the index finds visible at the
+basis. Lean receives the decoded references and the versions found by the walk. The oracle
 checks `Native`, the premises of `charged_coverage`, before comparing results. A smoke case must
 refuse a commit as its own predecessor. The fixtures use jj's recursive tree iterator on every
 raw side and count bytes by reading objects to check musubi's selective tree walk and use of
@@ -1584,8 +1588,11 @@ path list. The fixture stops its daemons after setup to keep the inspected opera
 reproducible. A fixture pins that `jj git init` in a Git clone makes the commits that only remote
 branches and tags reach intentional.
 
-The oracle shares the native observations of jj's rewrite records, snapshot flag, decoded
-revision selections, required commit ids and versions visible at the basis. Checking their
-consistency cannot prove that the observations are complete. Native checks also cover refusing
-operation images that coalesce and reading back the prepared view, expected refs and causal
-presence before installing op heads. Convergence requires publication holds eventually resolving.
+The oracle and implementation share jj's rewrite records and snapshot flag, the classification
+of automatic Git and musubi operations, retained intent decoding, initial intent and revision
+selection. After cleanup, the oracle reads back intent and commit closure with the production
+code. Agreement cannot establish that those observations are complete. The index comparison
+also assumes the accepted base still has a local mapping.
+Native checks also cover refusing operation images that coalesce and reading back the prepared
+view, expected refs and causal presence before installing op heads. Convergence requires
+publication holds eventually resolving.

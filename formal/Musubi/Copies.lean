@@ -200,6 +200,16 @@ path. -/
 def putEntry (entry : Nat → Option Entry) (k : Nat) (e : Entry) : Nat → Option Entry :=
   fun k' => if k' = k then some e else (entry k').filter fun o => o.path != e.path
 
+/-- Evicting another entry on the same path can only remove entries. Every surviving
+entry is the new one or was already there under the same key. -/
+private theorem putEntry_cases {entry : Nat → Option Entry} {k k' : Nat} {e e' : Entry}
+    (h : putEntry entry k e k' = some e') :
+    (k' = k ∧ e' = e) ∨ entry k' = some e' := by
+  unfold putEntry at h
+  split at h
+  · exact Or.inl ⟨by assumption, (Option.some.inj h).symm⟩
+  · exact Or.inr (Option.filter_eq_some_iff.mp h).1
+
 /-- Whether `musubi join` goes ahead in a repository `r` whose verdict is `v`, to join hive
 `h`: one outside a hive, or whose hive was removed, joins any; the copy joins its own hive
 again. (`join --original` is not modeled.) -/
@@ -429,81 +439,73 @@ theorem inv_joinAt {s s' : State} (hi : Inv s) {p h : Nat} (hj : joinAt s p h = 
         · simp only [upd_ne _ _ hp] at h1
           exact Nat.lt_of_lt_of_le (hi.disk_cid p' r' c' h1 h2) hle
       · intro k e he
-        simp only [putEntry] at he
-        split at he
-        · rename_i hk
-          simp only [Option.some.injEq] at he
-          subst he hk
-          rfl
-        · cases he' : s.entry k with
-          | none => simp [he'] at he
-          | some o =>
-            simp only [he', Option.filter_some] at he
-            split at he
-            · simp only [Option.some.injEq] at he
-              subst he
-              exact hi.entry_key k o he'
-            · cases he
+        rcases putEntry_cases he with ⟨rfl, rfl⟩ | old
+        · rfl
+        · exact hi.entry_key k e old
       · intro k e he
-        simp only [putEntry] at he ⊢
-        split at he
-        · simp only [Option.some.injEq] at he
-          subst he
-          exact hlt
-        · cases he' : s.entry k with
-          | none => simp [he'] at he
-          | some o =>
-            simp only [he', Option.filter_some] at he
-            split at he
-            · simp only [Option.some.injEq] at he
-              subst he
-              exact Nat.lt_of_lt_of_le (hi.entry_cid k o he') hle
-            · cases he
+        rcases putEntry_cases he with ⟨rfl, rfl⟩ | old
+        · exact hlt
+        · exact Nat.lt_of_lt_of_le (hi.entry_cid k e old) hle
     · cases hj
+
+/-- Moving, copying and deleting affect only the disk. Every remaining repository
+was already present at some path, with its key and config-id unchanged. -/
+private def ReusesRepos (s s' : State) : Prop :=
+  ∃ disk, s' = { s with disk } ∧ ∀ q r, disk q = some r → ∃ p, s.disk p = some r
+
+private theorem move_reuses {s s' : State} {p q : Nat} (h : step s (.move p q) = some s') :
+    ReusesRepos s s' := by
+  simp only [step] at h
+  split at h
+  · rename_i r hp _
+    cases h
+    refine ⟨_, rfl, ?_⟩
+    intro x o hx
+    simp only [upd] at hx
+    split at hx
+    · cases hx; exact ⟨p, hp⟩
+    · split at hx
+      · cases hx
+      · exact ⟨x, hx⟩
+  · cases h
+
+private theorem copy_reuses {s s' : State} {p q : Nat} (h : step s (.copy p q) = some s') :
+    ReusesRepos s s' := by
+  simp only [step] at h
+  split at h
+  · rename_i r hp _
+    cases h
+    refine ⟨_, rfl, ?_⟩
+    intro x o hx
+    simp only [upd] at hx
+    split at hx
+    · cases hx; exact ⟨p, hp⟩
+    · exact ⟨x, hx⟩
+  · cases h
+
+private theorem delete_reuses {s s' : State} {p : Nat} (h : step s (.delete p) = some s') :
+    ReusesRepos s s' := by
+  cases h
+  refine ⟨_, rfl, ?_⟩
+  intro x o hx
+  simp only [upd] at hx
+  split at hx
+  · cases hx
+  · exact ⟨x, hx⟩
+
+private theorem ReusesRepos.inv {s s' : State} (h : ReusesRepos s s') (hi : Inv s) :
+    Inv s' := by
+  obtain ⟨disk, rfl, old⟩ := h
+  refine ⟨?_, hi.entry_key, hi.entry_cid, hi.pushed⟩
+  intro q r c hq hc
+  obtain ⟨p, hp⟩ := old q r hq
+  exact hi.disk_cid p r c hp hc
 
 theorem inv_step {s s' : State} (hi : Inv s) {a : Act} (hst : step s a = some s') : Inv s' := by
   cases a with
-  | move p q =>
-    cases hp : s.disk p with
-    | none => simp [step, hp] at hst
-    | some r =>
-      cases hq : s.disk q with
-      | some _ => simp [step, hp, hq] at hst
-      | none =>
-        simp only [step, hp, hq, Option.some.injEq] at hst
-        subst hst
-        refine ⟨?_, hi.entry_key, hi.entry_cid, hi.pushed⟩
-        intro p' r' c h1 h2
-        simp only [upd] at h1
-        split at h1
-        · cases h1; exact hi.disk_cid p _ c hp h2
-        · split at h1
-          · cases h1
-          · exact hi.disk_cid p' r' c h1 h2
-  | copy p q =>
-    cases hp : s.disk p with
-    | none => simp [step, hp] at hst
-    | some r =>
-      cases hq : s.disk q with
-      | some _ => simp [step, hp, hq] at hst
-      | none =>
-        simp only [step, hp, hq, Option.some.injEq] at hst
-        subst hst
-        refine ⟨?_, hi.entry_key, hi.entry_cid, hi.pushed⟩
-        intro p' r' c h1 h2
-        simp only [upd] at h1
-        split at h1
-        · cases h1; exact hi.disk_cid p _ c hp h2
-        · exact hi.disk_cid p' r' c h1 h2
-  | delete p =>
-    simp only [step, Option.some.injEq] at hst
-    subst hst
-    refine ⟨?_, hi.entry_key, hi.entry_cid, hi.pushed⟩
-    intro p' r' c h1 h2
-    simp only [upd] at h1
-    split at h1
-    · cases h1
-    · exact hi.disk_cid p' r' c h1 h2
+  | move p q => exact (move_reuses hst).inv hi
+  | copy p q => exact (copy_reuses hst).inv hi
+  | delete p => exact (delete_reuses hst).inv hi
   | put p r =>
     simp only [step] at hst
     split at hst
@@ -557,36 +559,13 @@ theorem inv_step {s s' : State} (hi : Inv s) {a : Act} (hst : step s a = some s'
         · cases hst
           refine ⟨hi.disk_cid, ?_, ?_, hi.pushed⟩
           · intro k' o ho
-            simp only [putEntry] at ho
-            split at ho
-            · rename_i hk
-              simp only [Option.some.injEq] at ho
-              subst ho hk
-              exact hi.entry_key _ e he
-            · cases ho' : s.entry k' with
-              | none => simp [ho'] at ho
-              | some o' =>
-                simp only [ho', Option.filter_some] at ho
-                split at ho
-                · simp only [Option.some.injEq] at ho
-                  subst ho
-                  exact hi.entry_key k' o' ho'
-                · cases ho
+            rcases putEntry_cases ho with ⟨rfl, rfl⟩ | old
+            · exact hi.entry_key _ e he
+            · exact hi.entry_key k' o old
           · intro k' o ho
-            simp only [putEntry] at ho
-            split at ho
-            · simp only [Option.some.injEq] at ho
-              subst ho
-              exact hi.entry_cid _ e he
-            · cases ho' : s.entry k' with
-              | none => simp [ho'] at ho
-              | some o' =>
-                simp only [ho', Option.filter_some] at ho
-                split at ho
-                · simp only [Option.some.injEq] at ho
-                  subst ho
-                  exact hi.entry_cid k' o' ho'
-                · cases ho
+            rcases putEntry_cases ho with ⟨rfl, rfl⟩ | old
+            · exact hi.entry_cid _ e he
+            · exact hi.entry_cid k' o old
         · cases hst
 
 theorem inv_reachable {s : State} (hs : Reachable s) : Inv s := by
@@ -650,58 +629,22 @@ def Keyed (s : State) (k : Nat) : Prop :=
   (∃ p r, s.disk p = some r ∧ r.key = some k) ∨ s.entry k ≠ none ∨
     ∃ h r, (h, k, r) ∈ s.pushed
 
+private theorem ReusesRepos.keyed {s s' : State} (h : ReusesRepos s s') {k : Nat}
+    (hk : Keyed s' k) : Keyed s k := by
+  obtain ⟨disk, rfl, old⟩ := h
+  rcases hk with ⟨q, r, hq, hr⟩ | rest
+  · obtain ⟨p, hp⟩ := old q r hq
+    exact Or.inl ⟨p, r, hp, hr⟩
+  · exact Or.inr rest
+
 /-- (c) Only `join` makes a key. A repository the user puts in place brings its own. -/
 theorem only_join_makes_keys {s s' : State} {a : Act} {k : Nat} (hst : step s a = some s')
     (hk : Keyed s' k) :
     Keyed s k ∨ (∃ p h, a = .join p h) ∨ ∃ p r, a = .put p r ∧ r.key = some k := by
   cases a with
-  | move p q =>
-    left
-    cases hp : s.disk p with
-    | none => simp [step, hp] at hst
-    | some r =>
-      cases hq : s.disk q with
-      | some _ => simp [step, hp, hq] at hst
-      | none =>
-        simp only [step, hp, hq, Option.some.injEq] at hst
-        subst hst
-        rcases hk with ⟨p', r', h1, h2⟩ | hk | hk
-        · simp only [upd] at h1
-          split at h1
-          · cases h1; exact Or.inl ⟨p, _, hp, h2⟩
-          · split at h1
-            · cases h1
-            · exact Or.inl ⟨p', r', h1, h2⟩
-        · exact Or.inr (Or.inl hk)
-        · exact Or.inr (Or.inr hk)
-  | copy p q =>
-    left
-    cases hp : s.disk p with
-    | none => simp [step, hp] at hst
-    | some r =>
-      cases hq : s.disk q with
-      | some _ => simp [step, hp, hq] at hst
-      | none =>
-        simp only [step, hp, hq, Option.some.injEq] at hst
-        subst hst
-        rcases hk with ⟨p', r', h1, h2⟩ | hk | hk
-        · simp only [upd] at h1
-          split at h1
-          · cases h1; exact Or.inl ⟨p, _, hp, h2⟩
-          · exact Or.inl ⟨p', r', h1, h2⟩
-        · exact Or.inr (Or.inl hk)
-        · exact Or.inr (Or.inr hk)
-  | delete p =>
-    left
-    simp only [step, Option.some.injEq] at hst
-    subst hst
-    rcases hk with ⟨p', r', h1, h2⟩ | hk | hk
-    · simp only [upd] at h1
-      split at h1
-      · cases h1
-      · exact Or.inl ⟨p', r', h1, h2⟩
-    · exact Or.inr (Or.inl hk)
-    · exact Or.inr (Or.inr hk)
+  | move p q => exact Or.inl ((move_reuses hst).keyed hk)
+  | copy p q => exact Or.inl ((copy_reuses hst).keyed hk)
+  | delete p => exact Or.inl ((delete_reuses hst).keyed hk)
   | put p r =>
     simp only [step] at hst
     split at hst

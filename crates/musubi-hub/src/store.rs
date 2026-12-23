@@ -280,6 +280,9 @@ impl HubStore {
         head: &OperationId,
         base: &OperationId,
     ) -> Result<Vec<OperationId>, StoreError> {
+        if head == base {
+            return Ok(vec![]);
+        }
         let (Some(head_seq), Some(base_seq)) = (self.head_seq(head), self.head_seq(base)) else {
             let ops = self
                 .canonical

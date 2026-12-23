@@ -30,6 +30,7 @@ use super::PublicationCache;
 use super::PublicationReport;
 use super::intent::Intent;
 use super::intent::view_roots;
+use super::matching_ids;
 use crate::node::PublicationError;
 use crate::node::musubi_description;
 use crate::op_attrs::OpAttrs;
@@ -316,19 +317,20 @@ impl NodeRepo {
             return Err(PublicationError::NothingSelected.into());
         }
         let offered = self.publication_offered_origins()?;
-        let local: Vec<_> = ops.iter().filter_map(|id| self.local_of(id)).collect();
+        let mut local: Vec<_> = ops
+            .iter()
+            .filter_map(|id| self.local_of(id))
+            .map(|id| (id.0.hex(), id))
+            .collect();
+        local.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let mut selected = BTreeSet::new();
         for prefix in selectors {
             if prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(PublicationError::NotOperationId(prefix.clone()).into());
             }
-            let matches: Vec<_> = local
-                .iter()
-                .filter(|id| id.0.hex().starts_with(prefix))
-                .collect();
-            match matches.as_slice() {
-                [one] => {
-                    selected.insert((*one).clone());
+            match matching_ids(&local, prefix, |(hex, _)| hex) {
+                [(_, one)] => {
+                    selected.insert(one.clone());
                 }
                 [] => {
                     return Err(PublicationError::NotUnpublished(prefix.clone()).into());

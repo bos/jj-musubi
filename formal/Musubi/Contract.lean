@@ -68,11 +68,7 @@ theorem mem_dd {l : List Nat} {a : Nat} : a ∈ dd l ↔ a ∈ l := by
 /-- `flatMap` needs `f` and `g` to agree only on the list's members. -/
 theorem flatMap_congr_mem {l : List Nat} {f g : Nat → List Nat} (h : ∀ a ∈ l, f a = g a) :
     l.flatMap f = l.flatMap g := by
-  induction l with
-  | nil => rfl
-  | cons a l ih =>
-    simp only [List.flatMap_cons, h a List.mem_cons_self,
-      ih (fun b hb => h b (List.mem_cons_of_mem a hb))]
+  rw [List.flatMap_def, List.flatMap_def, List.map_congr_left h]
 
 /-! ## Contraction -/
 

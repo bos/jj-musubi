@@ -19,6 +19,7 @@ use jj_lib::merge::Merge;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::repo_path::RepoPath;
 use jj_lib::repo_path::RepoPathBuf;
+use jj_lib::repo_path::RepoPathComponent;
 use jj_lib::store::Store;
 use jj_lib::tree::Tree;
 use pollster::FutureExt as _;
@@ -70,6 +71,20 @@ struct Level {
     mine: BTreeSet<TreeId>,
     others: BTreeSet<TreeId>,
     free: BTreeSet<TreeId>,
+}
+
+/// Group the paths once for all the trees that need checking.
+pub(super) type Paths<'a> =
+    BTreeMap<&'a RepoPath, BTreeMap<&'a RepoPathComponent, &'a RepoPathBuf>>;
+
+pub(super) fn paths_by_dir(files: &BTreeSet<FileVersion>) -> Paths<'_> {
+    let mut dirs = Paths::new();
+    for file in files {
+        if let Some((dir, name)) = file.path.split() {
+            dirs.entry(dir).or_default().insert(name, &file.path);
+        }
+    }
+    dirs
 }
 
 /// Object access used by both intent classification and publication accounting.
@@ -201,25 +216,21 @@ impl<'a> ContentGraph<'a> {
     pub(super) fn values_at(
         &self,
         sides: &BTreeSet<TreeId>,
-        paths: &BTreeSet<&RepoPathBuf>,
-    ) -> Result<BTreeSet<(RepoPathBuf, ContentId)>, NodeError> {
+        dirs: &Paths<'_>,
+    ) -> Result<BTreeSet<FileVersion>, NodeError> {
         let mut found = BTreeSet::new();
-        let mut dirs: BTreeMap<&RepoPath, Vec<&RepoPathBuf>> = BTreeMap::new();
-        for path in paths {
-            if let Some((dir, _)) = path.split() {
-                dirs.entry(dir).or_default().push(path);
-            }
-        }
         for side in sides {
             let root = self.tree(RepoPath::root(), side)?;
-            for (dir, paths) in &dirs {
+            for (dir, paths) in dirs {
                 let Some(tree) = root.sub_tree_recursive(dir).block_on()? else {
                     continue;
                 };
-                for path in paths {
-                    let (_, name) = path.split().expect("a file path has a name");
-                    if let Some(content) = tree.value(name).and_then(ContentId::of) {
-                        found.insert(((*path).clone(), content));
+                for (name, path) in paths {
+                    if let Some(id) = tree.value(name).and_then(ContentId::of) {
+                        found.insert(FileVersion {
+                            path: (*path).clone(),
+                            id,
+                        });
                     }
                 }
             }

@@ -106,21 +106,12 @@ theorem delta_nil_of_quiet {g : Graph} {pend ref : List Nat}
   have : f ∈ added g c := (List.mem_filter.mp hi).1
   simp [h c hc] at this
 
-private theorem all_congr_mem {α : Type} {l : List α} {p q : α → Bool}
-    (h : ∀ a ∈ l, p a = q a) : l.all p = l.all q := by
-  induction l with
-  | nil => rfl
-  | cons a l ih =>
-    simp only [List.all_cons, h a List.mem_cons_self,
-      ih (fun b hb => h b (List.mem_cons_of_mem a hb))]
-
-private theorem flatMap_congr_mem {α β : Type} {l : List α} {f g : α → List β}
-    (h : ∀ a ∈ l, f a = g a) : l.flatMap f = l.flatMap g := by
-  induction l with
-  | nil => rfl
-  | cons a l ih =>
-    simp only [List.flatMap_cons, h a List.mem_cons_self,
-      ih (fun b hb => h b (List.mem_cons_of_mem a hb))]
+private theorem absent_congr {g g' : Graph} {commits : List Nat}
+    (h : ∀ c ∈ commits, g.tree c = g'.tree c) (f : File) :
+    (commits.all fun c => !(g.tree c).contains f) =
+      (commits.all fun c => !(g'.tree c).contains f) := by
+  rw [Bool.eq_iff_iff, List.all_eq_true, List.all_eq_true]
+  exact forall_congr' fun c => forall_congr' fun hc => by rw [h c hc]
 
 /-- The charge reads only the pending commits, their parents, merged bases and priors, and the
 `ref` trees: nothing else in history, known or not, can change it. -/
@@ -133,23 +124,10 @@ theorem delta_congr {g g' : Graph} {pend ref : List Nat}
   have hi : ∀ c ∈ pend, introduced g c = introduced g' c := by
     intro c hmem
     obtain ⟨ht, hb, hp, hs, hq, hss⟩ := hc c hmem
-    have hpar : ((g.parents c).all fun q => !(g.tree q).contains ·) =
-        ((g'.parents c).all fun q => !(g'.tree q).contains ·) := by
-      funext f
-      rw [← hp]
-      exact all_congr_mem fun q hm => by rw [hq q hm]
-    have hpri : ((g.prior c).all fun s => !(g.tree s).contains ·) =
-        ((g'.prior c).all fun s => !(g'.tree s).contains ·) := by
-      funext f
-      rw [← hs]
-      exact all_congr_mem fun s hm => by rw [hss s hm]
-    have hpar' := congrFun hpar
-    have hpri' := congrFun hpri
-    simp only [introduced, added, ht, hb, hpar', hpri']
-  simp only [delta, flatMap_congr_mem hi]
-  apply List.filter_congr
-  intro f _
-  exact all_congr_mem fun r hm => by rw [hr r hm]
+    simp only [introduced, added, ht, hb, ← hp, ← hs, absent_congr hq, absent_congr hss]
+  unfold delta
+  rw [List.flatMap_def, List.flatMap_def, List.map_congr_left hi]
+  exact List.filter_congr fun f _ => absent_congr hr f
 
 /-- Fewer pending commits, or more intentional ones, never charge more. -/
 theorem delta_mono {g : Graph} {pend pend' ref ref' : List Nat}

@@ -10,11 +10,11 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::collections::btree_map::Entry;
 use std::sync::Arc;
 
 use futures::TryStreamExt as _;
 use jj_lib::backend::CommitId;
-use jj_lib::backend::TreeId;
 use jj_lib::commit::Commit;
 use jj_lib::config::ConfigGetResultExt as _;
 use jj_lib::object_id::ObjectId as _;
@@ -32,10 +32,12 @@ use super::NodeRepo;
 use super::content::ContentGraph;
 use super::content::ContentId;
 use super::content::FileVersion;
+use super::content::paths_by_dir;
 use super::content::sides;
 use super::intent::Intent;
 use super::intent::Uncertain;
 use super::intent::view_roots;
+use super::matching_ids;
 use crate::node::PublicationError;
 use crate::op_id::CanonicalOp;
 
@@ -141,14 +143,14 @@ pub struct PublicationCache {
 
 /// What the hub has: jj's index at the accepted basis holds every commit the operations up to
 /// it refer to, and their ancestors, as musubi sends them.
-struct Known {
+pub(super) struct Known {
     repos: Vec<Arc<ReadonlyRepo>>,
 }
 
 impl Known {
     /// The repository at the basis's local image. Without one, at its nearest ancestors that
     /// have one: they know no more than the basis, so this can only count more as pending.
-    fn at(node: &NodeRepo, base: &CanonicalOp) -> Result<Self, NodeError> {
+    pub(super) fn at(node: &NodeRepo, base: &CanonicalOp) -> Result<Self, NodeError> {
         let mut locals = vec![];
         let mut stack = vec![base.clone()];
         let mut seen = HashSet::new();
@@ -178,7 +180,7 @@ impl Known {
     }
 
     /// The versions of `commit`'s change visible at the basis.
-    fn versions(&self, commit: &Commit) -> Result<BTreeSet<CommitId>, NodeError> {
+    pub(super) fn versions(&self, commit: &Commit) -> Result<BTreeSet<CommitId>, NodeError> {
         let mut versions = BTreeSet::new();
         for repo in &self.repos {
             if let Some(targets) = repo
@@ -301,12 +303,6 @@ pub(super) fn pending(
     Ok(pending.iter().map(|c| c.id().clone()).collect())
 }
 
-/// A pending commit, and what it adds.
-struct Pending {
-    commit: Commit,
-    added: BTreeSet<FileVersion>,
-}
-
 pub(super) fn report(
     node: &NodeRepo,
     ops: &[CanonicalOp],
@@ -338,14 +334,11 @@ pub(super) fn report(
         let (intentional, unknown) = intent.facts(id, &op, &view)?;
         protected.extend(intentional);
         uncertain.extend(unknown);
-        for (commit, earlier) in op.commit_predecessors.iter().flatten() {
-            previous
-                .entry(commit.clone())
-                .or_default()
-                .extend(earlier.iter().cloned());
+        for (commit, earlier) in op.commit_predecessors.into_iter().flatten() {
+            previous.entry(commit).or_default().extend(earlier);
         }
         let roots = node.required_commits(std::slice::from_ref(id))?;
-        details.push((id.clone(), op, roots));
+        details.push((id.clone(), op.metadata, roots));
     }
     if let Some(checkpoint) = checkpoint {
         protected.extend(checkpoint.intentional);
@@ -354,41 +347,37 @@ pub(super) fn report(
         for (commit, earlier) in checkpoint.predecessors {
             previous.entry(commit).or_default().extend(earlier);
         }
-        details.push((checkpoint.id, checkpoint.operation, checkpoint.required));
+        details.push((
+            checkpoint.id,
+            checkpoint.operation.metadata,
+            checkpoint.required,
+        ));
     }
     let mut roots = BTreeSet::new();
     for (_, _, required) in &details {
         roots.extend(required.iter().cloned());
     }
     let (known, current, pending) = pending_commits(node, base, roots, &protected)?;
-    let pending_ids: HashSet<CommitId> = pending.iter().map(|c| c.id().clone()).collect();
+    let pending_ids: HashSet<_> = pending.iter().map(Commit::id).collect();
     // Only pending commits give an operation a share: an operation's view can name thousands.
     for (_, _, required) in &mut details {
         required.retain(|id| pending_ids.contains(id));
     }
-    let free = |id: &CommitId| !pending_ids.contains(id);
 
     // What each adds against its parents, their merge and its earlier versions.
     let mut freed = BTreeSet::new();
-    let mut added = vec![];
-    for commit in pending {
+    let mut all = BTreeSet::new();
+    for commit in &pending {
         let mut others = BTreeSet::new();
         let mut free_sides = BTreeSet::new();
-        let mut compare = |id: &CommitId, others: &mut BTreeSet<TreeId>| -> Result<(), NodeError> {
+        let mut earlier = known.versions(commit)?;
+        earlier.extend(previous.get(commit.id()).into_iter().flatten().cloned());
+        for id in commit.parent_ids().iter().chain(&earlier) {
             let tree_ids = sides(store.get_commit(id)?.tree_ids());
-            if free(id) {
+            if !pending_ids.contains(id) {
                 free_sides.extend(tree_ids.iter().cloned());
             }
             others.extend(tree_ids);
-            Ok(())
-        };
-        for parent in commit.parent_ids() {
-            compare(parent, &mut others)?;
-        }
-        let mut earlier = known.versions(&commit)?;
-        earlier.extend(previous.get(commit.id()).into_iter().flatten().cloned());
-        for id in &earlier {
-            compare(id, &mut others)?;
         }
         if commit.parent_ids().len() > 1 {
             let repo = current
@@ -399,102 +388,91 @@ pub(super) fn report(
         }
         let result = graph.added(sides(commit.tree_ids()), others, free_sides)?;
         freed.extend(result.free);
-        added.push(Pending {
-            commit,
-            added: result.versions,
-        });
+        all.extend(result.versions);
     }
 
-    // Charged: what they add, but for what an intentional commit the hub lacks has at the
-    // same path.
-    let mut candidates: BTreeSet<FileVersion> = BTreeSet::new();
-    for pending in &added {
-        candidates.extend(pending.added.iter().cloned());
-    }
-    if !candidates.is_empty() {
-        let paths: BTreeSet<_> = candidates.iter().map(|f| &f.path).collect();
+    // Exempt versions an intentional commit the hub lacks has at the same path.
+    if !all.is_empty() {
+        let paths = paths_by_dir(&all);
         let mut kept = BTreeSet::new();
         for id in &protected {
-            if known.has(id)? {
-                continue;
+            if !known.has(id)? {
+                let ref_sides = sides(store.get_commit(id)?.tree_ids());
+                kept.extend(graph.values_at(&ref_sides, &paths)?);
             }
-            let ref_sides = sides(store.get_commit(id)?.tree_ids());
-            kept.extend(graph.values_at(&ref_sides, &paths)?);
         }
-        candidates.retain(|f| !kept.contains(&(f.path.clone(), f.id.clone())));
+        all.retain(|file| !kept.contains(file));
     }
-    let all = candidates;
 
+    // Each path counts all its versions, but the report counts each object's bytes once.
     let mut sizes = BTreeMap::new();
+    let mut paths: BTreeMap<&str, (u64, usize)> = BTreeMap::new();
     for file in &all {
-        if !sizes.contains_key(&file.id) {
-            let bytes = if freed.contains(&file.id) {
+        let size = match sizes.entry(&file.id) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => *entry.insert(if freed.contains(&file.id) {
                 0
             } else {
                 graph.content_bytes(file)?
-            };
-            sizes.insert(file.id.clone(), bytes);
-        }
-    }
-    let bytes = all
-        .iter()
-        .map(|f| &f.id)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .map(|id| sizes[id])
-        .fold(0_u64, u64::saturating_add);
-    let mut paths: BTreeMap<String, (u64, usize)> = BTreeMap::new();
-    for file in &all {
+            }),
+        };
         let total = paths
-            .entry(file.path.as_internal_file_string().to_owned())
+            .entry(file.path.as_internal_file_string())
             .or_default();
-        total.0 = total.0.saturating_add(sizes[&file.id]);
+        total.0 = total.0.saturating_add(size);
         total.1 += 1;
     }
+    let bytes = sizes.values().copied().fold(0_u64, u64::saturating_add);
 
     // Each operation's share: the charged versions in the pending commits it retains. Pruning
     // every operation that retains one of them clears it; the version a commit's earlier
     // version introduced is its own once that earlier version goes. Versions are numbered by
     // their place in `charged`, so that many commits holding many versions stay cheap.
     let charged: Vec<&FileVersion> = all.iter().collect();
-    let charged_paths: BTreeSet<_> = all.iter().map(|f| &f.path).collect();
-    let mut holds: HashMap<&CommitId, Vec<usize>> = HashMap::new();
-    for pending in &added {
-        let mut held = vec![];
-        if !all.is_empty() {
-            for (path, id) in graph.values_at(&sides(pending.commit.tree_ids()), &charged_paths)? {
-                if let Ok(at) = charged.binary_search(&&FileVersion { path, id }) {
-                    held.push(at);
-                }
-            }
+    let charged_paths = paths_by_dir(&all);
+    let mut holds = HashMap::new();
+    if !charged.is_empty() {
+        for commit in &pending {
+            let held: Vec<_> = graph
+                .values_at(&sides(commit.tree_ids()), &charged_paths)?
+                .iter()
+                .filter_map(|file| charged.binary_search(&file).ok())
+                .collect();
+            holds.insert(commit.id(), (commit.parent_ids(), held));
         }
-        holds.insert(pending.commit.id(), held);
     }
-    let parents: HashMap<&CommitId, &[CommitId]> = added
-        .iter()
-        .map(|p| (p.commit.id(), p.commit.parent_ids()))
-        .collect();
     let mut marked = vec![false; charged.len()];
-    let mut contributions = vec![];
-    for (id, op, required) in details {
+    let hex = |id: &CanonicalOp| {
+        node.local_of(id)
+            .map_or_else(|| id.0.hex(), |local| local.0.hex())
+    };
+    let mut pending_ops: Vec<_> = ops.iter().map(hex).collect();
+    pending_ops.sort_unstable();
+    let mut operations = vec![];
+    for (id, metadata, required) in details {
+        if holds.is_empty() || required.is_empty() {
+            continue;
+        }
         let mut files = vec![];
-        let mut stack: Vec<_> = required.iter().filter(|c| holds.contains_key(c)).collect();
+        let mut stack: Vec<_> = required.iter().collect();
         let mut seen = HashSet::new();
         while let Some(commit) = stack.pop() {
             if !seen.insert(commit) {
                 continue;
             }
-            for &at in &holds[commit] {
+            let Some((parents, held)) = holds.get(commit) else {
+                continue;
+            };
+            for &at in held {
                 if !marked[at] {
                     marked[at] = true;
                     files.push(at);
                 }
             }
-            stack.extend(
-                parents[commit]
-                    .iter()
-                    .filter(|parent| holds.contains_key(parent)),
-            );
+            stack.extend(*parents);
+        }
+        if files.is_empty() {
+            continue;
         }
         for &at in &files {
             marked[at] = false;
@@ -511,42 +489,19 @@ pub(super) fn report(
             .into_iter()
             .map(|id| sizes[id])
             .fold(0_u64, u64::saturating_add);
-        contributions.push((id, op, paths, bytes));
+        let id = hex(&id);
+        let length = (12..=id.len())
+            .find(|&len| matching_ids(&pending_ops, &id[..len], String::as_str).len() == 1)
+            .unwrap_or(id.len());
+        operations.push(PublicationOperation {
+            id: id[..length].to_owned(),
+            description: metadata.description,
+            snapshot: metadata.is_snapshot,
+            files: paths,
+            bytes,
+        });
     }
 
-    let pending_ops: Vec<_> = ops
-        .iter()
-        .map(|id| {
-            node.local_of(id)
-                .map_or_else(|| id.0.hex(), |local| local.0.hex())
-        })
-        .collect();
-    let prefix = |id: String| {
-        let length = (12..=id.len())
-            .find(|length| {
-                pending_ops
-                    .iter()
-                    .filter(|other| other.starts_with(&id[..*length]))
-                    .count()
-                    == 1
-            })
-            .unwrap_or(id.len());
-        id[..length].to_owned()
-    };
-    let operations = contributions
-        .into_iter()
-        .filter(|(_, _, files, _)| *files > 0)
-        .map(|(id, op, files, bytes)| PublicationOperation {
-            id: prefix(
-                node.local_of(&id)
-                    .map_or_else(|| id.0.hex(), |local| local.0.hex()),
-            ),
-            description: op.metadata.description,
-            snapshot: op.metadata.is_snapshot,
-            files,
-            bytes,
-        })
-        .collect();
     let mut hash = blake3::Hasher::new();
     // What a report counts changed from the first form, which charged everything outgoing
     // history retained beyond all the hub had: its tokens are not this form's.
@@ -579,12 +534,9 @@ pub(super) fn report(
     // Joins whose histories overlap find the same operations.
     let mut seen = BTreeSet::new();
     uncertain.retain(|op| seen.insert(op.id.clone()));
-    let mut pending = pending_ops;
-    pending.sort();
     let report = PublicationReport {
-        pending,
+        pending: pending_ops,
         basis: base.0.hex(),
-        content: all,
         token,
         bytes,
         limits,
@@ -594,28 +546,15 @@ pub(super) fn report(
         files: paths
             .into_iter()
             .map(|(path, (bytes, versions))| PublicationFile {
-                path,
+                path: path.to_owned(),
                 bytes,
                 versions,
             })
             .collect(),
+        content: all,
     };
     if !projected {
         cache.last = Some((ops.to_vec(), base.clone(), limits, report.clone()));
     }
     Ok(report)
-}
-
-/// Whether jj's index at the basis has `id`, and the versions of its change visible there.
-#[cfg(test)]
-pub(super) fn basis(
-    node: &NodeRepo,
-    base: &CanonicalOp,
-    id: &CommitId,
-) -> Result<(bool, BTreeSet<CommitId>), NodeError> {
-    let known = Known::at(node, base)?;
-    Ok((
-        known.has(id)?,
-        known.versions(&node.loader.store().get_commit(id)?)?,
-    ))
 }

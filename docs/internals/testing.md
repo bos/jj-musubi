@@ -417,7 +417,11 @@ stale secondary workspace and disables implicit stale recovery in the invoking w
 when jj's automatic recovery setting is enabled.
 `node::publication::tests::cleanup_includes_only_its_own_preflight_snapshots` checks that the
 invocation marker selects the CLI's capture while retaining unselected recovery history and a
-later native snapshot.
+later native snapshot. In the same module,
+`operation_prefixes_distinguish_unique_missing_and_ambiguous_ids` checks the prefix lookup
+that outgoing reports and cleanup share, including duplicate ids.
+`snapshot_bytes_are_unique_and_intentional_commits_are_exempt` checks that two paths to
+one object each show its size while the operation and report count its bytes once.
 
 The existing `hub_join_sync_clone_and_list` fixture also checks `debug op-id` in both
 directions, with odd-length prefixes, invalid hex, and an absent operation, and in a

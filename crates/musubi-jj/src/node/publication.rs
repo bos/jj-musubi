@@ -61,6 +61,13 @@ use content::FileVersion;
 #[cfg(test)]
 use intent::view_roots;
 
+/// In sorted hex ids, matches start at the lower bound of the prefix and are contiguous.
+/// Keep duplicates so that an ambiguous selector never picks an arbitrary operation.
+fn matching_ids<'a, T>(sorted: &'a [T], prefix: &str, hex: impl Fn(&T) -> &str) -> &'a [T] {
+    let rest = &sorted[sorted.partition_point(|id| hex(id) < prefix)..];
+    &rest[..rest.partition_point(|id| hex(id).starts_with(prefix))]
+}
+
 /// The projected survivor that cleanup accounts for before publishing its native operation.
 struct Checkpoint {
     id: CanonicalOp,
@@ -180,18 +187,5 @@ impl NodeRepo {
             }
         };
         Ok((tree, base))
-    }
-
-    /// Whether jj's index at the basis has `id`, and the versions of its change visible there.
-    fn publication_basis(
-        &self,
-        base: &CanonicalOp,
-        id: &CommitId,
-    ) -> Result<(bool, BTreeSet<CommitId>), NodeError> {
-        accounting::basis(self, base, id)
-    }
-
-    fn publication_content_bytes(&self, file: &FileVersion) -> Result<u64, NodeError> {
-        ContentGraph::new(self.loader.store(), &self.repo_path).content_bytes(file)
     }
 }

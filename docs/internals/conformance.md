@@ -1528,9 +1528,10 @@ ancestry theorems of `Contract.lean` are used directly, rather than assuming tha
 proves graph safety.
 
 `node::publication::tests` builds actual repositories using jj commands. It gives the oracle each
-commit's raw tree, its parents' merged tree, its parents, ancestors and whether the basis has it,
-and compares the pending commits, exact file-version sets, intentional commit sets, unique path
-counts, byte counts, budget decisions, approval and stale-source decisions.
+commit's raw tree, its parents' merged tree, its parents and ancestors, and the versions of its
+change visible at the basis. The oracle derives the known commits from the operations through
+the basis. The tests compare pending commits, exact file-version sets, intentional commit sets,
+unique path counts, byte counts, budget decisions, approval and stale-source decisions.
 `jjs_index_at_an_operation_is_what_the_operations_up_to_it_refer_to` pins what jj's index at an
 operation holds, which the native code reads as what the hub has. Selected-cleanup fixtures
 compare the preview and the *applied native state*, including ordered contracted parents and

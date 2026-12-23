@@ -16,6 +16,17 @@ use std::collections::HashSet;
 use std::fs;
 
 #[test]
+fn operation_prefixes_distinguish_unique_missing_and_ambiguous_ids() {
+    let ids = ["01", "aa0", "aa1", "ff", "ff"];
+    let matches = |prefix| matching_ids(&ids, prefix, |id| *id);
+    assert_eq!(matches("0"), ["01"]);
+    assert!(matches("9").is_empty());
+    assert_eq!(matches("aa"), ["aa0", "aa1"]);
+    assert_eq!(matches("aa1"), ["aa1"]);
+    assert_eq!(matches("ff"), ["ff", "ff"]);
+}
+
+#[test]
 fn default_publication_limits_allow_typical_work_and_hold_above_each_boundary() {
     let settings = jj_lib::settings::UserSettings::from_config_and_home_dir(
         jj_lib::config::StackedConfig::with_defaults(),
@@ -98,7 +109,8 @@ struct ModelCleanup {
     content: BTreeSet<FileVersion>,
     intentional: BTreeSet<CommitId>,
     request: serde_json::Value,
-    reply: serde_json::Value,
+    selected: Vec<usize>,
+    parents: Vec<(usize, Vec<usize>)>,
     commits: Vec<CommitId>,
     labels: HashMap<LocalOp, usize>,
     canonical_labels: HashMap<OperationId, usize>,
@@ -122,7 +134,7 @@ impl ModelCleanup {
             self.intentional,
             "applied native intent must match Lean"
         );
-        let index = |id: &CommitId| self.commits.iter().position(|c| c == id).unwrap();
+        let index = |id: &CommitId| self.commits.binary_search(id).unwrap();
         let heads = node.canonical_heads().unwrap();
         let current = node.canonical.read_operation_view(&heads[0]).unwrap();
         let operations: Vec<_> = ops.iter().enumerate().map(|(i, id)| {
@@ -133,7 +145,7 @@ impl ModelCleanup {
                 "writes":writes_json(&op, &view, false, &index), "selections":[],
                 "required":node.publication_commit_closure(node.required_commits(std::slice::from_ref(id)).unwrap()).unwrap().iter().map(&index).collect::<Vec<_>>()})
         }).collect();
-        let mut request = self.request.clone();
+        let mut request = self.request;
         request["actual"] = json!({"heads":[1], "view":view_roots(&current).iter().map(&index).collect::<Vec<_>>(),
             "context":context(node, &heads[0]), "operations":operations});
         let mut oracle = Oracle::spawn();
@@ -155,62 +167,41 @@ impl ModelCleanup {
 
         // Decode physical native images back to distinct source labels; shared boundary
         // parents retain their own labels, rather than all collapsing to root 0.
-        let mut labels = self.canonical_labels.clone();
+        let mut labels = self.canonical_labels;
+        let mut survivors = vec![];
         for (source, targets) in images {
-            if !self.request_selected(self.labels[source])
-                && let [target] = targets.as_slice()
-            {
-                labels.insert(node.canonical_of(target).unwrap().0, self.labels[source]);
-            }
-        }
-        let label = |id: &OperationId| labels[id];
-        let parents = &self.reply["parents"];
-        let fresh = self.reply["parents"].as_array().unwrap().last().unwrap()[0]
-            .as_u64()
-            .unwrap() as usize;
-        for (source, targets) in images {
-            if !self.request_selected(self.labels[source]) {
+            let label = self.labels[source];
+            if !self.selected.contains(&label) {
                 let [target] = targets.as_slice() else {
                     panic!("survivor has no unique image")
                 };
-                let op = node
-                    .canonical
-                    .read_operation(&node.canonical_of(target).unwrap())
-                    .unwrap();
-                let expected = parents
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|row| row[0] == self.labels[source])
-                    .unwrap();
-                assert_eq!(
-                    json!(op.parents.iter().map(&label).collect::<Vec<_>>()),
-                    expected[1]
-                );
+                let id = node.canonical_of(target).unwrap();
+                labels.insert(id.0.clone(), label);
+                survivors.push((label, id));
             }
         }
-        let op = node
-            .canonical
-            .read_operation(&node.canonical_of(checkpoint).unwrap())
-            .unwrap();
-        let expected = parents
-            .as_array()
-            .unwrap()
+        let parents = |id: &CanonicalOp| {
+            node.canonical
+                .read_operation(id)
+                .unwrap()
+                .parents
+                .iter()
+                .map(|parent| labels[parent])
+                .collect::<Vec<_>>()
+        };
+        let ((_, frontier), expected) = self.parents.split_last().unwrap();
+        let expected: HashMap<_, _> = expected
             .iter()
-            .find(|row| row[0] == fresh)
-            .unwrap();
+            .map(|(id, parents)| (*id, parents))
+            .collect();
+        for (label, id) in survivors {
+            assert_eq!(&parents(&id), expected[&label]);
+        }
         assert_eq!(
-            json!(op.parents.iter().map(label).collect::<Vec<_>>()),
-            expected[1],
+            &parents(&node.canonical_of(checkpoint).unwrap()),
+            frontier,
             "checkpoint frontier must match Contract.exp"
         );
-    }
-
-    fn request_selected(&self, label: usize) -> bool {
-        self.reply["selected"]
-            .as_array()
-            .unwrap()
-            .contains(&json!(label))
     }
 }
 
@@ -244,16 +235,21 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
         .canonical
         .ancestors_until(std::slice::from_ref(&base), |_| false)
         .unwrap();
-    let known_set: HashSet<_> = known_ops.iter().cloned().collect();
+    let known_set: HashSet<_> = known_ops.iter().collect();
     let ops = node
         .canonical
         .ancestors_until(&heads, |id| known_set.contains(id))
         .unwrap();
     let all_ops = node.canonical.ancestors_until(&heads, |_| false).unwrap();
-    let op_index = |id: &CanonicalOp| all_ops.iter().position(|op| op == id).map_or(0, |i| i + 1);
+    let mut canonical_labels: HashMap<_, _> = all_ops
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.0.clone(), i + 1))
+        .collect();
+    canonical_labels.insert(node.canonical.root_operation_id().0.clone(), 0);
+    let op_index = |id: &CanonicalOp| canonical_labels[&id.0];
     let known = node.required_commits(&known_ops).unwrap();
-    let mut commits = node.required_commits(&ops).unwrap();
-    commits.extend(known.iter().cloned());
+    let mut commits = known.clone();
     let current = node.canonical.read_operation_view(&heads[0]).unwrap();
     let view = view_roots(&current);
     commits.extend(view.iter().cloned());
@@ -312,11 +308,7 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
         let required = node.required_commits(std::slice::from_ref(id)).unwrap();
         commits.extend(required.iter().cloned());
         commits.extend(history.iter().cloned());
-        let parents: Vec<_> = op
-            .parents
-            .iter()
-            .map(|p| op_index(&CanonicalOp(p.clone())))
-            .collect();
+        let parents: Vec<_> = op.parents.iter().map(|p| canonical_labels[p]).collect();
         facts.push((
             automatic, frozen, history, op, view, checkpoint, required, parents,
         ));
@@ -324,55 +316,48 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
     // Every commit the model reads about: those named, their ancestors, and the versions of
     // their changes visible at the basis, with theirs.
     let mut commits = node.publication_commit_closure(commits).unwrap();
-    let basis: HashMap<_, _> = commits
-        .iter()
-        .map(|id| (id.clone(), node.publication_basis(&base, id).unwrap()))
-        .collect();
+    let basis = accounting::Known::at(node, &base).unwrap();
+    let store = node.loader.store();
+    let visible = |id: &CommitId| basis.versions(&store.get_commit(id).unwrap()).unwrap();
+    let mut versions: HashMap<_, _> = commits.iter().map(|id| (id.clone(), visible(id))).collect();
     commits.extend(
-        node.publication_commit_closure(basis.values().flat_map(|(_, v)| v.iter().cloned()))
+        node.publication_commit_closure(versions.values().flatten().cloned())
             .unwrap(),
     );
     let commits: Vec<_> = commits.into_iter().collect();
-    let index = |id: &CommitId| commits.iter().position(|c| c == id).unwrap();
+    let index = |id: &CommitId| commits.binary_search(id).unwrap();
     let trees: Vec<_> = commits
         .iter()
         .map(|id| node.publication_trees(id).unwrap())
         .collect();
-    let every = || {
-        trees
-            .iter()
-            .flat_map(|(tree, base)| tree.iter().chain(base))
-    };
-    let objects: Vec<_> = every()
-        .map(|file| file.id.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let paths: Vec<_> = every()
-        .map(|file| file.path.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let mut sizes = vec![0; objects.len()];
-    for (i, id) in objects.iter().enumerate() {
-        let file = every().find(|file| file.id == *id).unwrap();
-        sizes[i] = node.publication_content_bytes(file).unwrap();
+    let mut objects = BTreeMap::new();
+    let mut paths = BTreeSet::new();
+    for file in trees
+        .iter()
+        .flat_map(|(tree, base)| tree.iter().chain(base))
+    {
+        objects.entry(&file.id).or_insert(file);
+        paths.insert(&file.path);
     }
+    let graph = ContentGraph::new(store, &node.repo_path);
+    let sizes: Vec<_> = objects
+        .values()
+        .map(|file| graph.content_bytes(file).unwrap())
+        .collect();
+    let objects: Vec<_> = objects.into_keys().collect();
+    let paths: Vec<_> = paths.into_iter().collect();
     let file_json = |file: &FileVersion| {
         json!({
-            "path": paths.iter().position(|p| p == &file.path).unwrap(),
-            "object": objects.iter().position(|id| id == &file.id).unwrap(),
+            "path": paths.binary_search(&&file.path).unwrap(),
+            "object": objects.binary_search(&&file.id).unwrap(),
         })
     };
-    let store = node.loader.store().clone();
     let commit_rows: Vec<_> = commits
         .iter()
         .zip(&trees)
         .map(|(id, (tree, base_tree))| {
             let commit = store.get_commit(id).unwrap();
-            let versions = basis.get(id).map(|(_, v)| v.clone()).unwrap_or_else(|| {
-                node.publication_basis(&base, id).unwrap().1
-            });
+            let versions = versions.remove(id).unwrap_or_else(|| visible(id));
             json!({
                 "tree": tree.iter().map(&file_json).collect::<Vec<_>>(),
                 "base": base_tree.iter().map(&file_json).collect::<Vec<_>>(),
@@ -401,15 +386,13 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
         .collect();
     let selected_ids: Vec<_> = ops
         .iter()
-        .enumerate()
-        .filter(|(_, id)| {
+        .filter(|id| {
             node.local_of(id).is_some_and(|local| {
-                selected
-                    .iter()
-                    .any(|prefix| local.0.hex().starts_with(prefix))
+                let hex = local.0.hex();
+                selected.iter().any(|prefix| hex.starts_with(prefix))
             })
         })
-        .map(|(_, id)| op_index(id))
+        .map(&op_index)
         .collect();
     let actual = report(node);
     let model_heads: Vec<_> = heads.iter().map(&op_index).collect();
@@ -423,7 +406,6 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
     });
     let mut oracle = Oracle::spawn();
     let mut reply = oracle.call(&request);
-    reply["selected"] = json!(selected_ids);
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["fileCount"], actual.files.len());
     assert_eq!(reply["bytes"], actual.bytes);
@@ -492,16 +474,12 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
         LocalOp(node.loader.op_store().root_operation_id().clone()),
         0,
     );
-    let mut canonical_labels: HashMap<_, _> = all_ops
-        .iter()
-        .map(|id| (id.0.clone(), op_index(id)))
-        .collect();
-    canonical_labels.insert(node.canonical.root_operation_id().0.clone(), 0);
     ModelCleanup {
         content,
         intentional,
         request,
-        reply,
+        selected: selected_ids,
+        parents: serde_json::from_value(reply["parents"].take()).unwrap(),
         commits,
         labels,
         canonical_labels,
@@ -575,6 +553,13 @@ fn snapshot_bytes_are_unique_and_intentional_commits_are_exempt() {
     let before = report(&mut node);
     assert_eq!(before.files.len(), 2);
     assert_eq!(before.bytes, "same contents".len() as u64);
+    for file in &before.files {
+        assert_eq!(file.bytes, before.bytes);
+        assert_eq!(file.versions, 1);
+    }
+    assert_eq!(before.operations.len(), 1);
+    assert_eq!(before.operations[0].files, 2);
+    assert_eq!(before.operations[0].bytes, before.bytes);
     compare_model(&mut node, &[]);
     repo.jj(&["commit", "-m", "Keep both"]);
     assert_eq!(report(&mut node).bytes, 0);

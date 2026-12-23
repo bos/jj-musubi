@@ -216,9 +216,9 @@ seconds if the system doesn't report the deletion.
 The hub's directory holds the files below. By default it is `musubi/hub` in your data
 directory: `$XDG_DATA_HOME/musubi/hub`, which is `~/.local/share/musubi/hub` unless you set
 `XDG_DATA_HOME`, or `%LOCALAPPDATA%\musubi\hub` on Windows. Releases up to 0.47 made it in
-`~/musubi-hub`. musubi keeps serving a hub there until a release after 2027-02-21, which the
-changelog will announce; to keep serving it there for good, set `musubi.hub-dir` to
-`~/musubi-hub`. Don't move it: repositories on the hub's machine name it by its path.
+`~/musubi-hub`. musubi keeps serving a hub there until a release after 2027-02-21. The
+release notes will announce the change. To keep serving it there, set `musubi.hub-dir` to
+`~/musubi-hub`. Keep the directory in place because repos on the hub's machine use its path.
 
 | Path | Holds |
 | --- | --- |

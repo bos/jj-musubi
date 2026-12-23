@@ -224,7 +224,7 @@ impl NodeRepo {
     }
 
     // Compatibility until 2027-02-25: remove this, `UNRECORDED_CHECKED` and the calls of both,
-    // `SlashedWorkspaces::unrecorded` and what the hint, CHANGELOG.md, docs/troubleshooting.md
+    // `SlashedWorkspaces::unrecorded` and what the hint, docs/troubleshooting.md
     // and docs/internals/design.md say of it.
     /// The workspaces in op heads `heads` whose names have a `/` that jj's workspace store has
     /// no record of, as for one a jj from before it recorded directories added, and that the

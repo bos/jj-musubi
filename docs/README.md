@@ -25,7 +25,7 @@ changes and how it is tested.
 - [Configuration, files, and logging](reference/configuration.md)
 - [Troubleshooting](troubleshooting.md)
 - [How jj-musubi compares with other approaches](comparison.md)
-- [Changelog](../CHANGELOG.md)
+- [Release notes](https://github.com/bos/jj-musubi/releases)
 
 For flags, use built-in help:
 

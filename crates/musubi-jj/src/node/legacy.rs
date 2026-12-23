@@ -21,8 +21,8 @@ const FILES: [&str; 4] = ["records.json", "superseded", "hub-renamings", "origin
 /// as any other does (`NodeRepo::refuse_legacy_drops`).
 ///
 /// Compatibility until 2027-02-21: remove this, `NodeRepo::refuse_legacy_drops`, its call and
-/// the test `drops_recorded_before_upgrading_stop_that_copy`, and the guide's and the
-/// changelog's mention of them. A release before 0.48 recorded drops in `records.json` on
+/// the test `drops_recorded_before_upgrading_stop_that_copy`, and the guide's
+/// mention of them. A release before 0.48 recorded drops in `records.json` on
 /// `jj op abandon`, and published them on the next sync.
 pub(super) fn remove_records(musubi_dir: &Path) -> Result<bool, NodeError> {
     let io = |path: &Path, source| NodeError::Io {
@@ -97,7 +97,7 @@ impl super::NodeRepo {
     /// Compatibility until 2027-02-25: remove this, `NodeError::RetiredKeys`, their calls,
     /// `RETIRED_KEYS` in `SHARED_HISTORY`, and the test
     /// `a_repository_a_development_build_rejoined_under_a_new_key_starts_over`. No release
-    /// wrote the file, so no guide or changelog mentions it.
+    /// wrote the file, so no guide or release notes mention it.
     pub fn refuse_retired_keys(repo_path: &Path) -> Result<(), NodeError> {
         if repo_path.join("musubi").join(RETIRED_KEYS).exists() {
             Err(NodeError::RetiredKeys)

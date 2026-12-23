@@ -1,8 +1,14 @@
 # Release note style
 
-Write in [CHANGELOG.md](../CHANGELOG.md). The
-[release guide](../docs/internals/releasing.md#write-the-release-notes) covers what to
-include and how to check it.
+Collect changes in `unreleased.md` in this directory. At release time, rename it to match
+the tag, for example `v0.48.0.md`. Leave published notes intact. The
+[release guide](../docs/internals/releasing.md#write-the-release-notes) covers what to include
+and how to check it.
+
+GitHub uses the file as the release body. Start with the news, since the title already names
+the release. Keep each paragraph or list item on one line so GitHub displays it as written.
+Use absolute links. For repo files, link to the version under the release tag. End with a
+link comparing the previous and new tags.
 
 Write for someone who uses jj and wants to know what they can do after upgrading. Address
 them as “you”. Assume they haven't followed the commits or the design discussions. Use the

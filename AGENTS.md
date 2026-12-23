@@ -118,9 +118,9 @@ Finally:
 - The workspace version in `Cargo.toml` changes only for a release
   ([docs/internals/releasing.md](docs/internals/releasing.md)). Machines follow a build from
   source between releases by when it was deployed, not by its version.
-- Say what changes, what a user must do on upgrading, and what stops working when the
-  compatibility code goes, under an Unreleased heading at the top of `CHANGELOG.md`, adding
-  the heading if it's missing. Follow the [release note style guide](release-notes/AGENTS.md).
+- Add user-visible changes to `release-notes/unreleased.md`, creating it as needed. Say what
+  users must do on upgrading and what stops working when compatibility code goes. Follow the
+  [release note style guide](release-notes/AGENTS.md).
 
 ## Building against jj's main branch
 
@@ -137,7 +137,8 @@ job against jj's main branch builds `jj-next` rebased onto `main`.
 
 ## Style
 
-- Comments and Markdown wrap at 98 columns; rustfmt formats code at 100.
+- Wrap comments and Markdown at 98 columns. Keep each release note paragraph or list item on
+  one line for GitHub. rustfmt formats code at 100.
 - A commit's subject says what it does in plain words, as an imperative sentence with no
   trailing period: "Refuse bytes after the end of a frame or a message". Its body, if it
   needs one, says why. Hard-wrap commit-message bodies at 76 columns.

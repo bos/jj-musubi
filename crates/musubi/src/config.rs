@@ -348,7 +348,7 @@ impl UserState {
         // Compatibility until 2027-02-23: earlier releases saved each copy's path in Windows's
         // verbatim form, `\\?\C:\...`, which cmd can't `cd` to and which never equals the plain
         // form that `Located` now finds. Remove `plain`, this loop, `load`'s save of what it
-        // converted, and their tests, with CHANGELOG.md's note. On other platforms
+        // converted, and their tests. On other platforms
         // `dunce::simplified` returns a path as it is, so nothing converts.
         let mut converted = false;
         for entry in &mut state.copies {

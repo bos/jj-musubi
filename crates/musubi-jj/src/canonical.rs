@@ -744,6 +744,7 @@ impl CanonicalStore {
         ancestor: &CanonicalOp,
         op: &CanonicalOp,
     ) -> Result<bool, CanonicalError> {
+        tracing::trace!(name: "is_ancestor_of", target: "musubi::work", "is_ancestor_of");
         if ancestor == op {
             return Ok(true);
         }
@@ -770,6 +771,7 @@ impl CanonicalStore {
         heads: &[CanonicalOp],
         stop: impl Fn(&CanonicalOp) -> bool,
     ) -> Result<Vec<CanonicalOp>, CanonicalError> {
+        tracing::trace!(name: "ancestors_until", target: "musubi::work", "ancestors_until");
         let mut order = vec![];
         let mut done: HashSet<CanonicalOp> = HashSet::new();
         // (operation, whether its parents have been pushed)
@@ -817,6 +819,7 @@ impl CanonicalStore {
         heads: &[CanonicalOp],
         bases: &[CanonicalOp],
     ) -> Result<Vec<CanonicalOp>, CanonicalError> {
+        tracing::trace!(name: "ancestors_excluding", target: "musubi::work", "ancestors_excluding");
         let ([head], [base]) = (heads, bases) else {
             return self.walk_difference(heads, bases);
         };

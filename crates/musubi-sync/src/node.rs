@@ -146,9 +146,12 @@ impl NodeAdapter {
     pub fn before_sync(&mut self) -> anyhow::Result<()> {
         self.clock.tick(&mut self.repo);
         self.repo.check_complete()?;
-        self.read_heads()?;
-        self.show_other_workspaces()?;
-        self.heads()?;
+        let heads = self.read_heads()?;
+        // Showing the workspaces can itself merge concurrent heads. The first
+        // policy step rechecks live heads, under the publication lock in the daemon.
+        if self.show_other_workspaces()? || heads.len() != 1 {
+            self.heads()?;
+        }
         Ok(())
     }
 
@@ -171,8 +174,8 @@ impl NodeAdapter {
     /// hive's head: show other machines' workspaces again, give its own workspaces new
     /// commits where theirs were abandoned elsewhere, record this copy's name and
     /// `musubi.forget-after` if they changed, and forget the copies that have gone unused for
-    /// longer than theirs. Each runs; any may write an operation to upload, and then it
-    /// returns true, since the policy has more to do.
+    /// longer than theirs. Returns true if a check wrote an operation or noticed a concurrent
+    /// head change. Either gives the policy more to do.
     ///
     /// Realizing another machine's operation replaces abandoned working copies too, but
     /// while the hive has forgotten this machine it leaves them hidden, rebasing them only
@@ -181,12 +184,8 @@ impl NodeAdapter {
     /// would arrive to realize.
     pub fn when_idle(&mut self) -> anyhow::Result<bool> {
         self.clock.tick(&mut self.repo);
-        let workspaces = self.show_other_workspaces()?;
-        let replaced = !self.repo.replace_abandoned_working_copies()?.is_empty();
-        let named = self.repo.record_name()?;
-        let recorded = self.repo.record_forget_after()?;
-        let forgotten = self.repo.expire_idle(self.clock.now(), EXPIRY_STAGGER)?;
-        Ok(workspaces || replaced || named || recorded || !forgotten.is_empty())
+        self.repo.settle()?;
+        Ok(self.repo.maintain(|| self.clock.now(), EXPIRY_STAGGER)?)
     }
 
     /// The repository, for tests that act on it, as by crashing it, with its time moved on

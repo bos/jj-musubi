@@ -413,3 +413,103 @@ fn a_remade_hive_fills_from_its_machines() {
     );
     assert_eq!(hive.members[a].core.known().seq, hive.hub.store().head().0);
 }
+
+/// The entire poll, preparation, policy and idle maintenance of a settled copy.
+#[test]
+fn idle_sync_does_no_history_walk_or_transaction() {
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::layer::{Context, SubscriberExt as _};
+
+    #[derive(Clone, Default)]
+    struct Work(Arc<Mutex<Vec<&'static str>>>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Work {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+            if event.metadata().target() == "musubi::work" {
+                self.0.lock().unwrap().push(event.metadata().name());
+            }
+        }
+    }
+
+    let env = TestEnv::new();
+    let alpha = env.init_repo("alpha");
+    let beta = env.init_repo("beta");
+    let mut hive = Hive::new(&env.root().join("hub"), Backend::GIT).unwrap();
+    let a = join(&mut hive, &alpha);
+    let b = join(&mut hive, &beta);
+    hive.sync_all().unwrap();
+
+    let observe = |hive: &mut Hive| {
+        let work = Work::default();
+        let events = tracing_subscriber::registry().with(work.clone());
+        let steps = tracing::subscriber::with_default(events, || hive.sync(a).unwrap());
+        let calls = std::mem::take(&mut *work.0.lock().unwrap());
+        (steps, calls)
+    };
+    let head = hive.hub_head();
+    let before = hive.members[a].adapter.repo().local_heads().unwrap();
+    let (steps, mut calls) = observe(&mut hive);
+    assert_eq!(steps, 0);
+    assert_eq!(hive.hub_head(), head);
+    assert_eq!(
+        hive.members[a].adapter.repo().local_heads().unwrap(),
+        before
+    );
+
+    // Both phases recheck the heads against concurrent jj commands but share one
+    // merged repo. No history, expiry or transaction probes fire.
+    let reads = calls.iter().filter(|&&name| name == "local_heads").count();
+    assert!((1..=14).contains(&reads), "{calls:?}");
+    calls.retain(|&name| name != "local_heads");
+    assert_eq!(calls, ["merged_repo"]);
+
+    // Exercise the probes. One new setting costs a transaction and a push.
+    alpha.jj(&["config", "set", "--repo", "musubi.forget-after", "1h"]);
+    let (steps, calls) = observe(&mut hive);
+    assert_eq!(steps, 2);
+    assert_eq!(
+        calls.iter().filter(|&&name| name == "transaction").count(),
+        1
+    );
+    assert!(calls.contains(&"ancestors_excluding"), "{calls:?}");
+    assert_eq!(hive.sync(a).unwrap(), 0);
+
+    // Forgetting alpha hides its empty working copy. Nothing needs rebasing
+    // until its parents move.
+    let key = hive.members[a].adapter.repo().machine().key().to_owned();
+    assert!(
+        hive.members[b]
+            .adapter
+            .repo_mut()
+            .forget_copy(&key, "alpha")
+            .unwrap()
+    );
+    hive.sync_all().unwrap();
+    let (steps, calls) = observe(&mut hive);
+    assert_eq!(steps, 0);
+    assert!(!calls.contains(&"transaction"), "{calls:?}");
+}
+
+/// A native command can publish between maintenance's observation and the decision
+/// to stop. Use the clock callback to put it there without racing the test runner.
+#[test]
+fn maintenance_notices_concurrent_work() {
+    let env = TestEnv::new();
+    let alpha = env.init_repo("alpha");
+    let mut hive = Hive::new(&env.root().join("hub"), Backend::GIT).unwrap();
+    let a = join(&mut hive, &alpha);
+    hive.sync_all().unwrap();
+    let before = hive.hub_head();
+    let node = hive.members[a].adapter.repo_mut();
+    let more = node
+        .maintain(
+            || {
+                alpha.jj(&["describe", "-m", "concurrent work"]);
+                SystemTime::now()
+            },
+            Duration::ZERO,
+        )
+        .unwrap();
+    assert!(more);
+    hive.sync_all().unwrap();
+    assert_ne!(hive.hub_head(), before);
+}

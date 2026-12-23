@@ -11,12 +11,12 @@ use jj_lib::config::ConfigNamePathBuf;
 use jj_lib::config::ConfigSource;
 use pollster::FutureExt as _;
 
+use super::MergedHead;
 use super::NodeError;
 use super::NodeRepo;
 use super::musubi_description;
 use crate::canonical::Work;
 use crate::op_id::CanonicalOp;
-use crate::op_id::LocalOp;
 use crate::presence::BadForgetAfter;
 use crate::presence::FORGET_AFTER_ATTRIBUTE;
 use crate::presence::Presence;
@@ -126,17 +126,24 @@ impl NodeRepo {
     /// records it once its own work brings it back. Returns whether it wrote one.
     pub fn record_forget_after(&mut self) -> Result<bool, NodeError> {
         let configured = self.configured_forget_after()?;
-        let repo = self.merged_repo()?;
-        let canonical = self.canonicalize(&LocalOp(repo.op_id().clone()))?;
-        let presence = self.presence(&canonical)?;
-        let key = self.machine.key().to_owned();
-        let recorded = presence.forget_after(&key) == configured
-            && (presence.has_forget_after(&key) || configured.is_none());
-        if !presence.is_present(&key) || recorded {
+        let head = self.merged_head()?;
+        self.record_forget_after_at(&head, configured)
+    }
+
+    pub(super) fn record_forget_after_at(
+        &self,
+        head: &MergedHead,
+        configured: Option<Duration>,
+    ) -> Result<bool, NodeError> {
+        let presence = &head.presence;
+        let key = self.machine.key();
+        let recorded = presence.forget_after(key) == configured
+            && (presence.has_forget_after(key) || configured.is_none());
+        if !presence.is_present(key) || recorded {
             return Ok(false);
         }
-        let mut tx = repo.start_transaction();
-        tx.set_attribute(WORK_ATTRIBUTE.to_owned(), key);
+        let mut tx = head.transaction();
+        tx.set_attribute(WORK_ATTRIBUTE.to_owned(), key.to_owned());
         tx.set_attribute(
             FORGET_AFTER_ATTRIBUTE.to_owned(),
             format_forget_after(configured),
@@ -162,33 +169,43 @@ impl NodeRepo {
         now: SystemTime,
         stagger: Duration,
     ) -> Result<Vec<String>, NodeError> {
+        let head = self.merged_head()?;
+        self.expire_at(&head, now, stagger)
+    }
+
+    pub(super) fn expire_at(
+        &mut self,
+        head: &MergedHead,
+        now: SystemTime,
+        stagger: Duration,
+    ) -> Result<Vec<String>, NodeError> {
         let mut due = vec![];
-        for activity in self.activity()? {
-            let Some(after) = activity.forget_after else {
+        for key in head.presence.copies().filter(|k| *k != self.machine.key()) {
+            let Some(after) = head.presence.forget_after(key) else {
                 continue;
             };
-            if activity.key == self.machine.key() {
-                continue;
-            }
-            let offset = staggered(self.machine.key(), &activity.key, stagger);
+            let last = self.last_work(&head.presence, key)?;
+            let offset = staggered(self.machine.key(), key, stagger);
             // A duration too long to add to a time is as good as never.
-            let at = activity
-                .last_work
+            let at = last
                 .checked_add(after)
                 .and_then(|time| time.checked_add(offset));
             if at.is_some_and(|at| at <= now) {
-                due.push(activity);
+                due.push((key, last));
             }
         }
+        if due.is_empty() {
+            return Ok(vec![]);
+        }
+        let names = self.shown_names(&head.canonical)?;
         let mut forgotten = vec![];
-        for activity in due {
-            if self.forget_copy(&activity.key, &activity.name)? {
-                tracing::info!(
-                    "forgot {}, unused since {:?}",
-                    activity.name,
-                    activity.last_work
-                );
-                forgotten.push(activity.name);
+        for (key, last) in due {
+            let name = names
+                .get(key)
+                .map_or_else(|| head.presence.name(key), String::as_str);
+            if self.forget_copy(key, name)? {
+                tracing::info!("forgot {name}, unused since {last:?}");
+                forgotten.push(name.to_owned());
             }
         }
         Ok(forgotten)
@@ -241,6 +258,7 @@ impl NodeRepo {
     /// When the work a canonical operation stands for was done, in milliseconds since the
     /// epoch: the end of the operation, or what a fix-up an earlier release wrote recorded.
     fn work_time(&self, op: &CanonicalOp) -> Result<i64, NodeError> {
+        tracing::trace!(name: "work_time", target: "musubi::work", "work_time");
         let operation = self.canonical.read_operation(op)?;
         Ok(operation
             .metadata

@@ -7,10 +7,10 @@ use jj_lib::config::ConfigNamePathBuf;
 use jj_lib::config::ConfigSource;
 use pollster::FutureExt as _;
 
+use super::MergedHead;
 use super::NodeError;
 use super::NodeRepo;
 use super::musubi_description;
-use crate::op_id::LocalOp;
 use crate::presence::NAME_ATTRIBUTE;
 use crate::presence::WORK_ATTRIBUTE;
 use crate::workspaces;
@@ -61,15 +61,22 @@ impl NodeRepo {
         let Some(configured) = configured_machine_name(self.loader.settings().config()) else {
             return Ok(false);
         };
-        let repo = self.merged_repo()?;
-        let canonical = self.canonicalize(&LocalOp(repo.op_id().clone()))?;
-        let presence = self.presence(&canonical)?;
-        let key = self.machine.key().to_owned();
-        if !presence.is_present(&key) || presence.name(&key) == configured {
+        let head = self.merged_head()?;
+        self.record_name_at(&head, configured)
+    }
+
+    pub(super) fn record_name_at(
+        &self,
+        head: &MergedHead,
+        configured: String,
+    ) -> Result<bool, NodeError> {
+        let presence = &head.presence;
+        let key = self.machine.key();
+        if !presence.is_present(key) || presence.name(key) == configured {
             return Ok(false);
         }
-        let mut tx = repo.start_transaction();
-        tx.set_attribute(WORK_ATTRIBUTE.to_owned(), key);
+        let mut tx = head.transaction();
+        tx.set_attribute(WORK_ATTRIBUTE.to_owned(), key.to_owned());
         tx.set_attribute(NAME_ATTRIBUTE.to_owned(), configured.clone());
         tx.commit(musubi_description(format_args!(
             "name this machine {configured}"

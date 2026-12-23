@@ -322,6 +322,14 @@ object query for an uninterrupted 200-operation chain. The next idle core decisi
 only for heads and the accepted base. These are trait calls. A single native call can
 read many objects.
 
+`transfer::idle_sync_does_no_history_walk_or_transaction` traces a full round on two settled
+colocated repositories. It counts the node's head reads and merged-repository loads, probes
+the canonical ancestry walks, maintenance transactions and activity timestamp reads, and
+checks both native and hub heads. Changing the expiry setting exercises the transaction and
+ancestry probes. The daemon and in-process drivers both count that round as two steps, one
+maintenance pass and one push. These checks bound calls at those sites on this fixture.
+They give no bound on filesystem operations inside jj or on concurrent commands.
+
 Two fixed runs check what random cases may reach only rarely. `regress_scenario_conformance`
 drives the core through `RegressScenario.trace`, requires the actions it records to be that
 trace, so that nodes A and B both merge heads `{1, 2}` (`duplicateMerge`), and then

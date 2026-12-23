@@ -9,18 +9,26 @@ use std::slice;
 use jj_lib::backend::CommitId;
 use jj_lib::commit::Commit;
 use jj_lib::ref_name::WorkspaceNameBuf;
+use jj_lib::repo::MutableRepo;
 use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo as _;
 use jj_lib::rewrite::CommitRewriter;
 use jj_lib::transaction::Transaction;
 use pollster::FutureExt as _;
 
+use super::MergedHead;
 use super::NodeError;
 use super::NodeRepo;
 use super::index_err;
 use super::is_visible;
 use super::musubi_description;
-use crate::op_id::LocalOp;
+
+impl MergedHead {
+    /// Both workspace passes can finish without a single edit.
+    fn edit<'a>(&self, tx: &'a mut Option<Transaction>) -> &'a mut MutableRepo {
+        tx.get_or_insert_with(|| self.transaction()).repo_mut()
+    }
+}
 
 impl NodeRepo {
     /// Shows other machines' workspaces in this machine's view again where they went
@@ -34,17 +42,28 @@ impl NodeRepo {
     /// ([`Self::refuse_slashed_workspaces`]). Returns whether it wrote an operation, which then
     /// needs uploading.
     pub fn show_other_workspaces(&mut self) -> Result<bool, NodeError> {
+        self.prepared = None;
         self.refuse_slashed_workspaces()?;
-        let repo = self.merged_repo()?;
-        let canonical = self.canonicalize(&LocalOp(repo.op_id().clone()))?;
-        if canonical == *self.canonical.root_operation_id() {
+        let head = self.merged_head()?;
+        let wrote = self.show_at(&head)?;
+        if !wrote {
+            self.prepared = Some(head);
+        }
+        Ok(wrote)
+    }
+
+    pub(super) fn show_at(&self, head: &MergedHead) -> Result<bool, NodeError> {
+        let MergedHead {
+            repo, canonical, ..
+        } = head;
+        if canonical == self.canonical.root_operation_id() {
             return Ok(false);
         }
-        let view = self.canonical.read_operation_view(&canonical)?;
-        let names = self.local_names(&canonical, &view)?;
+        let view = self.canonical.read_operation_view(canonical)?;
+        let prefixes = self.prefixes_with_own(&view, &head.presence, &BTreeSet::new())?;
+        let names = self.names_of(&view, &prefixes);
         let hive_heads: Vec<CommitId> = view.head_ids.iter().cloned().collect();
-        let mut tx = repo.start_transaction();
-        let mut shown = false;
+        let mut tx = None;
         for (key, commit) in &view.wc_commit_ids {
             let Some(name) = names.get(key) else {
                 continue;
@@ -57,48 +76,41 @@ impl NodeRepo {
             if self.is_own_key(key) || here == Some(commit) {
                 continue;
             }
-            if !is_visible(&repo, commit)? {
+            if !is_visible(repo, commit)? {
                 // Forgetting the workspace here hid its commit here, if it was empty, but
                 // the hive kept it. Never show a commit the hive hides, though: that would
                 // bring back a commit something rewrote. Such a workspace waits for its
                 // machine's next operation, and nothing here stands for it meanwhile.
-                if !is_ancestor_of_any(&repo, commit, &hive_heads)? {
+                if !is_ancestor_of_any(repo, commit, &hive_heads)? {
                     if here.is_some() {
-                        tx.repo_mut()
+                        head.edit(&mut tx)
                             .remove_workspace(name)
                             .block_on()
                             .map_err(index_err)?;
-                        shown = true;
                     }
                     continue;
                 }
                 let commit = repo.store().get_commit_async(commit).block_on()?;
-                tx.repo_mut().add_head(&commit).block_on()?;
+                head.edit(&mut tx).add_head(&commit).block_on()?;
             }
-            tx.repo_mut()
+            head.edit(&mut tx)
                 .set_wc_commit(name.clone(), commit.clone())
                 .map_err(index_err)?;
-            shown = true;
         }
         let shown_names: BTreeSet<&WorkspaceNameBuf> = names.values().collect();
-        let own = self.own_of_view(repo.view().wc_commit_ids().clone(), &canonical);
-        let stale: Vec<WorkspaceNameBuf> = repo
+        let own = self.own_of_view(repo.view().wc_commit_ids().clone(), canonical);
+        for name in repo
             .view()
             .wc_commit_ids()
             .keys()
             .filter(|name| !shown_names.contains(name) && !own.contains_key(*name))
-            .cloned()
-            .collect();
-        for name in &stale {
-            tx.repo_mut()
+        {
+            head.edit(&mut tx)
                 .remove_workspace(name)
                 .block_on()
                 .map_err(index_err)?;
-            shown = true;
         }
-        if !shown {
-            return Ok(false);
-        }
+        let Some(mut tx) = tx else { return Ok(false) };
         tx.repo_mut().rebase_descendants().block_on()?;
         tx.commit(musubi_description("show other machines' workspaces"))
             .block_on()?;
@@ -131,32 +143,34 @@ impl NodeRepo {
         &mut self,
         even_forgotten: bool,
     ) -> Result<Vec<String>, NodeError> {
-        // Merge through `merged_repo`, which exports to `.git`: a bare `load_at_head` would
-        // merge without exporting the bookmarks the merge moves.
-        let repo = self.merged_repo()?;
-        let canonical = self.canonicalize(&LocalOp(repo.op_id().clone()))?;
-        let forgotten =
-            !even_forgotten && !self.presence(&canonical)?.is_present(self.machine.key());
-        let mut hidden = vec![];
-        // Other machines replace their own.
-        for (name, wc) in self.own_workspaces(&repo, &canonical)? {
-            if !is_visible(&repo, &wc)? {
-                hidden.push((name, wc));
-            }
-        }
-        if hidden.is_empty() {
-            return Ok(vec![]);
-        }
-        let mut tx = repo.start_transaction();
+        let head = self.merged_head()?;
+        self.replace_at(&head, even_forgotten)
+    }
+
+    pub(super) fn replace_at(
+        &self,
+        head: &MergedHead,
+        even_forgotten: bool,
+    ) -> Result<Vec<String>, NodeError> {
+        let MergedHead {
+            repo,
+            canonical,
+            presence,
+        } = head;
+        let forgotten = !even_forgotten && !presence.is_present(self.machine.key());
+        let mut tx = None;
         let (mut abandoned, mut rewritten, mut rebased) = (vec![], vec![], vec![]);
         // Each hidden commit rebased, by the commit it was, so that workspaces sharing one
         // share its rebase too, as when jj rebases it.
         let mut rebases: HashMap<CommitId, Option<CommitId>> = HashMap::new();
-        for (name, wc) in hidden {
+        for (name, wc) in self.own_workspaces(repo, canonical)? {
+            if is_visible(repo, &wc)? {
+                continue;
+            }
             let wc_commit = repo.store().get_commit_async(&wc).block_on()?;
-            if let Some(rewrite) = visible_rewrite(&repo, wc_commit.change_id())? {
+            if let Some(rewrite) = visible_rewrite(repo, wc_commit.change_id())? {
                 let rewrite = repo.store().get_commit_async(&rewrite).block_on()?;
-                tx.repo_mut()
+                head.edit(&mut tx)
                     .edit(name.clone(), &rewrite)
                     .block_on()
                     .map_err(index_err)?;
@@ -167,13 +181,13 @@ impl NodeRepo {
                 let rebase = match rebases.get(&wc) {
                     Some(rebase) => rebase.clone(),
                     None => {
-                        let rebase = rebase_hidden(&repo, &mut tx, wc_commit)?;
+                        let rebase = rebase_hidden(head, &mut tx, wc_commit)?;
                         rebases.insert(wc, rebase.clone());
                         rebase
                     }
                 };
                 if let Some(commit) = rebase {
-                    tx.repo_mut()
+                    head.edit(&mut tx)
                         .set_wc_commit(name.clone(), commit)
                         .map_err(index_err)?;
                     rebased.push(name.as_str().to_owned());
@@ -186,9 +200,9 @@ impl NodeRepo {
             // change id, so it's the change's one visible commit; a change with none was
             // abandoned, and one with several diverged, so neither says where to go.
             let mut parent = wc_commit;
-            while !is_visible(&repo, parent.id())? {
+            while !is_visible(repo, parent.id())? {
                 if parent.id() != &wc
-                    && let Some(rewrite) = visible_rewrite(&repo, parent.change_id())?
+                    && let Some(rewrite) = visible_rewrite(repo, parent.change_id())?
                 {
                     parent = repo.store().get_commit_async(&rewrite).block_on()?;
                     break;
@@ -198,12 +212,12 @@ impl NodeRepo {
                 };
                 parent = repo.store().get_commit_async(&first).block_on()?;
             }
-            tx.repo_mut().check_out(name.clone(), &parent).block_on()?;
+            head.edit(&mut tx)
+                .check_out(name.clone(), &parent)
+                .block_on()?;
             abandoned.push(name.as_str().to_owned());
         }
-        if abandoned.is_empty() && rewritten.is_empty() && rebased.is_empty() {
-            return Ok(vec![]);
-        }
+        let Some(tx) = tx else { return Ok(vec![]) };
         let mut description = vec![];
         if !abandoned.is_empty() {
             description.push(format!(
@@ -237,22 +251,23 @@ impl NodeRepo {
 /// the hive hears nothing of it, as of the commit it replaces, until the copy's next work.
 /// `None` where its parents are where they were.
 fn rebase_hidden(
-    repo: &ReadonlyRepo,
-    tx: &mut Transaction,
+    head: &MergedHead,
+    tx: &mut Option<Transaction>,
     commit: Commit,
 ) -> Result<Option<CommitId>, NodeError> {
-    let parents = new_parents(repo, commit.parent_ids())?;
+    let parents = new_parents(&head.repo, commit.parent_ids())?;
     if parents == commit.parent_ids() {
         return Ok(None);
     }
-    let rebased = CommitRewriter::new(tx.repo_mut(), commit, parents)
+    let editing = head.edit(tx);
+    let rebased = CommitRewriter::new(editing, commit, parents)
         .rebase()
         .block_on()?
         .detach()
         .write_hidden()
         .block_on()?;
     // jj resolves `@` through the index, which has only the commits transactions add to it.
-    tx.repo_mut()
+    editing
         .index_commits(slice::from_ref(&rebased))
         .block_on()?;
     Ok(Some(rebased.id().clone()))

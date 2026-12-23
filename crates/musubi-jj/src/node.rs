@@ -45,6 +45,7 @@ mod heads_conformance;
 mod heads_laws;
 mod join;
 mod legacy;
+mod maintenance;
 mod naming;
 mod presence;
 mod publication;
@@ -67,6 +68,7 @@ pub use join::Discarded;
 pub use join::JoinSummary;
 use join::Joins;
 pub use join::SharedHistory;
+use maintenance::MergedHead;
 pub use naming::MACHINE_NAME_KEY;
 pub use naming::configured_machine_name;
 pub use presence::RemovedWorkspace;
@@ -168,6 +170,9 @@ struct NameMemos {
 pub struct NodeRepo {
     repo_path: PathBuf,
     loader: RepoLoader,
+    /// A single-use observation from the start of this sync. Valid only for the
+    /// same loader and unchanged op head (see `maintain`).
+    prepared: Option<MergedHead>,
     /// The root of the local op store.
     local_root: LocalOp,
     canonical: CanonicalStore,
@@ -268,6 +273,7 @@ impl NodeRepo {
         let legacy_drops = legacy::remove_records(&musubi_dir)?;
         let mut node = Self {
             repo_path: repo_path.to_owned(),
+            prepared: None,
             local_root: LocalOp(loader.op_store().root_operation_id().clone()),
             loader,
             canonical,
@@ -383,6 +389,7 @@ impl NodeRepo {
     /// least one more.
     pub fn reload(&mut self) -> Result<(), NodeError> {
         let settings = self.loader.settings().clone();
+        self.prepared = None;
         self.loader = default_backend_factories().load_repo(&settings, &self.repo_path)?;
         Ok(())
     }
@@ -436,6 +443,7 @@ impl NodeRepo {
     }
 
     pub fn local_heads(&self) -> Result<Vec<LocalOp>, NodeError> {
+        tracing::trace!(name: "local_heads", target: "musubi::work", "local_heads");
         let heads = self.loader.op_heads_store().get_op_heads().block_on()?;
         Ok(heads.into_iter().map(LocalOp).collect())
     }
@@ -452,6 +460,7 @@ impl NodeRepo {
 
     /// The repository at the single head [`Self::merge_heads`] leaves.
     fn merged_repo(&mut self) -> Result<Arc<ReadonlyRepo>, NodeError> {
+        tracing::trace!(name: "merged_repo", target: "musubi::work", "merged_repo");
         let repo = match self.colocation() {
             Some(colocation) => {
                 let heads = self.local_heads()?;
@@ -547,6 +556,7 @@ impl NodeRepo {
     #[doc(hidden)]
     pub fn set_settings(&mut self, settings: UserSettings) {
         let loader = &self.loader;
+        self.prepared = None;
         self.loader = RepoLoader::new(
             settings,
             loader.store().clone(),

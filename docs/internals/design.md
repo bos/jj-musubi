@@ -351,9 +351,11 @@ workspaces again, and at each step, before it reads the op heads or publishes a 
 (`refuse_slashed_workspaces`). `musubi sync`, `musubi status`, `musubi create`, `musubi join`
 and `musubi leave` (unless forced) say so first, with the command to run.
 The daemon waits for the next local operation, as for a publication hold, so the rename's
-operation wakes it. So whenever musubi canonicalizes, realizes or shows other machines'
-workspaces, every `/` name in this machine's op heads is a name another machine's workspace
-is shown by, now or in a view brought back.
+operation wakes it. The check depends on both the op heads and jj's workspace index. After
+`jj workspace add` publishes the name, it records the directory before its next operation.
+Even if jj stops there, the next check sees the new record. A sync that runs before the
+record is written can still mistake a local name for another machine's
+([races.md](races.md#workspaces)).
 
 A record `jj workspace forget` left counts once this machine shows another machine's workspace by
 its name, or the copy adds a workspace of its own by it, and the copy stops syncing. musubi

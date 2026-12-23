@@ -86,39 +86,13 @@ pub fn slashed_workspaces(
 ) -> Result<Option<SlashedWorkspaces>, NodeError> {
     let loader = default_backend_factories().load_repo(settings, repo_path)?;
     let heads = loader.op_heads_store().get_op_heads().block_on()?;
-    let store = loader.workspace_store();
-    let mut slashed = slashed_at(
+    slashed_at(
         &loader,
-        heads.iter().map(|head| LocalOp(head.clone())),
-        |name| store.get_workspace_path(name).ok().flatten(),
-    )?;
-    // Compatibility until 2027-02-25: remove with `NodeRepo::unrecorded_workspaces`. In a
-    // repository that has never been part of a hive, every workspace is its own, and joining
-    // on the root would forget one with no record (`forget_workspaces_left_behind`).
-    if !repo_path.join("musubi").exists() {
-        let mut unrecorded = BTreeSet::new();
-        for head in &heads {
-            let op = loader.op_store().read_operation(head).block_on()?;
-            let view = loader.op_store().read_view(&op.view_id).block_on()?;
-            unrecorded.extend(
-                view.wc_commit_ids
-                    .keys()
-                    .filter(|name| {
-                        !is_publishable(name) && matches!(store.get_workspace_path(name), Ok(None))
-                    })
-                    .map(|name| name.as_str().to_owned()),
-            );
-        }
-        if !unrecorded.is_empty() {
-            slashed
-                .get_or_insert_with(|| SlashedWorkspaces {
-                    dirs: BTreeMap::new(),
-                    unrecorded: BTreeSet::new(),
-                })
-                .unrecorded = unrecorded;
-        }
-    }
-    Ok(slashed)
+        heads.into_iter().map(LocalOp),
+        |name| loader.workspace_store().get_workspace_path(name),
+        // Compatibility until 2027-02-25: before joining, all workspaces are ours.
+        !repo_path.join("musubi").exists(),
+    )
 }
 
 /// The workspaces in the views of op heads `heads` whose names have a `/` and that jj's
@@ -130,26 +104,28 @@ pub fn slashed_workspaces(
 fn slashed_at(
     loader: &RepoLoader,
     heads: impl IntoIterator<Item = LocalOp>,
-    recorded: impl Fn(&WorkspaceName) -> Option<PathBuf>,
+    recorded: impl Fn(&WorkspaceName) -> Result<Option<PathBuf>, WorkspaceStoreError>,
+    before_join: bool,
 ) -> Result<Option<SlashedWorkspaces>, NodeError> {
     let op_store = loader.op_store();
-    let mut found = BTreeMap::new();
+    let mut dirs = BTreeMap::new();
+    let mut unrecorded = BTreeSet::new();
     for head in heads {
         let op = op_store.read_operation(&head.0).block_on()?;
         let view = op_store.read_view(&op.view_id).block_on()?;
         for name in view.wc_commit_ids.keys() {
-            if is_publishable(name) || found.contains_key(name.as_str()) {
+            if is_publishable(name) || dirs.contains_key(name.as_str()) {
                 continue;
             }
-            if let Some(path) = recorded(name) {
-                found.insert(name.as_str().to_owned(), path);
+            if let Some(path) = recorded(name)? {
+                dirs.insert(name.as_str().to_owned(), path);
+            } else if before_join {
+                unrecorded.insert(name.as_str().to_owned());
             }
         }
     }
-    Ok((!found.is_empty()).then_some(SlashedWorkspaces {
-        dirs: found,
-        unrecorded: BTreeSet::new(),
-    }))
+    Ok((!dirs.is_empty() || !unrecorded.is_empty())
+        .then_some(SlashedWorkspaces { dirs, unrecorded }))
 }
 
 /// The marker, in `.jj/repo/musubi`, that this copy has no workspace an older jj added with a
@@ -158,7 +134,7 @@ const UNRECORDED_CHECKED: &str = "unrecorded_workspaces_checked";
 
 /// The modification time and length of jj's workspace store's file, which every change to
 /// the store rewrites, if it can be read.
-pub(super) type StoreStamp = Option<(Option<SystemTime>, u64)>;
+pub(super) type StoreStamp = Option<(SystemTime, u64)>;
 
 /// The directories jj's workspace store recorded for the names asked about, while its file
 /// has the same [`StoreStamp`]: each lookup reads and decodes the whole file.
@@ -168,15 +144,15 @@ pub(super) struct Records {
     paths: HashMap<WorkspaceNameBuf, Option<PathBuf>>,
 }
 
-/// What [`NodeRepo::slashed_workspaces`] last found, with the op heads, sorted, it found it at.
-pub(super) type SlashedMemo = Option<(Vec<LocalOp>, Option<SlashedWorkspaces>)>;
+/// What [`NodeRepo::slashed_workspaces`] last found, keyed by sorted op heads and jj's index.
+pub(super) type SlashedMemo = Option<(Vec<LocalOp>, StoreStamp, Option<SlashedWorkspaces>)>;
 
 impl NodeRepo {
     /// The stamp of jj's workspace store's file now.
     pub(super) fn store_stamp(&self) -> StoreStamp {
         let metadata =
             std::fs::metadata(self.repo_path.join("workspace_store").join("index")).ok()?;
-        Some((metadata.modified().ok(), metadata.len()))
+        Some((metadata.modified().ok()?, metadata.len()))
     }
 
     /// The directory jj's workspace store records for `name`, if any, remembered while the
@@ -209,12 +185,9 @@ impl NodeRepo {
         Ok(path)
     }
 
-    /// This copy's own workspaces whose names have a `/`, as of its op heads now, if it has
-    /// any (`slashed_at`). The same for the same op heads, so worked out once for them. `jj
-    /// workspace add` writes an operation with the name in the view before it records the
-    /// directory: worked out between the two, the answer misses the workspace until the op
-    /// heads change, as they do a moment later, when it writes a second operation, which moves
-    /// the workspace to its commit (races.md, "Workspaces").
+    /// This copy's own workspaces with a `/` in their names. `jj workspace add` publishes
+    /// the name before recording its directory. If interrupted just after that write, jj
+    /// never publishes its second operation, so the same heads can give a different answer.
     pub fn slashed_workspaces(&self) -> Result<Option<SlashedWorkspaces>, NodeError> {
         let mut heads = self.local_heads()?;
         heads.sort();
@@ -223,15 +196,20 @@ impl NodeRepo {
             .slashed
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some((at, slashed)) = &*memo
+        let stamp = self.store_stamp();
+        if let Some((at, recorded, slashed)) = &*memo
             && *at == heads
+            && stamp.is_some()
+            && *recorded == stamp
         {
             return Ok(slashed.clone());
         }
-        let stamp = self.store_stamp();
-        let mut slashed = slashed_at(&self.loader, heads.iter().cloned(), |name| {
-            self.recorded_directory(name, &stamp).ok().flatten()
-        })?;
+        let mut slashed = slashed_at(
+            &self.loader,
+            heads.iter().cloned(),
+            |name| self.recorded_directory(name, &stamp),
+            false,
+        )?;
         // Compatibility until 2027-02-25: remove with `unrecorded_workspaces`.
         let unrecorded = self.unrecorded_workspaces(&heads, &stamp)?;
         if !unrecorded.is_empty() {
@@ -241,7 +219,7 @@ impl NodeRepo {
             });
             slashed.unrecorded = unrecorded;
         }
-        *memo = Some((heads, slashed.clone()));
+        *memo = Some((heads, stamp, slashed.clone()));
         Ok(slashed)
     }
 
@@ -266,7 +244,6 @@ impl NodeRepo {
         }
         let op_store = self.loader.op_store();
         let mut found = BTreeSet::new();
-        let mut unreadable = false;
         for head in heads {
             let op = op_store.read_operation(&head.0).block_on()?;
             let view = op_store.read_view(&op.view_id).block_on()?;
@@ -275,10 +252,8 @@ impl NodeRepo {
                 if is_publishable(name) {
                     continue;
                 }
-                match self.recorded_directory(name, stamp) {
-                    Ok(None) => names.push(name),
-                    Ok(Some(_)) => {}
-                    Err(_) => unreadable = true,
+                if self.recorded_directory(name, stamp)?.is_none() {
+                    names.push(name);
                 }
             }
             if names.is_empty() {
@@ -292,7 +267,7 @@ impl NodeRepo {
                     .map(|name| name.as_str().to_owned()),
             );
         }
-        if found.is_empty() && !unreadable {
+        if found.is_empty() {
             self.mark_unrecorded_checked();
         }
         Ok(found)

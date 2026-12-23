@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- If `jj workspace add` stops after recording the directory of a workspace with a `/` in
+  its name, the daemon now checks for it again before syncing. Rename the workspace in
+  its directory before syncing, as for a completed add.
+
 - Abandoning the jj operation current at join time before the first sync could send
   earlier operations after a restart. musubi now keeps that history local and refuses
   a sync if it cannot tell which history to share. See

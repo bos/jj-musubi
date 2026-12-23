@@ -644,6 +644,68 @@ fn a_slash_in_a_workspace_name_stops_its_copy_syncing_until_renamed() {
     hive.assert_converged();
 }
 
+/// `jj workspace add` publishes the name, records the directory, then publishes a second
+/// operation. A sync can see the first operation before the record. If jj stops just after
+/// making the record, the next sync must find it even though no operation has changed.
+#[test]
+fn an_interrupted_workspace_add_stops_sync_as_soon_as_jj_records_the_directory() {
+    use jj_lib::default_backend_factories::default_working_copy_factory;
+    use jj_lib::ref_name::WorkspaceName;
+    use jj_lib::workspace::Workspace;
+
+    let mut hive = Fixture::new(&["alpha", "beta"]);
+    let beta = add_workspace(&hive, 1, "x", "beta-x");
+    beta.jj(&["describe", "-m", "beta's x"]);
+    let theirs = hive.workspaces(1)["x"].clone();
+    hive.hive.sync(1).unwrap();
+    let head = hive.hive.hub_head();
+
+    // Run the first half of the command with jj itself, then replay its directory write.
+    let path = hive.env.root().join("alpha-x");
+    std::fs::create_dir(&path).unwrap();
+    let name = WorkspaceName::new("beta/x");
+    let (workspace, _) = futures::executor::block_on(Workspace::init_workspace_with_existing_repo(
+        &path,
+        &hive.repo(0).repo_path(),
+        &hive.load(0),
+        &*default_working_copy_factory(),
+        name.to_owned(),
+        Some(WorkspaceName::new("alpha")),
+    ))
+    .unwrap();
+    let store = hive.repo(0).loader().workspace_store().clone();
+    store.forget(&[name]).unwrap();
+    assert!(hive.node(0).slashed_workspaces().unwrap().is_none());
+    // A successful stat followed by a failed read is not evidence of absence.
+    let index = hive.repo(0).repo_path().join("workspace_store/index");
+    let saved = index.with_extension("saved");
+    std::fs::rename(&index, &saved).unwrap();
+    std::fs::create_dir(&index).unwrap();
+    assert!(hive.node(0).slashed_workspaces().is_err());
+    std::fs::remove_dir(&index).unwrap();
+    std::fs::rename(saved, index).unwrap();
+    store.add(name, workspace.workspace_root()).unwrap();
+    let alpha = hive.repo(0).another_copy(&path);
+    alpha.write_file("pending", "only on alpha");
+
+    let refusal = "this repository can't sync while its workspace beta/x has a \"/\" in its name";
+    let before = hive.node(0).local_heads().unwrap();
+    assert_refused(&mut hive, 0, refusal);
+    assert_eq!(hive.node(0).local_heads().unwrap(), before);
+    hive.reopen(0);
+    assert_refused(&mut hive, 0, refusal);
+    assert_eq!(hive.hive.hub_head(), head);
+    assert_eq!(
+        std::fs::read_to_string(path.join("pending")).unwrap(),
+        "only on alpha"
+    );
+    alpha.jj(&["workspace", "rename", "alpha-x"]);
+    hive.sync();
+    assert_eq!(hive.workspaces(0)["beta/x"], theirs);
+    assert_eq!(hive.workspaces(1)["x"], theirs);
+    hive.assert_converged();
+}
+
 /// A workspace added as `beta/x` during a sync stops it at its next step: before it sends
 /// the commands that added it, and, where it realizes beta's work adding its `x`, after the
 /// realization was made, before it is published. Published beside it, beta's `x`, shown as

@@ -11,6 +11,7 @@ use jj_lib::op_heads_store::OpHeadsStoreError;
 use jj_lib::op_store::OpStoreError;
 use jj_lib::repo::RepoLoaderError;
 use jj_lib::store_factories::StoreLoadError;
+use jj_lib::workspace_store::WorkspaceStoreError;
 use thiserror::Error;
 
 use crate::canonical::CanonicalError;
@@ -174,6 +175,8 @@ pub enum NodeError {
     UnsupportedOpStore(String),
     #[error(transparent)]
     OpStore(#[from] OpStoreError),
+    #[error("cannot read jj's workspace index")]
+    WorkspaceStore(#[from] WorkspaceStoreError),
     #[error(transparent)]
     OpHeads(#[from] OpHeadsStoreError),
     #[error(transparent)]

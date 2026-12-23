@@ -329,6 +329,39 @@ fn link() -> Link {
     }
 }
 
+/// Drive the actual timer. Only the excess of wall time over elapsed time counts,
+/// including when a busy runtime misses several ticks or the wall clock goes back.
+#[tokio::test(start_paused = true)]
+async fn sleep_is_measured_between_successive_clock_samples() {
+    use futures::FutureExt as _;
+    use std::cell::Cell;
+
+    let link = link();
+    let start = SystemTime::now();
+    let wall = Cell::new(start);
+    let watch = watch_for_waking(
+        link.dest.clone(),
+        link.health.clone(),
+        link.woke.clone(),
+        || wall.get(),
+    );
+    tokio::pin!(watch);
+    assert!(watch.as_mut().now_or_never().is_none());
+    link.health.failed("offline".into());
+    for (elapsed, reading) in [(5, 5), (1, 8), (1, 4)] {
+        wall.set(start + WAKE_CHECK * reading);
+        tokio::time::advance(WAKE_CHECK * elapsed).await;
+        assert!(watch.as_mut().now_or_never().is_none());
+        assert_eq!(*link.woke.borrow(), 0);
+    }
+    assert!(link.health.problem().is_some());
+    wall.set(wall.get() + WAKE_CHECK * 4);
+    tokio::time::advance(WAKE_CHECK).await;
+    assert!(watch.as_mut().now_or_never().is_none());
+    assert_eq!(*link.woke.borrow(), 1);
+    assert_eq!(link.health.problem(), None);
+}
+
 #[tokio::test(start_paused = true)]
 async fn ssh_backoff_is_bounded_and_a_wake_retires_old_failures() {
     let health = Health::default();

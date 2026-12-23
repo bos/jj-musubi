@@ -438,8 +438,10 @@ production boundary, rather than by changing a protocol fake:
 The SSH supervisor's process and pipe behavior is outside the Lean transport assumptions.
 The Unix tests in `crates/musubi/src/ssh/supervisor_tests.rs` run controlled local children
 through the shipping supervisor, stderr reader and output wrapper. The reconnection test uses
-the real stream client and relay. Tests inject wakes; they do not cover real sleep detection,
-ssh authentication, remote hosts or daemon sync scheduling.
+the real stream client and relay. A paused timer and a supplied wall clock exercise wake
+detection across missed ticks, the exact threshold and backwards clock adjustments. A separate
+test injects a wake during a live connection. These tests leave the operating system's actual
+clocks across suspend, ssh authentication, remote hosts and daemon scheduling outside the check.
 
 The checks cover active-child termination and reaping, explanations waiting for the reason a
 connection let go didn't connect, deadlines for inherited stderr, bounded stderr retention,

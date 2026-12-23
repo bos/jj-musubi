@@ -281,6 +281,7 @@ impl Link {
             dest.to_owned(),
             health.clone(),
             woke.clone(),
+            SystemTime::now,
         ));
         Ok(Self {
             dest: dest.to_owned(),
@@ -357,13 +358,18 @@ impl Connector for Link {
 
 /// After the machine sleeps, ends every connection, since their links are likely dead, and
 /// forgets past failures.
-async fn watch_for_waking(dest: String, health: Health, woke: watch::Sender<u64>) {
+async fn watch_for_waking(
+    dest: String,
+    health: Health,
+    woke: watch::Sender<u64>,
+    wall_time: impl Fn() -> SystemTime,
+) {
     let mut check = tokio::time::interval(WAKE_CHECK);
-    let (mut wall, mut clock) = (SystemTime::now(), std::time::Instant::now());
+    let (mut wall, mut clock) = (wall_time(), Instant::now());
     loop {
         check.tick().await;
         // `Instant` stops while the machine sleeps; the wall clock doesn't.
-        let (now_wall, now_clock) = (SystemTime::now(), std::time::Instant::now());
+        let (now_wall, now_clock) = (wall_time(), Instant::now());
         let slept = now_wall
             .duration_since(wall)
             .unwrap_or_default()

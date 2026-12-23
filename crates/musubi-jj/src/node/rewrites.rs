@@ -22,8 +22,11 @@ impl NodeRepo {
     /// left, and jj's `jj workspace update-stale` moves it.
     pub(super) fn move_workspaces(
         &self,
-        locals: &HashMap<LocalOp, Vec<LocalOp>>,
+        locals: &HashMap<LocalOp, LocalOp>,
     ) -> Result<(), NodeError> {
+        if locals.is_empty() {
+            return Ok(());
+        }
         let mut roots: BTreeSet<PathBuf> = BTreeSet::new();
         let mut names = BTreeSet::new();
         for head in self.local_heads()? {
@@ -54,10 +57,10 @@ impl NodeRepo {
 
     /// The rewrites `locals` makes, by the fingerprint of what each rewrites: its content but
     /// for its parents, which jj's own rewrite of an operation keeps. None for a fingerprint
-    /// with different rewrites, or one that `locals` drops or splits.
+    /// with different rewrites.
     fn rewrites_by_content(
         &self,
-        locals: &HashMap<LocalOp, Vec<LocalOp>>,
+        locals: &HashMap<LocalOp, LocalOp>,
     ) -> HashMap<String, Option<LocalOp>> {
         let op_store = self.loader.op_store();
         let mut by_content: HashMap<String, Option<LocalOp>> = HashMap::new();
@@ -66,53 +69,25 @@ impl NodeRepo {
             let Ok(op) = op_store.read_operation(&old.0).block_on() else {
                 continue;
             };
-            let rewrite = match new.as_slice() {
-                [new] => Some(new.clone()),
-                _ => None,
-            };
             by_content
                 .entry(fingerprint(&op))
                 .and_modify(|found| {
-                    if *found != rewrite {
+                    if found.as_ref() != Some(new) {
                         *found = None;
                     }
                 })
-                .or_insert(rewrite);
+                .or_insert_with(|| Some(new.clone()));
         }
         by_content
     }
 
-    /// The rewrite of `recorded`, an operation a working copy records that `jj op abandon`
-    /// rewrote without moving the working copy, as it does one not at an op head, where `locals`
-    /// doesn't name its rewrite. jj's rewrite keeps all but the parents, so it is the one operation
-    /// `by_content` has with the same fingerprint, if the op heads no longer reach `recorded`.
-    /// Left stale, the working copy's next command would merge what the abandon dropped back
-    /// in, with `snapshot.auto-update-stale`, and the hub would refuse every push of it.
-    fn rewrite_by_content(
-        &self,
-        recorded: &LocalOp,
-        by_content: &HashMap<String, Option<LocalOp>>,
-    ) -> Result<Option<LocalOp>, NodeError> {
-        let op = match self
-            .loader
-            .op_store()
-            .read_operation(&recorded.0)
-            .block_on()
-        {
-            Ok(op) => op,
-            Err(jj_lib::op_store::OpStoreError::ObjectNotFound { .. }) => return Ok(None),
-            Err(err) => return Err(err.into()),
-        };
-        let Some(Some(rewrite)) = by_content.get(&fingerprint(&op)) else {
-            return Ok(None);
-        };
-        // An operation still in the history keeps its working copy.
-        let heads = self.local_heads()?;
-        let mut stack = heads.clone();
+    /// Only a working copy that lost its place can follow a rewrite by content.
+    fn still_reachable(&self, recorded: &LocalOp) -> Result<bool, NodeError> {
+        let mut stack = self.local_heads()?;
         let mut seen = HashSet::new();
         while let Some(local) = stack.pop() {
             if local == *recorded {
-                return Ok(None);
+                return Ok(true);
             }
             if !seen.insert(local.clone()) {
                 continue;
@@ -120,26 +95,19 @@ impl NodeRepo {
             let op = self.loader.op_store().read_operation(&local.0).block_on()?;
             stack.extend(LocalOp::parents_of(&op));
         }
-        Ok(Some(rewrite.clone()))
+        Ok(false)
     }
 
     fn move_workspace(
         &self,
         root: &Path,
-        locals: &HashMap<LocalOp, Vec<LocalOp>>,
+        locals: &HashMap<LocalOp, LocalOp>,
         by_content: &std::cell::OnceCell<HashMap<String, Option<LocalOp>>>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         if !root.join(".jj").join("working_copy").is_dir() {
             return Ok(());
         }
-        use jj_lib::workspace::WorkspaceLoaderFactory as _;
-        let mut workspace = jj_lib::workspace::DefaultWorkspaceLoaderFactory
-            .create(root)?
-            .load(
-                self.loader.settings(),
-                &jj_lib::default_backend_factories::default_backend_factories(),
-                &jj_lib::default_backend_factories::default_working_copy_factories(),
-            )?;
+        let mut workspace = self.load_workspace(root)?;
         let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
@@ -152,28 +120,39 @@ impl NodeRepo {
         // moved back.
         let mut locked = workspace.start_working_copy_mutation().block_on()?;
         let recorded = LocalOp(locked.locked_wc().old_operation_id().clone());
-        let rewrite = match locals.get(&recorded).map(Vec::as_slice) {
-            Some([rewrite]) => Some(rewrite.clone()),
-            _ => {
-                let by_content = by_content.get_or_init(|| self.rewrites_by_content(locals));
-                self.rewrite_by_content(&recorded, by_content)?
+        let store = self.loader.op_store();
+        let old_op = match store.read_operation(&recorded.0).block_on() {
+            Ok(op) => op,
+            Err(jj_lib::op_store::OpStoreError::ObjectNotFound { .. }) => return Ok(()),
+            Err(err) => return Err(err.into()),
+        };
+        let rewrite = match locals.get(&recorded) {
+            Some(rewrite) => rewrite,
+            None => {
+                // jj op abandon can reparent an operation without moving a secondary
+                // workspace off the original. Following a unique match keeps its next
+                // snapshot from merging the abandoned history back in.
+                let index = by_content.get_or_init(|| self.rewrites_by_content(locals));
+                let Some(Some(rewrite)) = index.get(&fingerprint(&old_op)) else {
+                    return Ok(());
+                };
+                if self.still_reachable(&recorded)? {
+                    return Ok(());
+                }
+                rewrite
             }
         };
-        let Some(rewrite) = rewrite.filter(|rewrite| *rewrite != recorded) else {
+        if *rewrite == recorded {
             return Ok(());
-        };
-        let store = self.loader.op_store();
-        let old_op = store.read_operation(&recorded.0).block_on()?;
+        }
         let old_view = store.read_view(&old_op.view_id).block_on()?;
         let Some(commit) = old_view.wc_commit_ids.get(&name) else {
             return Ok(());
         };
-        // A dropped operation can map to an ancestor, even the empty root. That isn't a
-        // snapshot basis for these files. Prefer its image only if it preserves the actual
-        // working-copy commit; otherwise find a surviving operation that still records it.
-        // Never tell jj that the files belong to another commit, or to no workspace at all.
+        // Prefer the rewrite, but only an operation recording the same commit can
+        // be the basis for the next snapshot of these files.
         let mut pending = self.local_heads()?;
-        pending.push(rewrite);
+        pending.push(rewrite.clone());
         let mut seen = HashSet::new();
         while let Some(candidate) = pending.pop() {
             if !seen.insert(candidate.clone()) {
@@ -188,5 +167,110 @@ impl NodeRepo {
             pending.extend(LocalOp::parents_of(&op));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn translating_a_late_command_moves_its_working_copy_with_it() {
+        let env = musubi_testutil::TestEnv::new();
+        let repo = env.init_simple_repo("alpha");
+        let mut node = NodeRepo::open(&repo.repo_path(), &repo.settings()).unwrap();
+        let join = node.create_join_operation("alpha joins").unwrap();
+        let original = node.local_of(&join).unwrap();
+
+        // As when jj op abandon rewrites the join while a command is still
+        // running on the original, musubi learns the new parent first.
+        let store = node.loader.op_store().clone();
+        let mut copy = store.read_operation(&original.0).block_on().unwrap();
+        copy.parents = vec![store.root_operation_id().clone()];
+        let preferred = LocalOp(store.write_operation(&copy).block_on().unwrap());
+        assert_eq!(node.canonicalize(&preferred).unwrap(), join);
+        repo.jj(&["new", "-m", "late"]);
+        let late = node.local_heads().unwrap().pop().unwrap();
+
+        node.canonical_heads().unwrap();
+        let heads = node.local_heads().unwrap();
+        let [head] = heads.as_slice() else {
+            panic!("{heads:?}");
+        };
+        assert_ne!(head, &late);
+        let rewritten = store.read_operation(&head.0).block_on().unwrap();
+        assert_eq!(rewritten.parents, [preferred.0]);
+        let workspace = node.load_workspace(repo.path()).unwrap();
+        assert_eq!(workspace.working_copy().operation_id(), &head.0);
+    }
+
+    #[test]
+    fn a_working_copy_follows_only_an_unambiguous_rewrite_of_its_commit() {
+        let env = musubi_testutil::TestEnv::new();
+        let repo = env.init_repo("alpha");
+        repo.jj(&["new", "-m", "first"]);
+        repo.jj(&["new", "-m", "second"]);
+        let node = NodeRepo::open(&repo.repo_path(), &repo.settings()).unwrap();
+        let recorded = || {
+            let ws = node.load_workspace(repo.path()).unwrap();
+            LocalOp(ws.working_copy().operation_id().clone())
+        };
+        let old = recorded();
+        let store = node.loader.op_store();
+        let op = store.read_operation(&old.0).block_on().unwrap();
+        let parent = store.read_operation(&op.parents[0]).block_on().unwrap();
+        let reparent = |parents| {
+            let mut copy = op.clone();
+            copy.parents = parents;
+            LocalOp(store.write_operation(&copy).block_on().unwrap())
+        };
+        let middle = reparent(parent.parents);
+        let last = reparent(vec![store.root_operation_id().clone()]);
+        let replace = |from, to| {
+            assert!(
+                node.replace_heads(std::slice::from_ref(from), std::slice::from_ref(to), true)
+                    .unwrap()
+            );
+        };
+        // A command can advance the head without moving the workspace record.
+        repo.jj(&[
+            "--ignore-working-copy",
+            "bookmark",
+            "create",
+            "pin",
+            "-r",
+            "@",
+        ]);
+        let head = node.local_heads().unwrap().pop().unwrap();
+        assert_ne!(head, old);
+        repo.write_file("pending", "edit");
+
+        // A matching fingerprint alone can't displace a still reachable record.
+        let indirect = HashMap::from([(middle.clone(), last.clone())]);
+        node.move_workspaces(&indirect).unwrap();
+        assert_eq!(recorded(), old);
+        replace(&head, &last);
+        let mut ambiguous = indirect.clone();
+        ambiguous.insert(last.clone(), LocalOp(store.root_operation_id().clone()));
+        node.move_workspaces(&ambiguous).unwrap();
+        assert_eq!(recorded(), old);
+        node.move_workspaces(&indirect).unwrap();
+        assert_eq!(recorded(), last);
+
+        // A direct rewrite takes precedence. Its target records this workspace
+        // at the previous commit and the root records none. Only the head fits.
+        replace(&last, &middle);
+        let previous = LocalOp(op.parents[0].clone());
+        let direct = HashMap::from([(old, middle.clone()), (last, previous)]);
+        node.move_workspaces(&direct).unwrap();
+        assert_eq!(recorded(), middle);
+        repo.jj(&["status"]);
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("pending")).unwrap(),
+            "edit"
+        );
+        assert_eq!(node.local_heads().unwrap().len(), 1);
     }
 }

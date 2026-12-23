@@ -141,7 +141,7 @@ impl NodeRepo {
                 op.parents = local_parents;
                 OpAttrs(&mut op.metadata.attributes).set_canonical(&canonical);
                 let rewrite = LocalOp(op_store.write_operation(&op).block_on()?);
-                rewrites.insert(local, vec![rewrite.clone()]);
+                rewrites.insert(local, rewrite.clone());
                 rewrite
             };
             for source in sources
@@ -149,7 +149,7 @@ impl NodeRepo {
                 .flatten()
                 .filter(|source| source != &rewrite)
             {
-                rewrites.insert(source, vec![rewrite.clone()]);
+                rewrites.insert(source, rewrite.clone());
             }
             self.insert_map(rewrite.clone(), canonical.clone())?;
             normalized.insert(canonical, rewrite);
@@ -164,7 +164,7 @@ impl NodeRepo {
                     .and_then(|canonical| normalized.get(&canonical))
                     && rewrite != head
                 {
-                    from.insert(head.clone(), vec![rewrite.clone()]);
+                    from.insert(head.clone(), rewrite.clone());
                 }
             }
             if from.is_empty() {
@@ -173,12 +173,9 @@ impl NodeRepo {
             let mut seen = HashSet::new();
             let new: Vec<LocalOp> = heads
                 .iter()
-                .flat_map(|head| {
-                    from.get(head)
-                        .cloned()
-                        .unwrap_or_else(|| vec![head.clone()])
-                })
-                .filter(|op| seen.insert(op.clone()))
+                .map(|head| from.get(head).unwrap_or(head))
+                .filter(|&op| seen.insert(op))
+                .cloned()
                 .collect();
             if self.replace_heads(&heads, &new, true)? {
                 break from;

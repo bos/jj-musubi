@@ -383,6 +383,20 @@ impl NodeRepo {
         &self.loader
     }
 
+    fn load_workspace(
+        &self,
+        root: &Path,
+    ) -> Result<jj_lib::workspace::Workspace, jj_lib::workspace::WorkspaceLoadError> {
+        use jj_lib::workspace::WorkspaceLoaderFactory as _;
+        jj_lib::workspace::DefaultWorkspaceLoaderFactory
+            .create(root)?
+            .load(
+                self.loader.settings(),
+                &default_backend_factories(),
+                &jj_lib::default_backend_factories::default_working_copy_factories(),
+            )
+    }
+
     /// Opens the repository's stores afresh. jj-lib's git backend sizes gix's table of pack
     /// indexes when it opens the repository, at a little more than the packs there were
     /// then, so packs added since can be out of its reach. Afterwards there is room for at

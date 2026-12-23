@@ -2,6 +2,8 @@
 //!
 //! See docs/internals/bounded-verification.md for the adapter contract, bounds and limits.
 
+use std::cell::Cell;
+
 use crate::hub::CasOutcome;
 use crate::hub::HandledBy;
 use crate::hub::HubStorage;
@@ -21,6 +23,7 @@ struct Storage {
     head: u8,
     seq: u64,
     faults: bool,
+    may_walk: Cell<bool>,
 }
 
 impl Storage {
@@ -95,6 +98,7 @@ impl HubStorage for Storage {
     }
 
     fn check_push(&self, op: &u8) -> Result<PushCheck<u8>, ()> {
+        assert!(self.may_walk.replace(false), "unnecessary closure walk");
         if self.fail() {
             Err(())
         } else if !self.closed(*op) {
@@ -117,6 +121,11 @@ impl HubStorage for Storage {
 
 fn attempt(storage: &mut Storage, expected: u8, objects: u8) {
     let before = storage.head();
+    // At most one closure walk. A stale push or a replay needs none.
+    storage
+        .may_walk
+        .set(before.head == expected && before.head != 2);
+    let offered = storage.objects | objects;
     let result: Result<(CasOutcome, HandledBy<Storage>), ()> = Push {
         ops: &[1, 2],
         ops_attachment: &3,
@@ -135,31 +144,33 @@ fn attempt(storage: &mut Storage, expected: u8, objects: u8) {
     // The only possible transition is 1 -> 2, once, even after an error or a replay.
     assert_eq!(storage.seq, u64::from(storage.head));
     assert!(storage.head == 1 || storage.head == 2);
-    match result {
-        Err(()) => assert_eq!(storage.head(), before),
-        Ok((outcome, handled)) => {
-            kani::cover!(outcome == CasOutcome::Incomplete, "an incomplete upload");
-            kani::cover!(outcome == CasOutcome::Rejected, "a rejected push");
-            kani::cover!(outcome == CasOutcome::Accepted, "a new acceptance");
-            kani::cover!(outcome == CasOutcome::Idempotent, "an idempotent retry");
-            let Reply::Head { kind, seq, head } = handled.reply else {
-                panic!("a push is answered with a head");
-            };
-            assert_eq!(Head { seq, head }, storage.head());
-            assert_eq!(kind == HeadKind::Accepted, storage.head == 2);
-            if objects == 3 && storage.head != 2 {
-                assert_eq!(kind, HeadKind::Rejected);
-                assert_eq!(outcome, CasOutcome::Rejected);
-            }
-            if outcome == CasOutcome::Accepted {
-                assert_eq!(before, Head { seq: 1, head: 1 });
-                assert_eq!(expected, before.head);
-                assert_eq!(handled.publish, Some(Head { seq, head }));
-            } else {
-                assert_eq!(storage.head(), before);
-                assert!(handled.publish.is_none());
-            }
-        }
+    let Ok((outcome, handled)) = result else {
+        assert!(storage.faults);
+        assert_eq!(storage.head(), before);
+        return;
+    };
+    kani::cover!(outcome == CasOutcome::Incomplete, "an incomplete upload");
+    kani::cover!(outcome == CasOutcome::Rejected, "a rejected push");
+    kani::cover!(outcome == CasOutcome::Accepted, "a new acceptance");
+    kani::cover!(outcome == CasOutcome::Idempotent, "an idempotent retry");
+    let Reply::Head { kind, seq, head } = handled.reply else {
+        panic!("a push is answered with a head");
+    };
+    assert_eq!(Head { seq, head }, storage.head());
+    // The finite graph decides the answer from the inputs, independently of check_push.
+    let answer = match (before.head, expected, offered, storage.child) {
+        (2, ..) => (CasOutcome::Idempotent, HeadKind::Accepted),
+        (1, 1, 1, _) => (CasOutcome::Incomplete, HeadKind::Incomplete),
+        (1, 1, 3, true) => (CasOutcome::Accepted, HeadKind::Accepted),
+        _ => (CasOutcome::Rejected, HeadKind::Rejected),
+    };
+    assert_eq!((outcome, kind), answer);
+    if outcome == CasOutcome::Accepted {
+        assert_eq!(head, 2);
+        assert_eq!(handled.publish, Some(Head { seq, head }));
+    } else {
+        assert_eq!(storage.head(), before);
+        assert!(handled.publish.is_none());
     }
 }
 
@@ -176,6 +187,7 @@ fn push_storage_retries() {
         head: 1,
         seq: 1,
         faults: true,
+        may_walk: Cell::new(false),
     };
     let expected = if kani::any() { 0 } else { 1 };
     let objects = kani::any::<u8>() & 3;

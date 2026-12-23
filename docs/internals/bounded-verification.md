@@ -8,31 +8,28 @@ search. It does not establish unbounded implementation refinement or asynchronou
 
 ## What this adds
 
-The four other [Kani proofs](testing.md#kani-proofs) check arithmetic helpers: blob chunk
-overlap, envelope capacity, download completion, and transfer windows. Their inputs range
-over machine integers, but they exercise no storage failures or retries.
-
-The Lean protocol models prove safety over arbitrary reachable histories. Conformance runs
-the production core with generated histories against their executable oracle. The
-[storage-error tests](conformance.md#storage-errors) target errors and their permitted effects
-through those same storage traits. The bounded harness exhausts the choices below through
-the Rust handler itself,
-including independently failing calls on consecutive attempts and content retained by a
-failed import. It needs no oracle process or real repositories.
-
-After every attempt it checks:
+Where the [storage-error tests](conformance.md#storage-errors) inject individual errors in
+generated histories, Kani exhausts the choices below through the Rust handler, including
+independent faults on consecutive attempts. It checks these properties on each attempt.
 
 - The hub's head is closed and descends from its previous head.
 - Its sequence advances exactly once for the only possible new head, even across retries.
 - An error leaves the logical `(seq, head)` unchanged; imported content may remain.
-- A successful reply reports the actual head and sequence. An acceptance is about
-  the requested new head. Only a newly accepted head is published, with matching contents.
+- Each reply reports the actual head and sequence. The old head, expected head, available
+  objects and graph determine both the outcome and the reply kind. In particular, a matching
+  push missing an object gets `Incomplete`. Calling it `Rejected` could trigger endless retries.
+- Only a newly accepted head is published, with matching contents.
+- The handler calls `check_push` at most once, and never on a stale expectation or a replay
+  of an accepted head. This bounds requests for closure checks. The work inside the real
+  adapter and the cost of importing the upload are outside the bound.
 - Once failures stop and the upload is complete, a matching push of a descendant is accepted;
   a stale expectation or sibling is rejected. Replaying that upload changes no head or
   sequence.
 
-Five `kani::cover!` checks also require reachable paths for retained objects after an error,
-an incomplete upload, a rejection, a new acceptance and an idempotent retry.
+Five `kani::cover!` checks report whether an error can retain uploaded objects and whether
+an incomplete upload, a rejection, a new acceptance and an idempotent retry are reachable.
+The nightly job requires all five. Replacing one goal with `false` still exits successfully
+under Kani 0.68.0, so the job checks its summary too.
 
 These are bounded safety and retry-completion checks, not a fairness claim about whether a
 driver sends that retry. [Asynchronous liveness](conformance.md#liveness) has separate
@@ -115,10 +112,11 @@ adapter and the [fallible conformance wrappers](conformance.md#storage-errors) c
 cover properties still passed for that mutant, so its failure comes from the safety assertion
 rather than lost reachability.
 
-On macOS arm64, that run took about 10 seconds in the solver and 18 seconds including
-compilation; a warm full `just kani` took about 26 seconds under the 4096 MiB memory cap.
-A first workspace-wide run also compiles the other crates' dependencies. Larger graphs or
-retry depths need new cost measurements before expanding this opt-in check.
+On 2026-12-22, with the same tool versions on Linux x86-64, changing only the reply kind for
+an incomplete upload to `Rejected` passed the old harness, including all five cover checks.
+It failed the new `(outcome, kind)` assertion with all five still reached. Inserting a second
+`storage.check_push(self.new)?` before the existing call failed the closure walk bound.
+The unmodified handler passed with all five reached in about six seconds of solver time.
 
 ## Running and maintaining it
 

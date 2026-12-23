@@ -782,16 +782,49 @@ impl CanonicalStore {
     ) -> Result<Vec<CanonicalOp>, CanonicalError> {
         tracing::trace!(name: "ancestors_until", target: "musubi::work", "ancestors_until");
         let mut seen = HashSet::new();
-        postorder(heads, |id| {
-            if !seen.insert(id.clone())
-                || id == self.root_operation_id()
-                || stop(id)
-                || !self.has_operation(id)
-            {
-                return Ok(None);
+        postorder(
+            heads,
+            |id| {
+                if !seen.insert(id.clone())
+                    || id == self.root_operation_id()
+                    || stop(id)
+                    || !self.has_operation(id)
+                {
+                    return Ok(None);
+                }
+                self.parents(id).map(Some)
+            },
+            |id, _| id,
+        )
+    }
+
+    /// Operations that could descend from a changed tip, with their parents.
+    /// No operation below the lowest changed generation can be affected.
+    pub(crate) fn reparent_candidates<'a>(
+        &self,
+        tips: &[CanonicalOp],
+        changed: impl Iterator<Item = &'a CanonicalOp>,
+    ) -> Result<Vec<(CanonicalOp, Vec<CanonicalOp>)>, CanonicalError> {
+        tracing::trace!(name: "reparent_candidates", target: "musubi::work", "reparent_candidates");
+        let mut generation = self.generations(tips.iter());
+        let mut floor = u64::MAX;
+        for id in changed {
+            let height = generation(id)?;
+            if height > 0 {
+                floor = floor.min(height);
             }
-            self.parents(id).map(Some)
-        })
+        }
+        let mut seen = HashSet::new();
+        postorder(
+            tips,
+            |id| {
+                if !seen.insert(id.clone()) || generation(id)? < floor {
+                    return Ok(None);
+                }
+                self.parents(id).map(Some)
+            },
+            |id, parents| (id, parents.to_vec()),
+        )
     }
 
     /// The operations in `anc*(heads)` but not in `anc*(bases)`, as [`Self::ancestors_until`]
@@ -910,24 +943,32 @@ impl CanonicalStore {
         }
         // Generation order decided membership. Restore the caller's parent
         // order from those same edges, consuming each entry on its first visit.
-        postorder(heads, |id| Ok(found.remove(id)))
+        postorder(heads, |id| Ok(found.remove(id)), |id, _| id)
     }
 }
 
 /// Visit siblings last to first and emit each operation after its parents.
 /// `take` returns None at the boundary and on every repeat visit.
-fn postorder(
+fn postorder<T>(
     heads: &[CanonicalOp],
     mut take: impl FnMut(&CanonicalOp) -> Result<Option<Vec<CanonicalOp>>, CanonicalError>,
-) -> Result<Vec<CanonicalOp>, CanonicalError> {
+    save: impl Fn(CanonicalOp, &[CanonicalOp]) -> T,
+) -> Result<Vec<T>, CanonicalError> {
+    enum Step<T> {
+        Visit(CanonicalOp),
+        Emit(T),
+    }
     let mut order = Vec::new();
-    let mut stack: Vec<_> = heads.iter().cloned().map(|id| (id, false)).collect();
-    while let Some((id, expanded)) = stack.pop() {
-        if expanded {
-            order.push(id);
-        } else if let Some(parents) = take(&id)? {
-            stack.push((id, true));
-            stack.extend(parents.into_iter().map(|parent| (parent, false)));
+    let mut stack: Vec<_> = heads.iter().cloned().map(Step::Visit).collect();
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::Emit(value) => order.push(value),
+            Step::Visit(id) => {
+                if let Some(parents) = take(&id)? {
+                    stack.push(Step::Emit(save(id, &parents)));
+                    stack.extend(parents.into_iter().map(Step::Visit));
+                }
+            }
         }
     }
     Ok(order)
@@ -1471,6 +1512,32 @@ mod tests {
                     assert!(provisional.is_empty());
                 }
             }
+            // Reparenting needs every parent of a candidate, but never reads the
+            // history below the lowest changed generation.
+            let tips: Vec<_> = heads.iter().chain(&bases).cloned().collect();
+            let floor = bases
+                .iter()
+                .filter_map(|id| expected.get(id))
+                .copied()
+                .filter(|height| *height > 0)
+                .min()
+                .unwrap_or(u64::MAX);
+            let mut all = vec![];
+            take_ancestors(&mut edges.clone(), &tips, &mut all);
+            let candidates: Vec<_> = all
+                .into_iter()
+                .filter(|id| expected[id] >= floor)
+                .map(|id| (id.clone(), edges[&id].clone()))
+                .collect();
+            *walk.lock().unwrap() = Some(log::Walk::default());
+            assert_eq!(
+                store.reparent_candidates(&tips, bases.iter()).unwrap(),
+                candidates
+            );
+            assert_eq!(
+                walk.lock().unwrap().take().unwrap().reads.len(),
+                candidates.len()
+            );
         };
         check(&writer, &graph);
 

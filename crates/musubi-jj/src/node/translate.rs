@@ -98,12 +98,11 @@ impl NodeRepo {
         // Visit descendants in canonical order so every branch uses the same physical
         // parent, even when the branches reached it through different native operations.
         let published = self.published_realizations(heads)?;
-        let order = self.canonical.ancestors_until(&tips, |_| false)?;
+        let order = self.canonical.reparent_candidates(&tips, late.keys())?;
         let op_store = self.loader.op_store().clone();
         let mut normalized = HashMap::new();
         let mut rewrites = HashMap::new();
-        for canonical in order {
-            let parents = self.canonical.parents(&canonical)?;
+        for (canonical, parents) in order {
             let sources = late.remove(&canonical);
             if sources.is_none() && !parents.iter().any(|parent| normalized.contains_key(parent)) {
                 continue;

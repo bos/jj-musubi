@@ -1357,10 +1357,8 @@ mutant is a change to the protocol that the property and conformance tests fail 
 
 ### Native adapter campaigns
 
-`just mutants-stream` and `just mutants-adapter` extend the core campaign to selected native
-boundaries. They need `cargo-mutants` and `cargo-nextest`, build the Lean oracle once before
-mutating, and leave `just mutants` and the routine checks unchanged. Neither mutates the whole
-workspace:
+Three campaigns extend the core checks to native code. They need `cargo-mutants` and
+`cargo-nextest` and build the Lean oracle once, before mutating the Rust code.
 
 - `mutants-stream` selects `Shared::attach`, `detach`, `receive` and the stream transport's
   `request`: pending-call completion, failure reasons, reconnect subscriptions and request ids.
@@ -1371,21 +1369,30 @@ workspace:
   missing objects, abandoning published history and held publications, together with the
   adapter's unit tests. These use real repositories where the core's model uses an abstract
   `LocalRepo`.
+- `mutants-observations` changes the interpretation of jj commands and the movement of
+  workspace records after rewriting operations. The publication oracle receives the selected
+  commits as input. To check that input independently,
+  `fetch_and_tracking_select_only_the_named_remote_targets` gets the expected IDs from the
+  senders. Crediting every remote on fetch must fail. Removing the metadata write in
+  `move_workspace` must fail `a_working_copy_follows_only_an_unambiguous_rewrite_of_its_commit`,
+  which reopens the workspace and reads the operation jj recorded.
 
-Both accept cargo-mutants options before their fixed test selection:
+All three accept cargo-mutants options before their fixed test selection.
 
 ```sh
 just mutants-stream --list
 just mutants-adapter --list
+just mutants-observations --list
 just mutants-stream
 just mutants-adapter
+just mutants-observations
 ```
 
 Each build is limited to 600 seconds and each test run to 120 seconds. Tests stop on the first
 failure, terminating other tests still running. Runs are serial by default; `--jobs 2` is
-available when memory allows. Output goes to
-`mutants.out-stream/mutants.out` or `mutants.out-adapter/mutants.out`, including each mutant's
-patch and test log. The default runs in a scratch copy. `--in-place` avoids rebuilding
+available when memory allows. The output in `mutants.out-<campaign>/mutants.out` (for example,
+`mutants.out-observations/mutants.out`) includes each mutant's patch and test log.
+The default runs in a scratch copy. `--in-place` avoids rebuilding
 unchanged dependencies in an isolated workspace, but edits that workspace during the campaign:
 keep editors, reviews and source-control commands away from the mutated files, and run no
 other builds or tests there meanwhile. Do not combine `--in-place` with parallel jobs.

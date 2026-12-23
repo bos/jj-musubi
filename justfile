@@ -264,6 +264,17 @@ mutants-adapter *args: oracle
         --output mutants.out-adapter "$@" \
         -- --max-fail 1:immediate --lib --test races --test it -E "$filter"
 
+# Mutation checks for the native decisions Lean takes as input.
+[positional-arguments]
+mutants-observations *args: oracle
+    MUSUBI_ORACLE=$PWD/formal/.lake/build/bin/oracle cargo mutants \
+        --package musubi-jj --file crates/musubi-jj/src/node/publication/intent.rs \
+        --file crates/musubi-jj/src/node/rewrites.rs \
+        --re 'selections|NodeRepo::(move_workspace|still_reachable|rewrites_by_content)' \
+        --test-tool nextest --build-timeout 600 --timeout 120 \
+        --output mutants.out-observations "$@" \
+        -- --max-fail 1:immediate --lib -E 'test(/^node::(publication|rewrites)::/)'
+
 # Collect a new assurance capture; output directories must not contain an earlier run.
 assurance-tests out:
     python3 contrib/assurance/assurance.py tests --out {{ quote(out) }}

@@ -88,6 +88,7 @@ pub struct World {
 
 /// What of a node `World::quiesce` watches across an exchange.
 struct NodeView {
+    seq: u64,
     lops: BTreeSet<Op>,
     heads: BTreeSet<Op>,
     known: (u64, Op),
@@ -850,6 +851,11 @@ impl World {
                 // in the hub's current history, as `PStepR.realize` requires before the node
                 // realizes anything: after the hub goes back, `NodeCore::step` would
                 // otherwise realize below a head the hub has lost.
+                // Check each oracle action, including the separate acceptance and reply.
+                // An armed crash can interrupt staging in this turn.
+                if let Some(oracle) = &mut self.oracle {
+                    oracle.steady = !self.repos[node].crash_before_objects;
+                }
                 let before = self.node_view(node);
                 let sent_before = self.net.len();
                 self.poll(node);
@@ -865,6 +871,9 @@ impl World {
                     self.check_measure(node, before, &mut measure);
                     changed = true;
                 }
+            }
+            if let Some(oracle) = &mut self.oracle {
+                oracle.steady = false;
             }
             if !changed && self.converged() {
                 // A cross-check of the oracle's `convergedE`: the states already agree.
@@ -908,6 +917,7 @@ impl World {
     fn node_view(&self, node: usize) -> Option<NodeView> {
         let repo = &self.repos[node];
         self.has_oracle().then(|| NodeView {
+            seq: self.hub_seq(),
             lops: repo.lops.clone(),
             heads: repo.heads.clone(),
             known: self.known(node),
@@ -934,6 +944,12 @@ impl World {
         if crashed {
             return;
         }
+        // Async.Run.acceptances bounds total hub advances even across lost replies.
+        assert!(
+            after.seq + new.rmeasure[0] <= before.seq + old.rmeasure[0],
+            "hub advance exceeded remaining budget on node {node}\ntrace:\n{}",
+            self.compact_trace()
+        );
         let changed =
             (&before.lops, &before.heads, before.known) != (&after.lops, &after.heads, after.known);
         let fell = |old: &Vec<u64>, new: &Vec<u64>| {

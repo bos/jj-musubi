@@ -9,7 +9,7 @@ import Lean.Data.Json
 import Init.Data.List.Sort.Lemmas
 import Musubi.Publication
 import Musubi.ParentsBefore
-import Musubi.Exec
+import Musubi.Async
 import Musubi.PresenceExec
 import Musubi.Copies
 import Musubi.FirstSync
@@ -783,7 +783,11 @@ def handleStep (N : Nat) (es : EState) (j : Json) : Json × Session :=
   | .ok a =>
     match execStep N es a with
     | .error e => (errReply e, some (N, es))
-    | .ok es' => (okReply N es', some (N, es'))
+    | .ok es' =>
+      let steady := (j.getObjValAs? Bool "steady").toOption == some true
+      if steady && (a.goesBack || !Async.follows N es es') then
+        (errReply "step outside asynchronous recovery discipline", some (N, es))
+      else (okReply N es', some (N, es'))
 
 /-- Handle the request `j` of kind `op`. A new op goes in `badRequestOps` or `wholeMessageOps` if
 it needs no session, or in `sessionOps` if it reads one. `reset` and `step` are handled here

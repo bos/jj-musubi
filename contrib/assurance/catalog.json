@@ -139,7 +139,7 @@
       "id": "converge",
       "area": "protocol",
       "title": "Machines eventually agree",
-      "detail": "After users stop and communication recovers, the policy makes progress to agreement.",
+      "detail": "After edits and rollbacks stop and obsolete calls drain, convergence requires disciplined actions and recurring service on every machine.",
       "code": [
         "crates/musubi-core/src/node.rs",
         "crates/musubi-sync/src/driver.rs"
@@ -154,7 +154,7 @@
       "id": "noecho",
       "area": "protocol",
       "title": "Sync does not echo endlessly",
-      "detail": "Modeled realization does not invent operations; legitimate merges are accounted for separately.",
+      "detail": "Modeled realization creates no operations. Under the recovery discipline even merges eventually stop.",
       "code": [
         "crates/musubi-core/src/node.rs"
       ],
@@ -604,8 +604,8 @@
       "id": "e4",
       "claim": "converge",
       "mechanism": "conformance",
-      "source": "formal/Musubi/Liveness.lean",
-      "detail": "A well-founded progress measure establishes policy termination.",
+      "source": "formal/Musubi/Async.lean",
+      "detail": "The asynchronous model bounds hub advances and proves convergence under service assumptions.",
       "needs": [],
       "provenance": "documented",
       "kind": "proof"
@@ -635,7 +635,7 @@
       "claim": "noecho",
       "mechanism": "conformance",
       "source": "formal/Musubi/Safety.lean#noFeedback",
-      "detail": "Sync steps preserve the operation universe.",
+      "detail": "Modeled sync steps preserve the operation universe. A concurrent jj merge is a separate step.",
       "needs": [],
       "provenance": "documented",
       "kind": "proof"
@@ -1614,8 +1614,8 @@
       "path": "docs/internals/conformance.md",
       "symbol": null
     },
-    "formal/Musubi/Liveness.lean": {
-      "path": "formal/Musubi/Liveness.lean",
+    "formal/Musubi/Async.lean": {
+      "path": "formal/Musubi/Async.lean",
       "symbol": null
     },
     "crates/musubi-sync/tests/e2e_search/checks.rs": {

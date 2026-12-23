@@ -7,10 +7,12 @@ import Lean.Util.CollectAxioms
 import Musubi.Safety
 import Musubi.Liveness
 import Musubi.Merged
+import Musubi.Async
 import Musubi.Regress
 import Musubi.Chunks
 import Musubi.Scenario
 import Musubi.ExecSound
+import Musubi.ExecTest
 import Musubi.ExecJson
 import Musubi.RegressScenario
 import Musubi.Refs
@@ -104,6 +106,11 @@ open Musubi
 #assert_axioms advance_merge_refines
 -- No feedback
 #assert_axioms noFeedback
+#assert_axioms Async.of_exec
+#assert_axioms Async.Run.acceptances
+#assert_axioms Async.Run.head_changes
+#assert_axioms Exec.Test.fair_push
+#assert_axioms Async.Run.converges
 #assert_axioms envCreatesOne
 #assert_axioms converged_quiescent
 -- Liveness

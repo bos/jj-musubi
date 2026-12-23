@@ -789,15 +789,13 @@ end RFrame
 
 /-! ### Each policy step decreases the measure -/
 
-/-- Node `n` takes the hub's head, which differs from the one it knew: `learn`, and the replies
-to `pushIdem` and `pushReject`. -/
-theorem measureR_learn {s s' : State} (hI : InvR N s) {n : Nat} (hn : n < N)
+/-- Even a delayed reply can make progress. It must be from the current history, and
+newer than a consistent node's knowledge. -/
+theorem measureR_reply {s s' : State} {n : Nat} (hn : n < N)
     (f : RFrame s s' n) (hheads : (s'.node n).heads = (s.node n).heads)
-    (hknown : (s'.node n).known = ⟨s.hub.seq, s.hub.head⟩)
-    (hne : (s.node n).known ≠ ⟨s.hub.seq, s.hub.head⟩) :
+    (hcons' : Consistent s' n)
+    (newer : Consistent s n → (s.node n).known.seq < (s'.node n).known.seq) :
     Lex6 (rmeasure N s') (rmeasure N s) := by
-  have hcons' : Consistent s' n := by
-    unfold Consistent; rw [hknown, f.seq, f.hist]; exact ⟨Nat.le_refl _, hI.histHead⟩
   have hset : Settled s' n ↔ Settled s n := settled_congr f.U f.head f.seq f.hist hheads
   apply lex6_of
   · apply cnt_le
@@ -808,20 +806,16 @@ theorem measureR_learn {s s' : State} (hI : InvR N s) {n : Nat} (hn : n < N)
   · intro _
     apply lex5_of
     by_cases hc : Consistent s n
-    · have hlt : (s.node n).known.seq < s.hub.seq := by
-        rcases Nat.lt_or_eq_of_le hc.1 with h | h
-        · exact h
-        · exfalso; apply hne
-          refine Known.ext h ?_
-          show (s.node n).known.head = s.hub.head
-          rw [← hc.2, h, hI.histHead]
+    · have hlt := newer hc
+      have hle := hcons'.1
+      rw [f.seq] at hle
       right; refine ⟨?_, Or.inl ?_⟩
       · apply cnt_congr; intro i _
         by_cases hi : i = n
         · subst hi; exact ⟨fun h => absurd hcons' h, fun h => absurd hc h⟩
         · exact not_congr (f.consistent_ne hi)
       · apply sumN_lt hn
-        · unfold mStaleR; simp only [hcons', hc, ↓reduceIte]; rw [hknown, f.seq]; simp; omega
+        · unfold mStaleR; simp only [hcons', hc, ↓reduceIte]; rw [f.seq]; omega
         · intro i _ hi; exact f.staleR_ne hi
     · left
       apply cnt_lt
@@ -830,6 +824,24 @@ theorem measureR_learn {s s' : State} (hI : InvR N s) {n : Nat} (hn : n < N)
         · subst hi; exact h1 hcons'
         · exact h1 ((f.consistent_ne hi).2 h2)
       · exact ⟨n, hn, hc, fun h => h hcons'⟩
+
+/-- Node `n` takes the hub's head, which differs from the one it knew: `learn`, and the replies
+to `pushIdem` and `pushReject`. -/
+theorem measureR_learn {s s' : State} (hI : InvR N s) {n : Nat} (hn : n < N)
+    (f : RFrame s s' n) (hheads : (s'.node n).heads = (s.node n).heads)
+    (hknown : (s'.node n).known = ⟨s.hub.seq, s.hub.head⟩)
+    (hne : (s.node n).known ≠ ⟨s.hub.seq, s.hub.head⟩) :
+    Lex6 (rmeasure N s') (rmeasure N s) := by
+  have hcons' : Consistent s' n := by
+    unfold Consistent; rw [hknown, f.seq, f.hist]; exact ⟨Nat.le_refl _, hI.histHead⟩
+  apply measureR_reply hn f hheads hcons'
+  intro hc
+  rw [hknown]
+  rcases Nat.lt_or_eq_of_le hc.1 with h | h
+  · exact h
+  · exfalso
+    apply hne
+    exact Known.ext h (hc.2.symm.trans (by rw [h, hI.histHead]))
 
 theorem measureR_realize {s : State} (hI : InvR N s) {n x : Nat} (hn : n < N)
     (hc : Consistent s n) (hx : Anc s.U.par x (s.node n).known.head)
@@ -964,25 +976,16 @@ theorem measureR_merge {s : State} (hI : InvR N s) {n : Nat} {L O : List Nat} (h
       · subst hi; exact staleR_congr (by rw [hhub]) (by rw [hhub]) hknown
       · exact staleR_congr (by rw [hhub]) (by rw [hhub]) (by rw [hother i hi])
 
-/-- An accepted push makes its node good. It was not good: its head is new to the hub. -/
-theorem measureR_pushAccept {s : State} (hI : InvR N s) {n hd : Nat} (hn : n < N)
-    (hh : ∀ y, (s.node n).heads y ↔ y = hd) (hne : hd ≠ (s.node n).known.head)
-    (hk : Anc s.U.par (s.node n).known.head hd) (hacc : s.hub.head = (s.node n).known.head) :
-    Lex6 (rmeasure N (s.pPushAccept n hd)) (rmeasure N s) := by
-  have hU : (s.pPushAccept n hd).U = s.U := rfl
-  have hhead : (s.pPushAccept n hd).hub.head = hd := rfl
-  have hseq : (s.pPushAccept n hd).hub.seq = s.hub.seq + 1 := rfl
-  have hhist : (s.pPushAccept n hd).hub.hist = upd s.hub.hist (s.hub.seq + 1) hd := rfl
-  have hheads : ∀ i, ((s.pPushAccept n hd).node i).heads = (s.node i).heads := by
-    intro i
-    by_cases hi : i = n
-    · subst hi; simp [State.pPushAccept, State.learn]
-    · simp [State.pPushAccept, State.learn, setNode_ne hi]
-  have hknown : ((s.pPushAccept n hd).node n).known = ⟨s.hub.seq + 1, hd⟩ := by
-    simp [State.pPushAccept, State.learn]
-  have hother : ∀ i, i ≠ n → (s.pPushAccept n hd).node i = s.node i := by
-    intro i hi; simp [State.pPushAccept, State.learn, setNode_ne hi]
-  have hed : Anc s.U.par s.hub.head hd := hacc ▸ hk
+/-- Acceptance spends one bad node, even before the acknowledgement. The pusher's
+knowledge may stay unchanged, provided it still belongs to the hub's history. -/
+theorem bad_accept {s t : State} (hI : InvR N s) {n hd : Nat} (hn : n < N)
+    (hh : ∀ y, (s.node n).heads y ↔ y = hd)
+    (hne : hd ≠ s.hub.head) (hed : Anc s.U.par s.hub.head hd)
+    (hU : t.U = s.U) (hhead : t.hub.head = hd) (hseq : t.hub.seq = s.hub.seq + 1)
+    (hhist : t.hub.hist = upd s.hub.hist (s.hub.seq + 1) hd)
+    (hheads : ∀ i, (t.node i).heads = (s.node i).heads)
+    (hother : ∀ i, i ≠ n → t.node i = s.node i) (hc : Consistent t n) :
+    mBad N t < mBad N s := by
   have histOld : ∀ {i}, i ≤ s.hub.seq → upd s.hub.hist (s.hub.seq + 1) hd i = s.hub.hist i :=
     fun hi => upd_ne _ _ (by omega)
   -- the pusher was not good
@@ -990,12 +993,11 @@ theorem measureR_pushAccept {s : State} (hI : InvR N s) {n hd : Nat} (hn : n < N
     rintro ⟨-, x, hx, hxa, -⟩
     have : x = hd := ((hx hd).1 ((hh hd).2 rfl)).symm
     subst this
-    rw [hacc] at hxa
-    exact hne (Anc.antisymm hI.parLt hxa hk)
+    exact hne (Anc.antisymm hI.parLt hxa hed)
   -- and is good now
-  have hgood : Good (s.pPushAccept n hd) n := by
+  have hgood : Good t n := by
     refine ⟨?_, hd, ?_, ?_, ?_⟩
-    · unfold Consistent; rw [hknown, hseq, hhist]; simp
+    · exact hc
     · intro y; rw [hheads]; exact hh y
     · rw [hhead, hU]; exact Anc.refl
     · intro i hi
@@ -1005,7 +1007,6 @@ theorem measureR_pushAccept {s : State} (hI : InvR N s) {n hd : Nat} (hn : n < N
       · subst his; rw [upd_same]; exact Or.inl Anc.refl
       · rw [histOld (by omega)]
         exact Or.inr ((hI.histAnc (by omega)).trans hed)
-  apply Prod.Lex.left
   apply cnt_lt
   · intro i _ hng hg
     by_cases hi : i = n
@@ -1024,6 +1025,22 @@ theorem measureR_pushAccept {s : State} (hI : InvR N s) {n hd : Nat} (hn : n < N
         · subst hjs; rw [upd_same]; exact Or.inl (hxa.trans hed)
         · rw [histOld (by omega)]; exact hcmp j (by omega)
   · exact ⟨n, hn, hbad, fun h => h hgood⟩
+
+/-- An accepted push makes its node good. It was not good: its head is new to the hub. -/
+theorem measureR_pushAccept {s : State} (hI : InvR N s) {n hd : Nat} (hn : n < N)
+    (hh : ∀ y, (s.node n).heads y ↔ y = hd) (hne : hd ≠ (s.node n).known.head)
+    (hk : Anc s.U.par (s.node n).known.head hd) (hacc : s.hub.head = (s.node n).known.head) :
+    Lex6 (rmeasure N (s.pPushAccept n hd)) (rmeasure N s) := by
+  apply Prod.Lex.left
+  apply bad_accept (t := s.pPushAccept n hd) hI hn hh (by rwa [hacc]) (by rwa [hacc])
+    rfl rfl rfl rfl
+  · intro i
+    by_cases hi : i = n
+    · subst hi; simp [State.pPushAccept, State.learn]
+    · simp [State.pPushAccept, State.learn, setNode_ne hi]
+  · intro i hi; simp [State.pPushAccept, State.learn, setNode_ne hi]
+  · simp [Consistent, State.pPushAccept, State.learn, State.hubAccept,
+      State.notifyAll, State.send, State.pUpload, State.hubStoreOps, State.hubStoreObjs]
 
 theorem measureR_decreases {s s' : State} (hI : InvR N s) (hp : PStepR N s s') :
     Lex6 (rmeasure N s') (rmeasure N s) := by

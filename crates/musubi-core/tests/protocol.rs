@@ -560,7 +560,7 @@ fn lost_acceptance_and_delayed_fetch_make_progress() {
     let accepted = world.measure().unwrap();
     assert_eq!(world.hub_head(), 1);
     assert_eq!(world.known(0), (0, 0)); // The acceptance reply is lost.
-    assert!(accepted.rmeasure < before.rmeasure);
+    assert_eq!(accepted.rmeasure[0] + 1, before.rmeasure[0]);
 
     let fetch = world.net_len();
     world.poll(1);

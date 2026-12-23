@@ -1,4 +1,5 @@
 {"ok":true,"state":{"hub":{"head":0,"objs":[],"ops":[0],"seq":0},"net":[],"next":1,"nodes":[{"heads":[0],"known":[0,0],"lobj":[],"lops":[0],"sobj":[],"sops":[]},{"heads":[0],"known":[0,0],"lobj":[],"lops":[0],"sobj":[],"sops":[]}],"ops":[]}}
+{"error":"step outside asynchronous recovery discipline","ok":false}
 {"ok":true,"state":{"hub":{"head":0,"objs":[],"ops":[0],"seq":0},"net":[],"next":2,"nodes":[{"heads":[1],"known":[0,0],"lobj":[10],"lops":[0,1],"sobj":[],"sops":[]},{"heads":[0],"known":[0,0],"lobj":[],"lops":[0],"sobj":[],"sops":[]}],"ops":[{"id":1,"objs":[10],"parents":[0]}]}}
 {"converged":false,"measure":[1,0,0,0,0],"ok":true,"rmeasure":[1,0,0,0,0,0]}
 {"objs":[10],"ok":true,"ops":[1]}

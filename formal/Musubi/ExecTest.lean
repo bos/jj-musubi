@@ -4,7 +4,7 @@ push, casAccept, a notification learned by the other node, fetch, realize, advan
 actions, the hub going back, and a hive made again. `test/smoke.jsonl` replays the same run
 through the oracle.
 -/
-import Musubi.ExecSound
+import Musubi.Async
 
 namespace Musubi.Exec.Test
 
@@ -55,6 +55,51 @@ def merged : List Action :=
   | .ok es => es.hub.head == 1 && es.hub.seq == 1 && (es.nodeOf 1).heads == [1] &&
       (es.nodeOf 1).known == ⟨1, 1⟩
   | .error _ => false
+
+/-- A fair execution with real work. One node sends a push, waits for the hub to
+accept it, learns the result, then polls. Repeating a poll stutters in the set network. -/
+private def sends : List Action :=
+  [.userOp 0 root [], .pushAll 0 [1] [] root 1, .hubPushAccept 0 [1] [] root 1,
+   .learn 0 .accepted 1 1, .fetchAll 0 1 [], .hubFetch 0 1 []]
+
+private def sent (i : Nat) : EState :=
+  (run 1 initE (match i with | _ + 5 => sends | _ => sends.take (i + 1))).toOption.getD initE
+
+private def call (i : Nat) : Action := sends[i+1]?.getD (.hubFetch 0 1 [])
+
+set_option maxRecDepth 4096 in
+theorem fair_push :
+    Async.Run 1 (fun i => abs (sent i)) ∧ Async.Fair 1 (fun i => abs (sent i)) ∧
+    (sent 2).hub.seq = (sent 0).hub.seq + 1 := by
+  have run : Async.Run 1 (fun i => abs (sent i)) := by
+    apply Async.of_exec (act := call)
+    · exact .step (.userOp 0 root []) .init rfl
+    all_goals
+      rintro (_ | _ | _ | _ | _ | i) <;> rfl
+  refine ⟨run, ?_, rfl⟩
+  intro n hn k
+  have done : Converged 1 (abs (sent (k + 5))) := convergedE_iff.mp rfl
+  obtain ⟨heads, known⟩ := done n hn
+  let s := abs (sent (k + 5))
+  have empty : ∀ x, ¬ s.sinceOps s.hub.head x := fun _ h => h.2.1 h.1
+  refine ⟨k+5, k+5, k+5, s.hub.head, fun _ => False, by omega, Nat.le_refl _, Nat.le_refl _,
+    known, (run.inv _).headsLocal n _ ((heads _).2 rfl), fun _ h => h.elim,
+    fun x h => (empty x h).elim, ?_, .idle ?_ _ _⟩
+  · rintro _ ⟨⟨x, hx, _⟩, _⟩; exact (empty x hx).elim
+  · intro y; rw [known]; exact heads y
+
+-- One node, two acceptances after edits stop. The first push is still in flight
+-- when the user moves on. Counting nodes is only sound after those calls drain.
+#guard match run 1 initE [.userOp 0 root [], .pushAll 0 [1] [] root 1, .userOp 0 1 []] with
+  | .error _ => false
+  | .ok start =>
+    match execStep 1 start (.hubPushAccept 0 [1] [] root 1) with
+    | .error _ => false
+    | .ok mid =>
+      match run 1 mid [.learn 0 .accepted 1 1, .pushAll 0 [2] [] 1 2,
+          .hubPushAccept 0 [2] [] 1 2] with
+      | .ok done => !Async.follows 1 start mid && done.hub.seq == start.hub.seq + 2
+      | .error _ => false
 
 -- A push from the head whose upload leaves the closure incomplete is incomplete, not
 -- rejected, and stores what it carried.

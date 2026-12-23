@@ -22,12 +22,10 @@ results and state with the oracle. This document owns that correspondence and it
 
 ## The claim
 
-Every behavior of the Rust protocol core, at the level of abstraction of the model, is a
-behavior of the Lean model. The Lean safety theorems hold for every reachable model state, so
-they hold for every state the Rust core reaches. A run in which the hub goes back, or the hive
-is made again, is a behavior of the extended model of `formal/Musubi/Regress.lean`, and the
-weaker invariant proved there holds in it. [Storage errors](#storage-errors) add representable
-prefixes and explicit limits to that correspondence.
+The hypothesis under test is that each Rust protocol execution maps to a legal Lean
+execution. A matching trace inherits the safety results for that model. After a hub rollback
+or remake only the weaker invariant of `Regress.lean` applies. Generated traces sample the
+Rust implementation. [Storage errors](#storage-errors) can also leave the abstraction.
 
 The chain has three links:
 
@@ -45,10 +43,8 @@ The chain has three links:
    each one with the oracle. It fails on any action the oracle rejects, or any difference
    between the Rust state and the oracle's state. Hegel shrinks failures to a minimal trace.
 
-That carries safety, not liveness. The test also runs the nodes to convergence, which
-catches a node that never gets there, but not one whose steps the termination proof does
-not cover, or whose pushes don't upload what the proof assumes. So it also checks the Rust
-policy against the liveness proofs ([Liveness](#liveness)).
+A legal trace can still stall. We also check uploads, progress and work during
+[recovery](#liveness).
 
 ## The abstraction
 
@@ -309,9 +305,22 @@ The conformance test checks:
 - Once the Rust side has converged, so has the oracle's state. The states already agree
   after every action, so this cross-checks `convergedE`.
 
-The measure falling shows that the policy's steps are ones the termination proof covers, not
-that each is a `PStep`. Hub-only work, such as storing a rejected push's upload, changes
-nothing the measures read.
+During recovery, except on turns with a pending crash, the harness also asks for
+`steady` on **each** action. `Async.follows_sound` proves that successful checks imply
+`Discipline` on the projected states. A push's acceptance and the sender learning of it
+are tested separately. The check excludes a rollback during the turn. It makes no
+assertion about future service.
+
+The proof in [Async.lean](../../formal/README.md#asynchronous-progress-and-work) also
+bounds hub advances. After each exchange, `World::check_measure` requires the hub sequence
+number plus the first component of `rmeasure` to stay level or fall. A falling measure
+alone would miss an extra acceptance. These checks sample necessary consequences of the
+policy. They do not establish the driver discipline or fairness premises for all traces.
+
+`catching_up_is_linear` separately counts one staged-parent read per operation and one
+object query for an uninterrupted 200-operation chain. The next idle core decision asks
+only for heads and the accepted base. These are trait calls. A single native call can
+read many objects.
 
 Two fixed runs check what random cases may reach only rarely. `regress_scenario_conformance`
 drives the core through `RegressScenario.trace`, requires the actions it records to be that
@@ -477,10 +486,13 @@ request gets exactly one reply.
 
 ```json
 {"op": "reset", "nodes": 3}
-{"op": "step", "action": <action>}
+{"op": "step", "action": <action>, "steady": true}
 {"op": "measure"}
 {"op": "upload", "node": 0, "new": 4}
 ```
+
+The optional `steady` flag defaults to false. If true, an action outside the
+[recovery contract](#liveness) is refused and the session keeps its old state.
 
 `measure` and `upload` read the session's state and leave it as it was
 ([Liveness](#liveness)). The oracle also answers presence requests ([Presence](#presence)).

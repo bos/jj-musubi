@@ -81,17 +81,16 @@ that succeeds lowers a measure, so a run of them ends with every node at the hub
 the hub goes back to an earlier head. `Merged.lean` shows that merged exchanges have the same
 measure, and `pstep_reachable` embeds each policy step in the asynchronous model.
 
-None of this says that an asynchronous run, with its retries and replies that arrive late or
-never, takes those policy steps. Convergence of the running system is tested, not proved: the
-e2e search checks it at the end of every generated case, and the races and the fault tests check
-the parts. The proofs of that bridge were built on the replicated `jj op abandon` records and were
-deleted with them. Rebuilding one on `Exec` is a separate project.
+[Asynchronous progress](#asynchronous-progress-and-work) separates the request, acceptance
+and reply. It bounds changes of the hub head even when messages are lost, and proves
+convergence given service of specific decisions. Tests check how the driver and storage
+adapters meet those conditions.
 
 ## Files
 
 | File | Contents |
 | --- | --- |
-| `Musubi/Basic.lean` | Sets as predicates (`OSet`), point update `upd`, counting `cnt`, sums `sumN`, indicators `ind`, shared termination/progress facts (`Steps`, `eventually_done_of_progress`), and traces that stop changing (`nat_trace_stabilizes`, `lex_stabilizes`). |
+| `Musubi/Basic.lean` | Sets as predicates (`OSet`), point update `upd`, counting `cnt`, sums `sumN`, indicators `ind`, shared termination/progress facts (`Steps`, `eventually_done_of_progress`), and traces that stop changing (`eventually_quiet`). |
 | `Musubi/Contract.lean` | Contracting dropped operations out of a history, as `musubi sync --prune` does: parents (`cpar`) and the ancestry of survivors. |
 | `Musubi/Dag.lean` | `Anc` (`anc*`), `ParLt` (parents have smaller ids, so the graph is acyclic), `maxSet` (`max`), and how `anc*` is preserved when a fresh op is created. |
 | `Musubi/Model.lean` | The asynchronous model: state, messages, transitions, `EnvStep`, `SyncStep`, `Step`, `Reachable`. |
@@ -100,6 +99,7 @@ deleted with them. Rebuilding one on `Exec` is a separate project.
 | `Musubi/PreserveSync.lean` | `Base` and `Core` are preserved by replacing one node (`Base.setNode`, `Core.setNode`); `Inv` is preserved by every sync, hub and crash step; `inv_reachable`. |
 | `Musubi/Safety.lean` | The safety properties and no feedback. |
 | `Musubi/Liveness.lean` | The policy model `PStep`, its simulation in the asynchronous model, the measure, progress, termination and convergence. |
+| `Musubi/Async.lean` | Stabilization, a bound on hub advances, and conditional convergence for asynchronous runs. |
 | `Musubi/Merged.lean` | The merged `Push` and `Fetch` exchanges reach states that agree with policy steps on everything the measure and convergence read, with a hub that may have gone back too. |
 | `Musubi/Regress.lean` | A hub that goes back to an earlier accepted head, as after a power cut or a remade hive: the extended system `RStep`, the invariant that survives (`InvR`: `Core` with `InvC`, what every step keeps, history chain or not), and convergence once the hub stops going back. |
 | `Musubi/Scenario.lean` | A concrete reachable run (a lost Cas race, then fetch, advance, merge, and the merge accepted), showing the model is not vacuous. |
@@ -257,6 +257,43 @@ whatever it knew (`learnUnfiltered`), as `PStepR` does.
   and `seq` already, for which `PStepR` has no step, ends agreeing with the state before it.
 - `rmeasure_agree`: `rmeasure` sees no difference. `realize_agree` and `converged_agree` hold
   of any states.
+
+### Asynchronous progress and work
+
+`Async.of_exec` lifts a sequence of successful `execStep` actions to a `Run` from any
+`ExecRReachable` state. The prefix can include a rollback or a rebuilt hub. From that point
+on the hub stops going back and each asynchronous step must obey `Discipline`:
+
+* Only merges create operations. Maintenance and user edits have stopped.
+* Changing a node's knowledge puts it in the hub's current history. If it was already
+  consistent its sequence number increases. This excludes old replies that would make a
+  node regress again, including a rollback restart split across several actions.
+* New realizations lie under a consistent known head. A hub advance accepts the sole head
+  of a node with consistent knowledge. An outstanding push whose author has moved on need
+  not satisfy this condition.
+
+`Run.acceptances` proves that `hub.seq + mBad` never exceeds its initial value. Each new
+acceptance costs at least one initially non-good node (see `Good` below). Hence at most
+`N` new heads (`Run.head_changes`), even if the acknowledgements never arrive. Rejected and
+idempotent pushes, bytes, retries and elapsed time have no such bound. Whenever the graph,
+hub head or sequence, local heads, knowledge or local operation sets change, `rmeasure`
+strictly decreases. Thus these observations eventually stop changing (`Run.stable`).
+
+`Fair` requires arbitrarily late successful poll observations and a serviced decision on
+each node. The sample, decision and push handling can be separated by other actions. The
+poll uses a local base and truthful object haves. Its data must be local or staged by the
+decision. A push can lose a race or lack dependencies. If neither applies, service must
+install its head. These are conditions on observed states, with no request ids or scheduler
+in the model. Polling alone would let a node ignore its received data forever.
+
+`Run.converges` rules out each non-idle decision on the stable suffix. For example, a fetch
+would require a gap the poll already filled. A push cannot be incomplete because the upload
+fills the delta from the unchanged head. So each node has the hub's head and knows its
+sequence, forever after some point. `Exec.Test.fair_push` constructs an infinite executable
+run satisfying both conditions, including an acceptance and a later acknowledgement.
+A counterexample next to it gives one node two acceptances after its last edit by letting
+an old push arrive late. The first acceptance fails `Async.follows`, the executable check
+proved sufficient for `Discipline`. No theorem establishes fairness of a daemon or transport.
 
 ### A hub that goes back (`Regress.lean`)
 

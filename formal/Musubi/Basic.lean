@@ -1,7 +1,7 @@
 /-
 Basic utilities: sets as predicates, point updates of functions, and finite counting
 over `Nat` ranges (used by the liveness measure), termination of runs, and traces that stop
-changing: nonincreasing ones of naturals, and ones of lexicographic ranks.
+changing: a well-founded rank may stay still between changes.
 -/
 
 namespace Musubi
@@ -232,120 +232,30 @@ theorem exists_max_le {Q : Nat → Prop} {x a : Nat} (ha : Q a) (hle : ∀ m, Q 
   have hlt : x - m' < d := by omega
   exact hmin (x - m') hlt ⟨Nat.sub_le x m', by rw [Nat.sub_sub_self hm'x]; exact hm'⟩
 
-/-- Finitely many indices each have a cut after which `P` holds; one cut serves them all. -/
-theorem finite_common_cut (N : Nat) (P : Nat → Nat → Prop)
-    (he : ∀ n, n < N → ∃ k, ∀ i, k ≤ i → P n i) :
-    ∃ k, ∀ i, k ≤ i → ∀ n, n < N → P n i := by
-  induction N with
-  | zero => exact ⟨0, fun _ _ _ hn => by omega⟩
-  | succ N ih =>
-    obtain ⟨k, hk⟩ := ih (fun n hn => he n (by omega))
-    obtain ⟨j, hj⟩ := he N (by omega)
-    refine ⟨max k j, fun i hi n hn => ?_⟩
-    by_cases heq : n = N
-    · subst n; exact hj i (by omega)
-    · exact hk i (by omega) n (by omega)
-
-/-! ## Traces that stop changing -/
-
-/-- A nonincreasing trace of naturals is eventually constant, at its least value. No bound on
-the time between changes is needed. -/
-theorem nat_trace_stabilizes (f : Nat → Nat) (hf : ∀ i, f (i + 1) ≤ f i) :
-    ∃ k, ∀ i, k ≤ i → f i = f k := by
-  obtain ⟨v, ⟨k, rfl⟩, hmin⟩ := exists_min (fun v => ∃ k, f k = v) ⟨0, rfl⟩
-  refine ⟨k, fun i hi => ?_⟩
-  have hle : f i ≤ f k := by
-    induction hi with
-    | refl => exact Nat.le_refl _
-    | step _ ih => exact Nat.le_trans (hf _) ih
-  have hnot : ¬ f i < f k := fun h => hmin (f i) h ⟨i, rfl⟩
-  omega
-
-/-- Strictly below, first difference first, for lists of one length. -/
-def LexLt : List Nat → List Nat → Prop
-  | a :: as, b :: bs => a < b ∨ (a = b ∧ LexLt as bs)
-  | _, _ => False
-
-def LexLe (x y : List Nat) : Prop := LexLt x y ∨ x = y
-
-theorem lexLt_irrefl : ∀ x : List Nat, ¬ LexLt x x
-  | [] => fun h => False.elim h
-  | _ :: as => fun h => by
-    rcases h with h | ⟨_, h⟩
-    · exact Nat.lt_irrefl _ h
-    · exact lexLt_irrefl as h
-
-theorem lt_hd {a b : Nat} {as bs : List Nat} (h : a < b) : LexLt (a :: as) (b :: bs) :=
-  Or.inl h
-
-theorem lt_cons {a b : Nat} {as bs : List Nat} (h : a ≤ b) (t : a = b → LexLt as bs) :
-    LexLt (a :: as) (b :: bs) := by
-  rcases Nat.lt_or_eq_of_le h with h | h
-  · exact Or.inl h
-  · exact Or.inr ⟨h, t h⟩
-
-theorem le_cons {a b : Nat} {as bs : List Nat} (h : a ≤ b) (t : a = b → LexLe as bs) :
-    LexLe (a :: as) (b :: bs) := by
-  rcases Nat.lt_or_eq_of_le h with h | h
-  · exact Or.inl (Or.inl h)
-  · rcases t h with h' | h'
-    · exact Or.inl (Or.inr ⟨h, h'⟩)
-    · subst h; subst h'; exact Or.inr rfl
-
-theorem LexLt.le {x y : List Nat} (h : LexLt x y) : LexLe x y := Or.inl h
-
-theorem lexLe_head {a b : Nat} {as bs : List Nat} (h : LexLe (a :: as) (b :: bs)) : a ≤ b := by
-  rcases h with h | h
-  · rcases h with h | ⟨h, -⟩
-    · exact Nat.le_of_lt h
-    · exact Nat.le_of_eq h
-  · injection h with h1; exact Nat.le_of_eq h1
-
-theorem lexLe_tail {a : Nat} {as bs : List Nat} (h : LexLe (a :: as) (a :: bs)) :
-    LexLe as bs := by
-  rcases h with h | h
-  · rcases h with h | ⟨-, h⟩
-    · exact absurd h (Nat.lt_irrefl _)
-    · exact Or.inl h
-  · injection h with _ h2; exact Or.inr h2
-
-/-- A run of ranks of one length that never rises stops changing. -/
-theorem lex_stabilizes : ∀ (L : Nat) (f : Nat → List Nat), (∀ i, (f i).length = L) →
-    (∀ i, LexLe (f (i + 1)) (f i)) → ∃ k, ∀ i, k ≤ i → f i = f k := by
-  intro L
-  induction L with
-  | zero =>
-    intro f hl _
-    exact ⟨0, fun i _ => by
-      rw [List.eq_nil_of_length_eq_zero (hl i), List.eq_nil_of_length_eq_zero (hl 0)]⟩
-  | succ L ih =>
-    intro f hl hf
-    have hcons : ∀ i, f i = (f i).headD 0 :: (f i).tail := by
-      intro i
-      have := hl i
-      revert this
-      cases f i with
-      | nil => intro h; simp at h
-      | cons a as => intro _; rfl
-    have hhd : ∀ i, (f (i + 1)).headD 0 ≤ (f i).headD 0 := by
-      intro i
-      have := hf i
-      rw [hcons (i + 1), hcons i] at this
-      exact lexLe_head this
-    obtain ⟨k1, hk1⟩ := nat_trace_stabilizes (fun i => (f i).headD 0) hhd
-    have hh : ∀ i, k1 ≤ i → (f i).headD 0 = (f k1).headD 0 := fun i hi => hk1 i hi
-    have htl : ∀ j, LexLe (f (k1 + j + 1)).tail (f (k1 + j)).tail := by
-      intro j
-      have := hf (k1 + j)
-      rw [hcons (k1 + j + 1), hcons (k1 + j), hh (k1 + j + 1) (by omega),
-        hh (k1 + j) (by omega)] at this
-      exact lexLe_tail this
-    obtain ⟨k2, hk2⟩ := ih (fun j => (f (k1 + j)).tail)
-      (fun j => by simp [hl]) htl
-    refine ⟨k1 + k2, fun i hi => ?_⟩
-    rw [hcons i, hcons (k1 + k2), hh i (by omega), hh (k1 + k2) (by omega)]
-    have e : (f (k1 + (i - k1))).tail = (f (k1 + k2)).tail := hk2 (i - k1) (by omega)
-    rw [show k1 + (i - k1) = i by omega] at e
-    rw [e]
+/-- A trace whose rank can only fall eventually takes only steps satisfying `quiet`.
+The quiet steps may change anything else, including the network. -/
+theorem eventually_quiet {α : Type} {r : α → α → Prop} (wf : WellFounded r)
+    (rank : Nat → α) (quiet : Nat → Prop)
+    (step : ∀ i, r (rank (i + 1)) (rank i) ∨ rank (i + 1) = rank i ∧ quiet i) :
+    ∃ k, ∀ i, k ≤ i → quiet i := by
+  suffices ∀ a, (∃ i, rank i = a) → ∃ k, ∀ i, k ≤ i → quiet i from this _ ⟨0, rfl⟩
+  intro a
+  induction a using wf.induction with
+  | h a ih =>
+    rintro ⟨k, rfl⟩
+    by_cases drop : ∃ i, r (rank i) (rank k)
+    · obtain ⟨i, hi⟩ := drop
+      exact ih _ hi ⟨i, rfl⟩
+    have stable (i : Nat) (hi : k ≤ i) : rank i = rank k := by
+      induction hi with
+      | refl => rfl
+      | @step j _ hj =>
+        rcases step j with h | h
+        · exact absurd ⟨j + 1, hj ▸ h⟩ drop
+        · exact h.1.trans hj
+    refine ⟨k, fun i hi => ?_⟩
+    rcases step i with h | h
+    · exact absurd ⟨i + 1, stable i hi ▸ h⟩ drop
+    · exact h.2
 
 end Musubi

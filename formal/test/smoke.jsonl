@@ -1,4 +1,5 @@
 {"op": "reset", "nodes": 2}
+{"op": "step", "steady": true, "action": {"kind": "userOp", "node": 0, "parent": 0, "objs": [10]}}
 {"op": "step", "action": {"kind": "userOp", "node": 0, "parent": 0, "objs": [10]}}
 {"op": "measure"}
 {"op": "upload", "node": 0, "new": 1}

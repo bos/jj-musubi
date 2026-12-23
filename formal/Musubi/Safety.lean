@@ -170,7 +170,7 @@ theorem noDuplicateMerge {s : State} (h : Reachable N s) {m1 m2 : Nat}
   · exact later m2 m1 h2 h1 g2 g1 (Ne.symm hc) (fun x hx => (hpar x).1 hx) h21
 
 /-- Stronger form: a merge never repeats the parent set of any earlier merge, whoever
-created it (so no merge, and none of the commits it rebases, is ever performed twice). -/
+created it. Different parent sets can still involve the same commits. -/
 theorem mergeNeverRepeats {s : State} (h : Reachable N s) {n : Nat} {L : List Nat}
     (hL : ∀ x, x ∈ L ↔ (s.node n).heads x) (h2 : ∃ a b, a ∈ L ∧ b ∈ L ∧ a ≠ b)
     {m : Nat} (hm : m < s.U.next) (hmg : s.U.isMerge m = true) :

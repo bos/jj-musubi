@@ -169,7 +169,7 @@ Only three node-side rules matter for safety: stage and realize only operations 
 a head the hub accepted, push only local operations, and merge all current heads. The guards
 on `Push`, the order below, and `Learn`'s sequence filter matter only for liveness and
 efficiency. The formal model proves safety even for a node that ignores them, and proves
-that any interleaving of policy steps converges.
+convergence under the service conditions below.
 
 The node's daemon repeatedly takes the first applicable step:
 
@@ -230,19 +230,23 @@ Safety. These hold in every reachable state:
   operation the hub has not accepted is visible only on the node that made it.
 - **MergeOwnership**: every merge created on node `n` has a parent `p` with `creator(p) = n`
   that the hub had not accepted when the merge was made. Hence two different nodes never
-  create merges with the same parents, so no merge, and none of the commits it rebases, is
-  ever performed twice.
+  create merges with the same parents. This says nothing about rebasing a commit in
+  different merges.
 
-Liveness. If environment actions stop and every node keeps following the policy over a
-network that eventually delivers, every node reaches `heads = {hub.head}`, and every operation
-any node created is in `anc*(hub.head)`.
+**Liveness.** After the last rollback, user action and maintenance edit, the atomic
+policy converges. The asynchronous proof requires consistent learning, realization and
+pushes, plus recurring service of polls and decisions on every node. Under these
+[conditions](../../formal/README.md#asynchronous-progress-and-work) every node eventually
+keeps `heads = {hub.head}` and knows the current head. With `N` nodes the hub accepts at
+most `N` new heads in this suffix, even without the service assumption.
 
-No feedback loop. Realizing an operation never creates a canonical operation. Loading or
-advancing a repository can also invoke jj's merge of concurrent heads; that is the model's
-`Merge`, an operation-creating environment action even when musubi calls it, and its result
-is published normally. The correspondence is advance followed by merge, not a sync step that
-creates an operation ([conformance](conformance.md#a-repository-advance-that-also-merges)). Once
-user changes stop and the system converges, no further messages are sent apart from polls.
+**Feedback.** A `SyncStep` preserves the operation universe by construction. Loading or
+advancing a repo can invoke jj's merge, an operation-creating environment action even
+when musubi calls it.
+The [native comparison](conformance.md#a-repository-advance-that-also-merges)
+checks the resulting graph against advance followed by merge. The stabilization proof
+rules out endless creation of merges under the conditions above. Polls and retries can
+continue indefinitely.
 
 ## Chunked blobs
 

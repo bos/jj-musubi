@@ -250,14 +250,17 @@ pub struct Envelope<T> {
 }
 
 impl<T: Serialize> Envelope<T> {
-    pub fn encode(body: T) -> anyhow::Result<Vec<u8>> {
-        let envelope = Self {
+    fn new(body: T) -> Self {
+        Self {
             protocol: PROTOCOL_VERSION,
             jj_lib: JJ_LIB_VERSION.to_owned(),
             release: RELEASE.to_owned(),
             body,
-        };
-        Ok(postcard::to_stdvec(&envelope)?)
+        }
+    }
+
+    pub fn encode(body: T) -> anyhow::Result<Vec<u8>> {
+        Ok(postcard::to_stdvec(&Self::new(body))?)
     }
 }
 
@@ -401,6 +404,37 @@ pub fn map_reply<O, A, P, B>(
     })
 }
 
+/// Chunk messages with the longest possible offsets and totals.
+#[cfg(any(test, kani))]
+fn chunk_messages(data: Vec<u8>) -> (HubRequest, HubReply) {
+    let put = HubRequest::PutChunk {
+        blob: BlobId([0xff; 32]),
+        total: u64::MAX,
+        offset: u64::MAX,
+        data: data.clone(),
+    };
+    let reply = HubReply::Chunk {
+        total: u64::MAX,
+        data,
+    };
+    (put, reply)
+}
+
+/// Postcard encodes serde_bytes as a varint length then raw bytes. Replace the empty
+/// vector's length with the actual length without allocating the data.
+#[cfg(any(test, kani))]
+#[allow(clippy::unwrap_used)]
+fn chunk_message_sizes(len: usize) -> [usize; 2] {
+    use postcard::experimental::serialized_size;
+
+    let (put, reply) = chunk_messages(Vec::new());
+    let extra = serialized_size(&len).unwrap() - serialized_size(&0usize).unwrap() + len;
+    [
+        serialized_size(&Envelope::new(put)).unwrap() + extra,
+        serialized_size(&Envelope::new(reply)).unwrap() + extra,
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -467,24 +501,21 @@ mod tests {
         assert!(!err.to_string().contains("incompatible"), "{err}");
     }
 
-    /// A whole chunk for the smallest messages a hub may take, at offsets as long as they
-    /// encode, fits in one, as does a reply carrying it.
+    /// Check Kani's size calculation against real bytes at the minimum payload and each
+    /// subsequent increase in the width of the chunk's length prefix.
     #[test]
     fn a_full_chunk_fits() {
-        let max_payload = *musubi_transport::stream::PLAUSIBLE_PAYLOADS.start();
-        let data = vec![0xff; chunk_size(max_payload)];
-        let put = HubRequest::PutChunk {
-            blob: BlobId::of_bytes(&data),
-            total: u64::MAX,
-            offset: u64::MAX,
-            data: data.clone(),
-        };
-        let reply = HubReply::Chunk {
-            total: u64::MAX,
-            data,
-        };
-        assert!(Envelope::encode(put).unwrap().len() <= max_payload);
-        assert!(Envelope::encode(reply).unwrap().len() <= max_payload);
+        let minimum = *musubi_transport::stream::PLAUSIBLE_PAYLOADS.start();
+        for limit in [minimum, (1 << 14) + 1024, (1 << 21) + 1024] {
+            let chunk = chunk_size(limit);
+            let (put, reply) = chunk_messages(vec![0xff; chunk]);
+            let sizes = [
+                Envelope::encode(put).unwrap().len(),
+                Envelope::encode(reply).unwrap().len(),
+            ];
+            assert_eq!(sizes, chunk_message_sizes(chunk));
+            assert!(sizes.into_iter().all(|size| size <= limit));
+        }
     }
 
     /// Any release reads the release that sent a message, whatever its protocol, so that a
@@ -505,15 +536,16 @@ mod proofs {
 
     use super::*;
 
-    /// Whatever messages a hub takes, a chunk leaves at least the room for its envelope that
-    /// it does for the smallest, where `tests::a_full_chunk_fits` shows that room is enough.
+    /// A full chunk fits even with the longest offsets, leaving at most 1 KiB unused.
     #[kani::proof]
+    #[kani::unwind(34)]
     fn a_chunk_leaves_room_for_the_envelope() {
         let max_payload: usize = kani::any();
         kani::assume(PLAUSIBLE_PAYLOADS.contains(&max_payload));
-        let smallest = *PLAUSIBLE_PAYLOADS.start();
         let chunk = chunk_size(max_payload);
-        assert!(chunk > 0);
-        assert!(max_payload - chunk >= smallest - chunk_size(smallest));
+        assert!(chunk > 0 && chunk >= max_payload / 2);
+        assert!(max_payload - chunk <= 1024);
+        let [put, reply] = chunk_message_sizes(chunk);
+        assert!(put <= max_payload && reply <= max_payload);
     }
 }

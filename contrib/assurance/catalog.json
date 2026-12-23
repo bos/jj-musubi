@@ -867,7 +867,7 @@
       "claim": "budget",
       "mechanism": "kani",
       "source": "crates/musubi-sync/src/wire.rs#a_chunk_leaves_room_for_the_envelope",
-      "detail": "The Kani harness proves the allowance bound; a unit example pins that it fits.",
+      "detail": "Kani checks both envelope sizes using Postcard sizing and the byte-vector length rule.",
       "needs": [],
       "provenance": "documented"
     },
@@ -876,7 +876,7 @@
       "claim": "budget",
       "mechanism": "unit",
       "source": "crates/musubi-sync/src/wire.rs#a_full_chunk_fits",
-      "detail": "A full chunk fits at the minimum payload limit.",
+      "detail": "Encoded bytes check the size calculation at the minimum limit and length boundaries.",
       "needs": [],
       "provenance": "documented"
     },

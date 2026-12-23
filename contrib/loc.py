@@ -56,7 +56,7 @@ def gated_items(source):
         if match.start() < covered_until:
             continue
         gate = re.sub(r"\s", "", match[1])
-        if gate == "kani":
+        if gate in ("kani", "any(test,kani)", "any(kani,test)"):
             group = "Proof/model"
         elif gate in ("test", "fuzzing", "any(test,fuzzing)", "any(fuzzing,test)") or gate.startswith(
             "all(test,"

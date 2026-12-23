@@ -68,6 +68,7 @@ pub struct NodeAdapter {
     /// Whether the saved raw base's objects are still here, checked once per round and
     /// base. `jj util gc` may remove them after an operation restore and abandonment.
     checked_base: RefCell<Option<(OpId, bool)>>,
+    history: HistoryChecks,
     /// The head this node pushed last, and that head once it learns that the hub took it,
     /// which `read_heads` requires to stay below the op heads as it does the base.
     pushed_path: PathBuf,
@@ -93,6 +94,7 @@ impl NodeAdapter {
         Ok(Self {
             base_path: musubi_dir.join("accepted_base"),
             checked_base: RefCell::new(None),
+            history: HistoryChecks::default(),
             pushed_path: musubi_dir.join("pushed"),
             accepted_push_path: musubi_dir.join(musubi_jj::node::ACCEPTED_PUSH),
             repo,
@@ -209,11 +211,7 @@ impl NodeAdapter {
     /// Notes that the hub took the head this node pushed last, if it is one of `accepted`, so
     /// that `read_heads` requires it below the op heads as it does the base.
     fn note_accepted(&mut self, accepted: &[OpId]) -> anyhow::Result<()> {
-        let pushed = match fs::read_to_string(&self.pushed_path) {
-            Ok(hex) => OpId::try_from_hex(hex.trim()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-            Err(err) => return Err(err.into()),
-        };
+        let pushed = read_optional_op(&self.pushed_path)?;
         if let Some(pushed) = pushed
             && accepted.contains(&pushed)
         {
@@ -239,29 +237,17 @@ impl NodeAdapter {
         self.repo.refuse_slashed_workspaces()?;
         self.repo.settle()?;
         let heads = op_ids(self.repo.canonical_heads()?);
-        let accepted_push = match fs::read_to_string(&self.accepted_push_path) {
-            Ok(hex) => OpId::try_from_hex(hex.trim()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-            Err(err) => return Err(err.into()),
-        };
+        let accepted_push = read_optional_op(&self.accepted_push_path)?;
         let store = self.repo.canonical_store();
-        for watched in [Some(self.read_base()?), accepted_push]
-            .into_iter()
-            .flatten()
-        {
-            // One the store lacks, as where the hub was made again, says nothing about the
-            // heads.
-            if watched == *self.root() || !store.has_operation(&canonical(&watched)) {
-                continue;
-            }
-            let mut reachable = false;
-            for head in &heads {
-                reachable = reachable || self.canonical_is_ancestor(&watched, head)?;
-            }
-            if !reachable {
-                return Err(NodeError::UnreachableHistory.into());
-            }
-        }
+        let base = self.read_base()?;
+        self.history.check(
+            &store.root_operation_id().0,
+            &heads,
+            &base,
+            accepted_push.as_ref(),
+            |op| store.has_operation(&canonical(op)),
+            |a, b| Ok(store.is_ancestor_of(&canonical(a), &canonical(b))?),
+        )?;
         Ok(heads)
     }
 
@@ -664,6 +650,68 @@ impl LocalRepo for NodeAdapter {
 
     fn learned(&mut self, head: &OpId) -> anyhow::Result<()> {
         self.note_accepted(std::slice::from_ref(head))
+    }
+}
+
+/// The last head known to contain each watched operation (base and accepted push).
+/// A positive ancestry fact over canonical ids never expires. A missing operation
+/// can arrive at any time, so never remember a negative answer.
+#[derive(Default)]
+struct HistoryChecks([Option<(OpId, OpId)>; 2]);
+
+impl HistoryChecks {
+    fn check(
+        &mut self,
+        root: &OpId,
+        heads: &[OpId],
+        base: &OpId,
+        pushed: Option<&OpId>,
+        present: impl Fn(&OpId) -> bool,
+        mut ancestor: impl FnMut(&OpId, &OpId) -> anyhow::Result<bool>,
+    ) -> anyhow::Result<()> {
+        let watched = std::iter::once(base).chain(pushed.filter(|op| *op != base));
+        let mut extension = None;
+        'watch: for (slot, op) in self.0.iter_mut().zip(watched) {
+            if op == root || heads.contains(op) {
+                continue;
+            }
+            let witness = slot
+                .as_ref()
+                .filter(|(known, _)| known == op)
+                .map(|(_, h)| h);
+            if witness.is_some_and(|h| heads.contains(h)) || !present(op) {
+                continue;
+            }
+            // On a fast-forward, walk just the new history. After an abandon
+            // the old head can be gone while the watched operation is still here.
+            for head in heads {
+                let extends = match witness {
+                    Some(old) => match &extension {
+                        Some((from, to, result)) if from == old && *to == head => *result,
+                        _ => {
+                            let result = ancestor(old, head)?;
+                            extension = Some((old.clone(), head, result));
+                            result
+                        }
+                    },
+                    None => false,
+                };
+                if extends || ancestor(op, head)? {
+                    *slot = Some((op.clone(), head.clone()));
+                    continue 'watch;
+                }
+            }
+            return Err(NodeError::UnreachableHistory.into());
+        }
+        Ok(())
+    }
+}
+
+fn read_optional_op(path: &Path) -> anyhow::Result<Option<OpId>> {
+    match fs::read_to_string(path) {
+        Ok(hex) => Ok(OpId::try_from_hex(hex.trim())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err.into()),
     }
 }
 

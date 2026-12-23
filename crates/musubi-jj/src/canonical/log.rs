@@ -408,9 +408,10 @@ impl Log {
     /// The index keeps generations of settled operations and parents of all others.
     /// So even with a gap in the log we need no operation reads. Finish each unsettled
     /// operation after its parents and keep its generation only for the caller's walk.
-    pub fn generation(
+    pub fn generation<'a>(
         &self,
         id: &OperationId,
+        tips: impl Iterator<Item = &'a OperationId>,
         provisional: &mut HashMap<OperationId, u64>,
     ) -> Result<u64, CanonicalError> {
         if id.as_bytes() == [0; ID_LEN] {
@@ -428,7 +429,11 @@ impl Log {
         if let Some(height) = index.ops.get(id).and_then(|entry| entry.generation) {
             return Ok(height);
         }
-        let mut stack = vec![(id, false)];
+        // The first gap fixes every gap reachable from either side at this instant.
+        // Settled generations are immutable. Mixing provisional generations from one
+        // scan with newer ones from another can put a shared parent above its child.
+        let mut stack: Vec<_> = tips.map(|tip| (tip, false)).collect();
+        stack.push((id, false));
         while let Some((op, expanded)) = stack.pop() {
             if provisional.contains_key(op) {
                 continue;

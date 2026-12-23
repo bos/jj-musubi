@@ -4,8 +4,6 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
-#[cfg(test)]
-use std::sync::PoisonError;
 
 use jj_lib::content_hash::blake2b_hash;
 use jj_lib::object_id::ObjectId as _;
@@ -340,14 +338,7 @@ impl CanonicalStore {
             stored[*at] = Some(parents?);
         }
         #[cfg(test)]
-        if let Some(meanwhile) = self
-            .meanwhile
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
-            meanwhile();
-        }
+        self.interleave();
         self.shared
             .log
             .append(|appender| {

@@ -116,8 +116,7 @@ fn io_err(path: &Path) -> impl FnOnce(io::Error) -> CanonicalError + '_ {
 
 pub struct CanonicalStore {
     shared: Arc<Shared>,
-    /// In tests, what another process does between an import's checking a batch and its
-    /// appending it.
+    /// In tests, what another process does during a walk or import.
     #[cfg(test)]
     meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -340,6 +339,13 @@ impl CanonicalStore {
             #[cfg(test)]
             meanwhile: Mutex::new(None),
         })
+    }
+
+    #[cfg(test)]
+    fn interleave(&self) {
+        if let Some(run) = self.meanwhile.lock().expect("test hook").take() {
+            run();
+        }
     }
 
     /// The closest common ancestors of two sets of stored operations, as jj computes them
@@ -723,13 +729,20 @@ impl CanonicalStore {
     /// The root and missing operations have generation zero. Any other operation has
     /// one more than its largest parent's generation.
     pub fn generation(&self, id: &CanonicalOp) -> Result<u64, CanonicalError> {
-        self.generations()(id)
+        self.generations([id].into_iter())(id)
     }
 
     /// Share provisional generations within one walk. Another can see more parents.
-    fn generations(&self) -> impl FnMut(&CanonicalOp) -> Result<u64, CanonicalError> {
+    fn generations<'a>(
+        &self,
+        tips: impl Iterator<Item = &'a CanonicalOp> + Clone,
+    ) -> impl FnMut(&CanonicalOp) -> Result<u64, CanonicalError> {
         let mut provisional = HashMap::new();
-        move |id| self.shared.log.generation(&id.0, &mut provisional)
+        move |id| {
+            self.shared
+                .log
+                .generation(&id.0, tips.clone().map(|tip| &tip.0), &mut provisional)
+        }
     }
 
     /// Whether `ancestor` is in `anc*(op)`, both stored. Operations whose generation is no
@@ -743,7 +756,7 @@ impl CanonicalStore {
         if ancestor == op {
             return Ok(true);
         }
-        let mut generation = self.generations();
+        let mut generation = self.generations([ancestor, op].into_iter());
         let target = generation(ancestor)?;
         let mut seen = HashSet::new();
         let mut stack = vec![op.clone()];
@@ -800,18 +813,16 @@ impl CanonicalStore {
         if heads.is_empty() || heads == bases {
             return Ok(vec![]);
         }
-        if bases.is_empty() {
+        if bases.is_empty() || bases == std::slice::from_ref(self.root_operation_id()) {
             return self.ancestors_until(heads, |_| false);
         }
-        let mut generation = self.generations();
+        let mut generation = self.generations(heads.iter().chain(bases));
         let ([head], [base]) = (heads, bases) else {
             return self.walk_difference(heads, bases, generation);
         };
         let floor = generation(base)?;
-        if floor == 0 {
-            // Neither the root nor an absent base excludes any stored operation.
-            return self.ancestors_until(heads, |_| false);
-        }
+        #[cfg(test)]
+        self.interleave();
 
         // Every operation above the base's generation is ours to return. Peel off a
         // single-parent chain so a push adding just that chain needs no queue or set.
@@ -1451,7 +1462,7 @@ mod tests {
                     store
                         .shared
                         .log
-                        .generation(&id.0, &mut provisional)
+                        .generation(&id.0, ops.iter().map(|tip| &tip.0), &mut provisional)
                         .unwrap(),
                     height
                 );
@@ -1487,6 +1498,36 @@ mod tests {
         }
         check(&reader, &graph);
         check(&CanonicalStore::open(&path, commit(0)).unwrap(), &graph);
+    }
+
+    /// If one walk gives the base its generation before its parent arrives but the
+    /// head its generation after, a shared parent can look newer than the base.
+    #[test]
+    fn a_parent_arriving_during_a_walk_stays_shared() {
+        for parent_is_base in [false, true] {
+            let dir = musubi_testutil::tempdir();
+            let store = CanonicalStore::open(dir.path(), commit(0)).unwrap();
+            let other = CanonicalStore::open(dir.path(), commit(0)).unwrap();
+            let view = store.write_view(&view_with_heads(1)).unwrap();
+            let parent = operation(store.root_operation_id(), view.clone());
+            let mut child = operation(&CanonicalStore::operation_id(&parent), view);
+            let base = if parent_is_base {
+                CanonicalStore::operation_id(&parent)
+            } else {
+                store.write_operation(&child).unwrap()
+            };
+            child.metadata.description = "other child".into();
+            let head = store.write_operation(&child).unwrap();
+            assert_eq!(store.generation(&head).unwrap(), 1);
+            *store.meanwhile.lock().unwrap() = Some(Box::new(move || {
+                other.write_operation(&parent).unwrap();
+            }));
+            let heads = [head];
+            let bases = [base];
+            assert_eq!(store.ancestors_excluding(&heads, &bases).unwrap(), heads);
+            assert_eq!(store.generation(&heads[0]).unwrap(), 2);
+            assert_eq!(store.ancestors_excluding(&heads, &bases).unwrap(), heads);
+        }
     }
 
     /// A delta made against bytes of its base other than the store's normal form, which a

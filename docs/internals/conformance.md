@@ -327,7 +327,10 @@ membership, exact traversal order and generations against the generated edges. A
 may neither read an operation twice nor expand it twice to compute provisional generations.
 It checks partway through an out-of-order import, after filling the holes and after reopening.
 The index supplies the parents of unsettled operations, so provisional generations need no
-operation reads and live for one walk.
+operation reads and live for one walk. `a_parent_arriving_during_a_walk_stays_shared`
+appends a missing parent through another store after checking the base generation. Whether
+the base is that parent or another child, both walks must exclude the parent. Only the next
+walk sees the new generations.
 
 `transfer::closure_reads_each_operation_and_view_once` checks a merge and its two parents
 above a 32-operation accepted prefix. The log sees four operation requests (the three new

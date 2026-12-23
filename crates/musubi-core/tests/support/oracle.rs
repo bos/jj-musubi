@@ -73,14 +73,25 @@ impl Oracle {
         }
     }
 
-    /// Calls `f` with this thread's oracle, which it keeps for the next caller, as for
-    /// [`Oracle::kept`]. Only for requests that leave the oracle as they found it, such as
-    /// `names` or `attempts`, or that start by resetting it.
-    pub fn with<R>(f: impl FnOnce(&mut Self) -> R) -> R {
+    /// Run a self-contained model request on this thread's oracle. Protocol
+    /// sessions instead own the oracle from reset through the last step.
+    pub fn query(request: &Value) -> Value {
         let mut oracle = Self::kept();
-        let result = f(&mut oracle);
+        let reply = oracle.call(request);
+        assert_eq!(reply["ok"], true, "the oracle refused {request}: {reply}");
         oracle.keep();
-        result
+        reply
+    }
+
+    /// Check the shape before zipping the reply with the observations. A
+    /// shorter trace would otherwise silently skip the remaining checks.
+    pub fn rows(request: &Value, field: &str, count: usize) -> Vec<Value> {
+        let mut reply = Self::query(request);
+        let Value::Array(rows) = reply[field].take() else {
+            panic!("expected an array of {field} for {request}");
+        };
+        assert_eq!(rows.len(), count, "wrong number of {field} for {request}");
+        rows
     }
 
     /// The oracle this thread's last caller gave back with [`Oracle::keep`], or else a new
@@ -96,7 +107,7 @@ impl Oracle {
     }
 
     /// Sends one request, and returns the reply.
-    pub fn call(&mut self, request: &Value) -> Value {
+    fn call(&mut self, request: &Value) -> Value {
         writeln!(self.stdin, "{request}").unwrap();
         self.stdin.flush().unwrap();
         let mut line = String::new();

@@ -350,7 +350,7 @@ fn assert_shows_jj_merge(
         "heads": read.iter().map(|id| numbers[id]).collect::<Vec<_>>(),
         "realization": numbers[&realized.0],
     });
-    let reply = Oracle::with(|oracle| oracle.call(&request));
+    let reply = Oracle::query(&request);
     let ops = |key: &str| -> Vec<OperationId> {
         let numbers = reply[key].as_array().unwrap_or_else(|| panic!("{reply}"));
         numbers

@@ -28,7 +28,6 @@ struct HistoryTest {
     _env: TestEnv,
     repo: Arc<ReadonlyRepo>,
     entries: Vec<Entry>,
-    oracle: Oracle,
 }
 
 impl HistoryTest {
@@ -71,7 +70,6 @@ impl HistoryTest {
                 _env: env,
                 repo,
                 entries: vec![root],
-                oracle: Oracle::spawn(),
             },
             commits,
         )
@@ -124,7 +122,7 @@ impl HistoryTest {
         index
     }
 
-    fn check(&mut self, head: usize) -> Option<RefTarget> {
+    fn check(&self, head: usize) -> Option<RefTarget> {
         let mut commits: Vec<_> = self
             .entries
             .iter()
@@ -188,11 +186,10 @@ impl HistoryTest {
                 json!({"target": i, "candidates": candidates})
             })
             .collect();
-        let reply = self.oracle.call(&json!({
+        let reply = Oracle::query(&json!({
             "op": "expected", "nodes": nodes, "resolved": resolved, "sides": sides,
             "head": head,
         }));
-        assert_eq!(reply["ok"], true, "oracle refused history: {reply}");
         let model = match &reply["value"] {
             Value::Null => None,
             value => Some(targets[value.as_u64().unwrap() as usize].clone()),

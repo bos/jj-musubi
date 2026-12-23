@@ -162,14 +162,14 @@ fn name(standing: Standing) -> &'static str {
 #[test]
 fn decisions_conformance() {
     let cases = cases();
-    let mut oracle = Oracle::spawn();
-    let reply = oracle.call(&json!({
-        "op": "copies",
-        "cases": cases.iter().map(request).collect::<Vec<_>>(),
-    }));
-    assert_eq!(reply["ok"], true, "the oracle refused the cases: {reply}");
-    let modelled = reply["copies"].as_array().unwrap();
-    assert_eq!(modelled.len(), cases.len());
+    let modelled = Oracle::rows(
+        &json!({
+            "op": "copies",
+            "cases": cases.iter().map(request).collect::<Vec<_>>(),
+        }),
+        "copies",
+        cases.len(),
+    );
     let mut differ = vec![];
     for (case, modelled) in cases.iter().zip(modelled) {
         let found = found(case);

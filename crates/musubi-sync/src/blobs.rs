@@ -476,19 +476,26 @@ mod tests {
             ),
         ];
         let ages = [RENEW_AFTER - minute, RENEW_AFTER + minute];
-        let mut oracle = Oracle::spawn();
-        let reply = oracle.call(&serde_json::json!({
-            "op": "refresh",
-            "renew": RENEW_AFTER.as_secs(),
-            "ages": ages.map(|age| age.as_secs()),
-        }));
-        assert_eq!(reply["ok"], true, "{reply}");
+        let renewed_ages = Oracle::rows(
+            &serde_json::json!({
+                "op": "refresh",
+                "renew": RENEW_AFTER.as_secs(),
+                "ages": ages.map(|age| age.as_secs()),
+            }),
+            "ages",
+            ages.len(),
+        );
         for (touch, path, take, renews) in &touches {
-            for (age, model) in ages.iter().zip(reply["ages"].as_array().unwrap()) {
+            for (age, model) in ages.iter().zip(&renewed_ages) {
                 set_age(path, *age);
                 take();
                 let renewed = age_of(path) < minute;
-                assert_eq!(renewed, *renews && model == 0, "{touch}, {age:?} old");
+                if *renews {
+                    let observed = if renewed { 0 } else { age.as_secs() };
+                    assert_eq!(model, observed, "{touch}, {age:?} old");
+                } else {
+                    assert!(!renewed, "{touch}, {age:?} old");
+                }
             }
         }
     }
@@ -533,15 +540,17 @@ mod tests {
     /// The prefix receiver's steps, `receive` among them, as `formal/Musubi/Chunks.lean`
     /// takes them from `initP`, through the oracle: after each, its reply, its prefix, and
     /// whether it has stored the blob.
-    fn modelled(oracle: &mut Oracle, blob: &[u8], taken: &[Taken]) -> Vec<serde_json::Value> {
+    fn modelled(blob: &[u8], taken: &[Taken]) -> Vec<serde_json::Value> {
         let steps: Vec<&serde_json::Value> = taken.iter().map(|taken| &taken.step).collect();
-        let reply = oracle.call(&serde_json::json!({
-            "op": "chunks",
-            "blob": blob,
-            "steps": steps,
-        }));
-        assert_eq!(reply["ok"], true, "the oracle refused the steps: {reply}");
-        reply["steps"].as_array().unwrap().clone()
+        Oracle::rows(
+            &serde_json::json!({
+                "op": "chunks",
+                "blob": blob,
+                "steps": steps,
+            }),
+            "steps",
+            taken.len(),
+        )
     }
 
     /// Makes a file older than any sweep's cutoff here, if it exists.
@@ -650,8 +659,7 @@ mod tests {
                 Received::Prefix(have) => told = usize::try_from(have).unwrap(),
             }
         }
-        // Chunks requests leave the oracle as they found it.
-        let modelled = Oracle::with(|oracle| modelled(oracle, &blob, &taken));
+        let modelled = modelled(&blob, &taken);
         for (at, (taken, model)) in taken.iter().zip(&modelled).enumerate() {
             let received = taken.received.map(|received| match received {
                 Received::Prefix(have) => serde_json::json!(have),

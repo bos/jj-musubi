@@ -102,9 +102,9 @@ sync once pushed CI's daemon tests there past their timeout. A test that drives 
   three times a hop for an empty pack. Skip building and importing an empty pack.
 - Keep a long-lived helper across cases. The conformance test's Lean oracle (the executable
   model it checks each step against, [conformance.md](conformance.md)) takes 29 ms to start.
-  A case that passes hands its oracle to the next; one that fails drops it, since its state is
-  then unknown. `Oracle::with` does this for a test whose requests leave the oracle as they
-  found it.
+  Protocol cases return the oracle on success and reset it before reuse. For requests that
+  leave the oracle unchanged, use `Oracle::query` or `Oracle::rows` to reuse one process per
+  test thread.
 
 ## Don't compute what nothing checks
 

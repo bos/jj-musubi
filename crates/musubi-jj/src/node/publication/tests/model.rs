@@ -85,22 +85,21 @@ impl ModelCleanup {
             "heads": [1], "view": self.labels.ids(&view_roots(&current)),
             "context": context(node, &heads[0]), "operations": operations,
         });
-        let mut oracle = Oracle::spawn();
         assert_eq!(
             request["context"], request["actual"]["context"],
             "native context differs after application"
         );
         assert_eq!(
-            oracle.call(&request)["applies"],
+            Oracle::query(&request)["applies"],
             true,
             "native prepared effects must pass the model gate"
         );
         let mut changed_context = request.clone();
         changed_context["actual"]["context"] = json!([999]);
-        assert_eq!(oracle.call(&changed_context)["applies"], false);
+        assert_eq!(Oracle::query(&changed_context)["applies"], false);
         let mut changed_content = request;
         changed_content["actual"]["operations"] = json!([]);
-        assert_eq!(oracle.call(&changed_content)["applies"], false);
+        assert_eq!(Oracle::query(&changed_content)["applies"], false);
 
         // Decode physical native images back to distinct source labels; shared boundary
         // parents retain their own labels, rather than all collapsing to root 0.
@@ -515,9 +514,7 @@ pub(super) fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCl
     let history = History::observe(node, selected);
     let actual = report(node);
     let request = history.request(&actual);
-    let mut oracle = Oracle::spawn();
-    let mut reply = oracle.call(&request);
-    assert_eq!(reply["ok"], true, "{reply}");
+    let mut reply = Oracle::query(&request);
     assert_eq!(reply["fileCount"], actual.files.len());
     assert_eq!(reply["bytes"], actual.bytes);
     assert_eq!(reply["fits"], !actual.held());
@@ -537,12 +534,12 @@ pub(super) fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCl
     let mut approved = request.clone();
     approved["approval"] =
         json!({"identity":actual.token.as_bytes(), "extra":reply["files"], "bytes":reply["bytes"]});
-    assert_eq!(oracle.call(&approved)["maySend"], true);
+    assert_eq!(Oracle::query(&approved)["maySend"], true);
     approved["approval"]["identity"] = json!([999]);
-    assert_eq!(oracle.call(&approved)["maySend"], !actual.held());
+    assert_eq!(Oracle::query(&approved)["maySend"], !actual.held());
     let mut stale = request.clone();
     stale["expectedHeads"] = json!([history.labels.canonical.len()]);
-    assert_eq!(oracle.call(&stale)["applies"], false);
+    assert_eq!(Oracle::query(&stale)["applies"], false);
     let content = history.decode_files(&reply["afterFiles"]);
     if !selected.is_empty() {
         let after = node

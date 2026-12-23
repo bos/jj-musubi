@@ -68,12 +68,11 @@ pub(crate) fn after(write: Write) {
 
 #[test]
 fn detach_and_rejoin_conform_at_write_boundaries() {
-    let reply = Oracle::spawn().call(&json!({
+    let reply = Oracle::query(&json!({
         "op": "copy-detach",
         "old": {"key": 0, "hive": 0, "cid": 0},
         "fresh": {"key": 1, "hive": 0, "cid": 0},
     }));
-    assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["leave"].as_array().unwrap().len(), LEAVE.len() + 1);
     assert_eq!(reply["join"].as_array().unwrap().len(), JOIN.len() + 1);
     assert_eq!(reply["fresh"].as_array().unwrap().len(), FRESH.len() + 1);

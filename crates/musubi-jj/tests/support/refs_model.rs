@@ -150,10 +150,7 @@ impl RefsModel {
             "terms": conflicts,
             "merges": merges,
         });
-        // The model's requests leave the oracle as they found it.
-        let reply = Oracle::with(|oracle| oracle.call(&request));
-        assert_eq!(reply["ok"], true, "the oracle refused {function}: {reply}");
-        reply
+        Oracle::query(&request)
     }
 
     fn slot_reply(&mut self, function: &str, slots: &[(&str, &Slot)]) -> Slot {

@@ -5,7 +5,6 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 
@@ -34,10 +33,6 @@ struct Op {
     name: Option<u64>,
     forgets: BTreeSet<u64>,
 }
-
-/// What a copy present at an operation is: its latest work that no forget saw, and the name it
-/// last recorded.
-type Copy = (BTreeSet<usize>, Option<u64>);
 
 /// Drawn as one value, so a failure prints the history once, as the operations it has.
 #[hegel::composite]
@@ -75,7 +70,7 @@ fn history(tc: &TestCase) -> Vec<Op> {
 
 /// Each operation's copies, as `Presence::merge` and `Presence::apply` compute them from the
 /// parents'.
-fn computed(ops: &[Op]) -> Vec<BTreeMap<u64, Copy>> {
+fn computed(ops: &[Op]) -> Vec<Presence<usize>> {
     let is_ancestor = |a: &usize, b: &usize| -> Result<bool, Infallible> {
         let mut stack = vec![*b];
         while let Some(x) = stack.pop() {
@@ -103,58 +98,37 @@ fn computed(ops: &[Op]) -> Vec<BTreeMap<u64, Copy>> {
         presences.push(presence);
     }
     presences
-        .iter()
-        .map(|presence| {
-            presence
-                .copies()
-                .map(|k| {
-                    let copy = (
-                        presence.latest(k).unwrap().clone(),
-                        presence.recorded_name(k).map(|n| n.parse().unwrap()),
-                    );
-                    (k.parse().unwrap(), copy)
-                })
-                .collect()
-        })
-        .collect()
-}
-
-/// The model's answer for the same history.
-fn modelled(oracle: &mut Oracle, ops: &[Op]) -> Vec<BTreeMap<u64, Copy>> {
-    let ops: Vec<Value> = ops
-        .iter()
-        .map(|op| {
-            json!({"parents": op.parents, "work": op.work, "forgets": op.forgets, "name": op.name})
-        })
-        .collect();
-    let reply = oracle.call(&json!({"op": "presence", "ops": ops}));
-    assert_eq!(reply["ok"], true, "the oracle refused the history: {reply}");
-    reply["presence"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|at| {
-            at.as_array()
-                .unwrap()
-                .iter()
-                .map(|entry| {
-                    let latest = entry["latest"].as_array().unwrap();
-                    let latest = latest.iter().map(|c| c.as_u64().unwrap() as usize);
-                    let copy = (latest.collect(), entry["name"].as_u64());
-                    (entry["copy"].as_u64().unwrap(), copy)
-                })
-                .collect()
-        })
-        .collect()
 }
 
 #[hegel::test(profile = "presence")]
 fn conformance(tc: TestCase) {
     let ops = tc.draw(history());
     let computed = computed(&ops);
-    // Presence requests leave the oracle as they found it.
-    let modelled = Oracle::with(|oracle| modelled(oracle, &ops));
-    for (x, (computed, modelled)) in computed.iter().zip(&modelled).enumerate() {
-        assert_eq!(computed, modelled, "at operation {x}");
+    let ops: Vec<Value> = ops
+        .iter()
+        .map(|op| {
+            json!({"parents": op.parents, "work": op.work, "forgets": op.forgets, "name": op.name})
+        })
+        .collect();
+    let rows = Oracle::rows(
+        &json!({"op": "presence", "ops": ops}),
+        "presence",
+        ops.len(),
+    );
+    // Both sides enumerate copies and latest work in order. Compare the complete
+    // rows so a missing name or a duplicate copy cannot disappear in decoding.
+    assert_eq!(computed.len(), rows.len());
+    for (x, (presence, row)) in computed.iter().zip(rows).enumerate() {
+        let copies: Vec<_> = presence
+            .copies()
+            .map(|key| {
+                json!({
+                    "copy": key.parse::<u64>().unwrap(),
+                    "latest": presence.latest(key).unwrap(),
+                    "name": presence.recorded_name(key).map(|name| name.parse::<u64>().unwrap()),
+                })
+            })
+            .collect();
+        assert_eq!(Value::Array(copies), row, "at operation {x}");
     }
 }

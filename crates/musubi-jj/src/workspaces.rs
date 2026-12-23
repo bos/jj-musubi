@@ -421,12 +421,7 @@ mod tests {
                 .map(|(machine, workspace)| serde_json::json!({"machine": machine, "workspace": workspace}))
                 .collect::<Vec<_>>(),
         });
-        // Names requests leave the oracle as they found it.
-        let reply = Oracle::with(|oracle| oracle.call(&request));
-        assert_eq!(
-            reply["ok"], true,
-            "the oracle refused the machines: {reply}"
-        );
+        let reply = Oracle::query(&request);
         let shown: Vec<serde_json::Value> = machines
             .keys()
             .map(|machine| serde_json::json!(names[machine]))

@@ -1229,7 +1229,7 @@ mod tests {
                 "next": next,
             })
         });
-        let reply = Oracle::with(|oracle| oracle.call(&json!({"op": "firstSync"})));
+        let reply = Oracle::query(&json!({"op": "firstSync"}));
         assert_eq!(reply, json!({"ok": true, "stages": rows}));
     }
 

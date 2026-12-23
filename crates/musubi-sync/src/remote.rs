@@ -1306,10 +1306,8 @@ mod tests {
             "sender": if upload { "upload" } else { "download" },
             "steps": steps,
         });
-        // Attempts requests leave the oracle as they found it.
-        let reply = Oracle::with(|oracle| oracle.call(&request));
-        assert_eq!(reply["ok"], true, "the oracle refused the steps: {reply}");
-        let modelled = reply["steps"].as_array().unwrap();
+        assert_eq!(windows.len(), steps.len());
+        let modelled = Oracle::rows(&request, "steps", steps.len());
         // How many chunks a window has, which the model leaves to the sender, and how many
         // windows in a row have all come back.
         let (mut size, mut full) = (WINDOW, 0);

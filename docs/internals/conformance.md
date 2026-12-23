@@ -502,7 +502,9 @@ upgrade command. The CLI test covers the public entry point and actual daemon re
 ## Wire format
 
 The oracle reads one JSON object per line on stdin and writes one per line on stdout. Every
-request gets exactly one reply.
+request gets exactly one reply. The protocol tests keep a session through a trace. Independent
+requests share a process through `Oracle::query`. For a sequence of observations, `Oracle::rows`
+checks the reply length before the test compares corresponding entries.
 
 ### Requests
 

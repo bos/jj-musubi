@@ -86,7 +86,7 @@ fn named_selections(
     candidates: Vec<(String, BTreeSet<CommitId>)>,
 ) -> Option<BTreeSet<CommitId>> {
     let mut selected = BTreeSet::new();
-    while !names.is_empty() {
+    loop {
         let (name, roots) = candidates
             .iter()
             .filter(|(name, _)| {
@@ -97,12 +97,12 @@ fn named_selections(
             })
             .max_by_key(|(name, _)| name.len())?;
         selected.extend(roots.iter().cloned());
-        names = &names[name.len()..];
-        if let Some(rest) = names.strip_prefix(", ") {
-            names = rest;
+        let rest = &names[name.len()..];
+        if rest.is_empty() {
+            return Some(selected);
         }
+        names = rest.strip_prefix(", ")?;
     }
-    Some(selected)
 }
 
 /// Decode the pinned jj CLI's argument rendering (not POSIX shell quoting).
@@ -413,9 +413,11 @@ impl<'a> Intent<'a> {
             return Ok((BTreeSet::new(), false));
         }
         let mut roots = self.recorded_outputs(op, view)?;
-        let (selected, known) = self.selections(op, view)?;
+        let Some(selected) = Self::selections(op, view) else {
+            return Ok((roots, false));
+        };
         roots.extend(selected);
-        Ok((roots, known))
+        Ok((roots, true))
     }
 
     /// Before stripping private Git refs, establish that every possible selected target is
@@ -453,13 +455,9 @@ impl<'a> Intent<'a> {
         Ok(complete.then_some(roots))
     }
 
-    /// The pinned jj CLI records full selected commit ids in these command descriptions.
-    /// Native fixtures pin those forms; unknown records remain conservative.
-    pub(super) fn selections(
-        &self,
-        op: &Operation,
-        view: &View,
-    ) -> Result<(BTreeSet<CommitId>, bool), NodeError> {
+    /// Existing versions the recorded command explicitly chose. Unknown records
+    /// block cleanup, including a selection we can decode only in part.
+    pub(super) fn selections(op: &Operation, view: &View) -> Option<BTreeSet<CommitId>> {
         let description = op.metadata.description.as_str();
         let selected = if let Some(id) = description.strip_prefix("edit commit ") {
             Some((id, true))
@@ -486,7 +484,7 @@ impl<'a> Intent<'a> {
                         .any(|(_, previous)| previous.contains(&id))
                 })
             {
-                return Ok((BTreeSet::new(), true));
+                return Some(BTreeSet::new());
             }
             let id = CommitId::try_from_hex(text).filter(|id| {
                 if edit {
@@ -495,10 +493,7 @@ impl<'a> Intent<'a> {
                     reference_roots(view).contains(id)
                 }
             });
-            return Ok(match id {
-                Some(id) => (BTreeSet::from([id]), true),
-                None => (BTreeSet::new(), false),
-            });
+            return id.map(|id| BTreeSet::from([id]));
         }
         if let Some(names) = description.strip_prefix("fetch from git remote(s) ") {
             let candidates = view
@@ -514,8 +509,7 @@ impl<'a> Intent<'a> {
                     (name.as_symbol().to_string(), roots)
                 })
                 .collect();
-            return Ok(named_selections(names, candidates)
-                .map_or_else(|| (BTreeSet::new(), false), |roots| (roots, true)));
+            return named_selections(names, candidates);
         }
         if description == "fetch from git remote into empty repo" {
             let roots = view
@@ -524,17 +518,17 @@ impl<'a> Intent<'a> {
                 .flat_map(|remote| remote.bookmarks.values().chain(remote.tags.values()))
                 .flat_map(|reference| reference.target.iter().flatten().cloned())
                 .collect();
-            return Ok((roots, true));
+            return Some(roots);
         }
         if ["import git head", "import git refs"].contains(&description) {
             // A complete native import freezes its output roots before private refs
             // disappear. Without that evidence, existing selected targets are uncertain.
-            return Ok((BTreeSet::new(), false));
+            return None;
         }
         if description == "export git refs" {
             // jj also retries failed automatic exports under this description. It is
             // not evidence that the user selected its unchanged bookmark targets.
-            return Ok((BTreeSet::new(), false));
+            return None;
         }
         for (prefix, tags) in [
             ("track remote bookmark ", false),
@@ -554,8 +548,7 @@ impl<'a> Intent<'a> {
                         })
                     })
                     .collect();
-                return Ok(named_selections(names, candidates)
-                    .map_or_else(|| (BTreeSet::new(), false), |roots| (roots, true)));
+                return named_selections(names, candidates);
             }
         }
         let writes_known = op.commit_predecessors.is_some()
@@ -618,7 +611,7 @@ impl<'a> Intent<'a> {
         .iter()
         .any(|prefix| description.starts_with(prefix));
         let root = op.parents.is_empty() && description.is_empty();
-        Ok((BTreeSet::new(), writes_known || names_only || root))
+        (writes_known || names_only || root).then(BTreeSet::new)
     }
 
     fn recorded_outputs(

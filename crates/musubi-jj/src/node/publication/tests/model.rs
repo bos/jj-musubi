@@ -196,14 +196,13 @@ impl ObservedOp {
                 || automatic_git_bookkeeping(op)
                 || (op.metadata.description.starts_with("musubi:") && !checkpoint));
         let frozen = retained_publication_intent(op).unwrap();
-        let intent = Intent::new(node);
         let selections = if initial {
-            intent.initial_intentional(id).unwrap()
+            Intent::new(node).initial_intentional(id).unwrap()
         } else if checkpoint {
             BTreeSet::new()
         } else {
             let view = view.store_view();
-            let mut selected = intent.selections(op, view).unwrap().0;
+            let mut selected = Intent::selections(op, view).unwrap_or_default();
             for (commit, previous) in op.commit_predecessors.iter().flatten() {
                 if previous.is_empty() && view.wc_commit_ids.values().any(|wc| wc == commit) {
                     let tip = node.loader.store().get_commit(commit).unwrap();

@@ -1326,11 +1326,8 @@ fn unrecognized_command_records_require_approval_and_cannot_be_pruned() {
     repo.jj(&["status"]);
     let head = node.local_heads().unwrap()[0].clone();
     let native = node.repo_at(&head).unwrap();
-    native
-        .start_transaction()
-        .commit("custom command selects existing history")
-        .block_on()
-        .unwrap();
+    // An empty description on a non-root operation supplies no evidence of intent.
+    native.start_transaction().commit("").block_on().unwrap();
     fs::remove_file(repo.path().join("provisional")).unwrap();
     repo.jj(&["status"]);
     let outgoing = report(&mut node);
@@ -1709,4 +1706,61 @@ fn automatic_git_import_rebases_do_not_approve_snapshot_contents() {
     );
     assert!(!outgoing.cleanup_available);
     compare_model(&mut node, &[]);
+}
+
+/// Lean takes these selections as input. Use the senders' commit IDs as the answer.
+#[test]
+fn fetch_and_tracking_select_only_the_named_remote_targets() {
+    let env = TestEnv::new();
+    let repo = env.init_repo("receiver");
+    let node = start(&repo);
+    let [(other, other_tag), (one, one_tag), (two, two_tag)] =
+        ["other", "one", "two"].map(|name| {
+            let sender = env.init_repo(name);
+            sender.write_file(name, name);
+            sender.jj(&["commit", "-m", name]);
+            sender.jj(&["tag", "set", r#""v,1""#, "-r", "@-"]);
+            sender.jj(&["new", "-m", "tip"]);
+            sender.jj(&["bookmark", "create", "main", "-r", "@-"]);
+            repo.jj(&[
+                "git",
+                "remote",
+                "add",
+                name,
+                sender.path().to_str().unwrap(),
+            ]);
+            let id = |rev| CommitId::try_from_hex(commit_id(&sender, rev).trim()).unwrap();
+            (id("@-"), id("@--"))
+        });
+    let check = |command: &[&str], expected: BTreeSet<CommitId>| {
+        repo.jj(command);
+        let native = node.repo_at(&node.local_heads().unwrap()[0]).unwrap();
+        let mut op = native.operation().store_operation().clone();
+        let view = native.view().store_view();
+        assert_eq!(
+            Intent::selections(&op, view),
+            Some(expected),
+            "{}",
+            op.metadata.description
+        );
+        op.metadata.description.push_str(", ");
+        assert_eq!(Intent::selections(&op, view), None);
+        op.metadata.description.push_str("unknown");
+        assert_eq!(Intent::selections(&op, view), None);
+    };
+    repo.jj(&["git", "fetch", "--remote", "other"]);
+    check(
+        &["git", "fetch", "--remote", "one", "--remote", "two"],
+        BTreeSet::from([one.clone(), two, one_tag, two_tag.clone()]),
+    );
+    check(
+        &["bookmark", "track", "main@other", "main@one"],
+        BTreeSet::from([other, one]),
+    );
+    let tags = [r#""v,1"@other"#, r#""v,1"@two"#];
+    repo.jj(&["tag", "untrack", tags[0], tags[1]]);
+    check(
+        &["tag", "track", tags[0], tags[1]],
+        BTreeSet::from([other_tag, two_tag]),
+    );
 }

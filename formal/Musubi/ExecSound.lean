@@ -804,6 +804,12 @@ theorem multiE_eq (n : Nat) : es.multiE n = mMulti (abs es) n := by
   apply ite_bool
   simp [abs, ENode.abs, setP]
 
+theorem measureTailE_eq {N : Nat} (hlt : ParLt es.parF) :
+    es.measureTailE N = measureTail N (abs es) := by
+  unfold EState.measureTailE measureTail
+  rw [sumN_congr (fun n _ => missE_eq hlt n), sumN_congr (fun n _ => advE_eq hlt n),
+    sumN_congr (fun n _ => multiE_eq n)]
+
 /-- The executable measure is the measure of `Liveness.lean`. -/
 theorem measureE_eq {N : Nat} (hok : es.parOK = true) : es.measureE N = measure N (abs es) := by
   have hlt := parOK_parLt hok
@@ -812,8 +818,7 @@ theorem measureE_eq {N : Nat} (hok : es.parOK = true) : es.measureE N = measure 
     apply cnt_cntE
     intro n _
     simp [dirty, EState.dirtyE, abs, ENode.abs, setP, ancB_eq_false hlt]
-  rw [e1, sumN_congr (fun n _ => missE_eq hlt n), sumN_congr (fun n _ => advE_eq hlt n),
-    sumN_congr (fun n _ => multiE_eq n)]
+  rw [e1, measureTailE_eq hlt]
   rfl
 
 /-- The executable convergence check is `Converged`. -/
@@ -875,8 +880,7 @@ theorem rmeasureE_eq {N : Nat} (hok : es.parOK = true) :
     intro n _
     unfold mStaleR EState.staleRE
     exact ite_bool (consistentE_iff n).symm
-  rw [e1, e2, e3, sumN_congr (fun n _ => missE_eq hlt n), sumN_congr (fun n _ => advE_eq hlt n),
-    sumN_congr (fun n _ => multiE_eq n)]
+  rw [e1, e2, e3, measureTailE_eq hlt]
 
 /-- What a policy `Push` uploads, `upOps`. -/
 theorem mem_upOpsL (hlt : ParLt es.parF) {n h y : Nat} :

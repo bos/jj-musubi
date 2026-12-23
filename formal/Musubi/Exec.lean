@@ -603,9 +603,13 @@ def advE (es : EState) (n : Nat) : Nat :=
 def multiE (es : EState) (n : Nat) : Nat :=
   if (es.nodeOf n).heads.any (fun a => (es.nodeOf n).heads.any (a != ·)) then 1 else 0
 
+/-- `measureTail`: missing operations, pending advances and pending merges. -/
+def measureTailE (N : Nat) (es : EState) : Nat × Nat × Nat :=
+  (sumN N es.missE, sumN N es.advE, sumN N es.multiE)
+
 /-- `measure`, the measure of `Liveness.lean`. -/
 def measureE (N : Nat) (es : EState) : Nat × Nat × Nat × Nat × Nat :=
-  (cntE N es.dirtyE, sumN N es.staleE, sumN N es.missE, sumN N es.advE, sumN N es.multiE)
+  (cntE N es.dirtyE, sumN N es.staleE, es.measureTailE N)
 
 /-- `Converged`: every node's heads are `{hub.head}`, and it knows the hub's head. -/
 def convergedE (N : Nat) (es : EState) : Bool :=
@@ -635,7 +639,7 @@ def staleRE (es : EState) (n : Nat) : Nat :=
 /-- `rmeasure`, the measure of `Regress.lean`, for a hub that may have gone back. -/
 def rmeasureE (N : Nat) (es : EState) : Nat × Nat × Nat × Nat × Nat × Nat :=
   (cntE N (fun n => !(es.consistentE n && es.settledE n)), cntE N (fun n => !es.consistentE n),
-    sumN N es.staleRE, sumN N es.missE, sumN N es.advE, sumN N es.multiE)
+    sumN N es.staleRE, es.measureTailE N)
 
 /-- `upOps`: what node `n` uploads to push `h`, `anc*(h) \ anc*(known.head)`. -/
 def upOpsL (es : EState) (n h : Nat) : List Nat :=

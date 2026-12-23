@@ -46,9 +46,9 @@ private theorem drop (h : Lex6 (rmeasure N t) (rmeasure N s))
 private theorem stage (h : AgreeUpToStaging t s) : Falls N s t := by
   have e := rmeasure_agree (N := N) h
   have hb : mBad N t = mBad N s := congrArg Prod.fst e
-  refine ⟨.inr ⟨e, h.1, by rw [h.2.1], by rw [h.2.1], fun n =>
-    ⟨(h.2.2 n).2.2.1, (h.2.2 n).2.2.2, (h.2.2 n).1⟩⟩, ?_⟩
-  rw [hb, h.2.1]; exact Nat.le_refl _
+  refine ⟨.inr ⟨e, h.graph, by rw [h.hub], by rw [h.hub], fun n =>
+    ⟨(h.node n).heads, (h.node n).known, (h.node n).lops⟩⟩, ?_⟩
+  rw [hb, h.hub]; exact Nat.le_refl _
 
 private theorem receive {n : Nat} {nd : Node} (d : Discipline N s (s.setNode n nd))
     (hn : n < N) (heads : nd.heads = (s.node n).heads)
@@ -90,8 +90,8 @@ private theorem falls (hI : InvR N s) (hs : Step N s t) (d : Discipline N s t) :
     apply stage
     refine ⟨rfl, rfl, fun i => ?_⟩
     by_cases hi : i = n
-    · subst i; simp [State.recvOps, State.recvObjs]
-    · simp [State.recvOps, State.recvObjs, setNode_ne hi]
+    · subst i; constructor <;> simp [State.recvOps, State.recvObjs]
+    · constructor <;> simp [State.recvOps, State.recvObjs, setNode_ne hi]
   | casAccept _ _ _ _ hne he ha | hubPushAccept _ _ _ _ _ _ hne he ha =>
     exact accept hI d rfl rfl rfl rfl hne (he ▸ ha)
   | advance _ hn _ hna => exact drop (measureR_advance hI hn hna) rfl
@@ -104,7 +104,7 @@ private theorem falls (hI : InvR N s) (hs : Step N s t) (d : Discipline N s t) :
         unfold State.realize; rw [setNode_self]
         exact ⟨funext fun y => propext ⟨fun h => h.elim id (fun e => e ▸ hl), Or.inl⟩,
           funext fun o => propext ⟨fun h => h.elim id (hI.lObjs n x o hl), Or.inl⟩, rfl, rfl⟩
-      · simp [State.realize, setNode_ne hi]
+      · constructor <;> simp [State.realize, setNode_ne hi]
     · obtain ⟨hc, hx⟩ := d.realize n hn x rfl (by simp [State.realize]) hl
       refine drop ?_ rfl
       rw [rmeasure_agree realize_agree]

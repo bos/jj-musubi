@@ -695,21 +695,13 @@ noncomputable def mStaleR (s : State) (n : Nat) : Nat :=
 /-- The lexicographic measure: (nodes not good, then `measure`'s last four components with
 inconsistency first and staleness counted only for consistent nodes). -/
 noncomputable def rmeasure (N : Nat) (s : State) : Nat × Nat × Nat × Nat × Nat × Nat :=
-  (mBad N s, mIncons N s, sumN N (mStaleR s), sumN N (mMiss s), sumN N (mAdv s),
-    sumN N (mMulti s))
+  (mBad N s, mIncons N s, sumN N (mStaleR s), measureTail N s)
 
 def Lex6 : Nat × Nat × Nat × Nat × Nat × Nat → Nat × Nat × Nat × Nat × Nat × Nat → Prop :=
   Prod.Lex (· < ·) Lex5
 
 theorem lex6_wf : WellFounded Lex6 :=
   (Prod.lex Nat.lt_wfRel ⟨Lex5, lex5_wf⟩).wf
-
-/-- The first component does not grow, and if it stays, the rest decreases. -/
-theorem lex6_of {a a' : Nat} {r r' : Nat × Nat × Nat × Nat × Nat} (h : a' ≤ a)
-    (hr : a' = a → Lex5 r' r) : Lex6 (a', r') (a, r) := by
-  rcases Nat.lt_or_eq_of_le h with h | rfl
-  · exact Prod.Lex.left _ _ h
-  · exact Prod.Lex.right _ (hr rfl)
 
 /-- `s'` differs from `s` at most in node `n`, the network, and hub stores. -/
 structure RFrame (s s' : State) (n : Nat) : Prop where
@@ -797,19 +789,17 @@ theorem measureR_reply {s s' : State} {n : Nat} (hn : n < N)
     (newer : Consistent s n → (s.node n).known.seq < (s'.node n).known.seq) :
     Lex6 (rmeasure N s') (rmeasure N s) := by
   have hset : Settled s' n ↔ Settled s n := settled_congr f.U f.head f.seq f.hist hheads
-  apply lex6_of
+  apply Prod.Lex.right' Lex5
   · apply cnt_le
     intro i _ hng hg
     by_cases hi : i = n
     · subst hi; exact hng ⟨hcons', hset.2 hg.2⟩
     · exact hng ((f.good_ne hi).2 hg)
-  · intro _
-    apply lex5_of
-    by_cases hc : Consistent s n
+  · by_cases hc : Consistent s n
     · have hlt := newer hc
       have hle := hcons'.1
       rw [f.seq] at hle
-      right; refine ⟨?_, Or.inl ?_⟩
+      refine lex_of_eq ?_ (Prod.Lex.left _ _ ?_)
       · apply cnt_congr; intro i _
         by_cases hi : i = n
         · subst hi; exact ⟨fun h => absurd hcons' h, fun h => absurd hc h⟩
@@ -817,7 +807,7 @@ theorem measureR_reply {s s' : State} {n : Nat} (hn : n < N)
       · apply sumN_lt hn
         · unfold mStaleR; simp only [hcons', hc, ↓reduceIte]; rw [f.seq]; omega
         · intro i _ hi; exact f.staleR_ne hi
-    · left
+    · apply Prod.Lex.left
       apply cnt_lt
       · intro i _ h1 h2
         by_cases hi : i = n
@@ -850,21 +840,11 @@ theorem measureR_realize {s : State} (hI : InvR N s) {n x : Nat} (hn : n < N)
   have f : RFrame s (s.pRealize n x) n :=
     ⟨rfl, rfl, rfl, rfl, fun i hi => by
       simp [State.pRealize, State.realize, State.recvObjs, State.recvOps, setNode_ne hi]⟩
-  have hnode : ((s.pRealize n x).node n).heads = (s.node n).heads ∧
-      ((s.pRealize n x).node n).known = (s.node n).known ∧
-      ((s.pRealize n x).node n).lops = fun y => (s.node n).lops y ∨ y = x := by
-    simp [State.pRealize, State.realize, State.recvObjs, State.recvOps]
-  have hxa : Anc s.U.par x s.hub.head := hx.trans (hI.consistentAnc hc)
-  obtain ⟨e1, e2, e3⟩ := f.same_head3 (N := N) hnode.1 hnode.2.1
-  apply lex6_of (Nat.le_of_eq e1)
-  intro _
-  apply lex5_of
-  right; refine ⟨e2, Or.inr ⟨e3, Or.inl ?_⟩⟩
-  apply f.frame.sum_lt hn (fun i hi => f.frame.miss_ne hi)
-  unfold mMiss; rw [hnode.2.2, f.U, f.head]
-  apply cnt_lt
-  · intro y _ ⟨h1, h2⟩; exact ⟨h1, fun h => h2 (Or.inl h)⟩
-  · exact ⟨x, Nat.lt_succ_of_le (hxa.le hI.parLt), ⟨hxa, hnl⟩, fun ⟨_, h⟩ => h (Or.inr rfl)⟩
+  obtain ⟨bad, incons, stale⟩ := f.same_head3 (N := N)
+    (by simp [State.pRealize, State.realize, State.recvObjs, State.recvOps])
+    (by simp [State.pRealize, State.realize, State.recvObjs, State.recvOps])
+  have miss := realize_miss hn f.frame hI.parLt (hx.trans (hI.consistentAnc hc)) hnl
+  exact lex_of_eq bad (lex_of_eq incons (lex_of_eq stale (Prod.Lex.left _ _ miss)))
 
 theorem measureR_advance {s : State} (hI : InvR N s) {n : Nat} (hn : n < N)
     (hna : ¬ ∃ h, (s.node n).heads h ∧ Anc s.U.par (s.node n).known.head h) :
@@ -876,7 +856,6 @@ theorem measureR_advance {s : State} (hI : InvR N s) {n : Nat} (hn : n < N)
       maxSet s.U.par (fun y => (s.node n).heads y ∨ y = (s.node n).known.head) := by
     simp [State.advance]
   have hknown : ((s.advance n).node n).known = (s.node n).known := by simp [State.advance]
-  have hlops : ((s.advance n).node n).lops = (s.node n).lops := by simp [State.advance]
   have hcons : Consistent (s.advance n) n ↔ Consistent s n :=
     consistent_congr f.seq f.hist hknown
   -- a good node advances to `known.head`, and stays good
@@ -899,16 +878,14 @@ theorem measureR_advance {s : State} (hI : InvR N s) {n : Nat} (hn : n < N)
       rcases Nat.le_total (s.node n).known.seq i with h | h
       · exact Or.inl (hI.chain h hi)
       · exact Or.inr (hI.chain h hc.1)
-  apply lex6_of
+  apply Prod.Lex.right' Lex5
   · apply cnt_le
     intro i _ hng hg
     by_cases hi : i = n
     · subst hi; exact hng (hgood hg)
     · exact hng ((f.good_ne hi).2 hg)
-  · intro _
-    apply lex5_of
-    right
-    refine ⟨?_, Or.inr ⟨?_, Or.inr ⟨?_, Or.inl ?_⟩⟩⟩
+  · obtain ⟨miss, adv⟩ := advance_tail hn f.frame (hI.headsAnti n) hna
+    refine lex_of_eq ?_ (lex_of_eq ?_ (lex_of_eq miss (Prod.Lex.left _ _ adv)))
     · apply cnt_congr; intro i _
       by_cases hi : i = n
       · subst hi; exact not_congr hcons
@@ -917,14 +894,6 @@ theorem measureR_advance {s : State} (hI : InvR N s) {n : Nat} (hn : n < N)
       by_cases hi : i = n
       · subst hi; exact staleR_congr f.seq f.hist hknown
       · exact f.staleR_ne hi
-    · apply f.frame.sum_eq (fun i hi => f.frame.miss_ne hi)
-      unfold mMiss; rw [hlops, f.U, f.head]
-    · apply f.frame.sum_lt hn (fun i hi => f.frame.adv_ne hi)
-      unfold mAdv; rw [hheads, hknown, f.U]
-      have h1 : ∃ h, maxSet s.U.par (fun y => (s.node n).heads y ∨ y = (s.node n).known.head) h ∧
-          Anc s.U.par (s.node n).known.head h := ⟨_, (H _).2 (Or.inl rfl), Anc.refl⟩
-      simp only [h1, hna, ↓reduceIte]
-      omega
 
 open Classical in
 theorem measureR_merge {s : State} (hI : InvR N s) {n : Nat} {L O : List Nat} (hn : n < N)
@@ -946,7 +915,7 @@ theorem measureR_merge {s : State} (hI : InvR N s) {n : Nat} {L O : List Nat} (h
     · subst hi; exact consistent_congr (by rw [hhub]) (by rw [hhub]) hknown
     · exact consistent_congr (by rw [hhub]) (by rw [hhub]) (by rw [hother i hi])
   have hk : ∀ i, (s.node i).known.head < s.U.next := fun i => hI.knownLt i
-  apply lex6_of
+  apply Prod.Lex.right' Lex5
   · -- a node with two heads is not good; the others stay as they were
     apply cnt_le
     intro i _ hng hg
@@ -965,12 +934,10 @@ theorem measureR_merge {s : State} (hI : InvR N s) {n : Nat} {L O : List Nat} (h
         rcases hcmp j hj with h | h
         · exact Or.inl ((T (hI.histLt hj)).2 h)
         · exact Or.inr ((T hxl).2 h)
-  · intro _
-    apply lex5_of
-    right
-    obtain ⟨t1, t2, t3⟩ := merge_tail (O := O) hn hI.parLt hI.headLt (fun _ _ h => hI.headsLt h)
-      hk hL ⟨a, b, ha, hb, hab⟩
-    refine ⟨cnt_congr (fun i _ => not_congr (hcons i)), Or.inr ⟨?_, Or.inr ⟨t1, Or.inr ⟨t2, t3⟩⟩⟩⟩
+  · obtain ⟨miss, adv, multi⟩ := merge_tail (O := O) hn hI.parLt hI.headLt
+      (fun _ _ h => hI.headsLt h) hk hL ⟨a, b, ha, hb, hab⟩
+    refine lex_of_eq (cnt_congr (fun i _ => not_congr (hcons i)))
+      (lex_of_eq ?_ (lex_of_eq miss (lex_of_eq adv multi)))
     · apply sumN_congr; intro i _
       by_cases hi : i = n
       · subst hi; exact staleR_congr (by rw [hhub]) (by rw [hhub]) hknown

@@ -238,10 +238,14 @@ open Classical in
 noncomputable def mMulti (s : State) (n : Nat) : Nat :=
   if ∃ a b, (s.node n).heads a ∧ (s.node n).heads b ∧ a ≠ b then 1 else 0
 
+/-- Work left after learning the hub head, common to both liveness measures. -/
+noncomputable def measureTail (N : Nat) (s : State) : Nat × Nat × Nat :=
+  (sumN N (mMiss s), sumN N (mAdv s), sumN N (mMulti s))
+
 /-- The lexicographic measure: (dirty nodes, staleness, missing operations, pending
 advances, pending merges). -/
 noncomputable def measure (N : Nat) (s : State) : Nat × Nat × Nat × Nat × Nat :=
-  (mDirty N s, sumN N (mStale s), sumN N (mMiss s), sumN N (mAdv s), sumN N (mMulti s))
+  (mDirty N s, sumN N (mStale s), measureTail N s)
 
 def Lex5 : Nat × Nat × Nat × Nat × Nat → Nat × Nat × Nat × Nat × Nat → Prop :=
   Prod.Lex (· < ·) (Prod.Lex (· < ·) (Prod.Lex (· < ·) (Prod.Lex (· < ·) (· < ·))))
@@ -250,16 +254,10 @@ theorem lex5_wf : WellFounded Lex5 :=
   (Prod.lex Nat.lt_wfRel (Prod.lex Nat.lt_wfRel (Prod.lex Nat.lt_wfRel
     (Prod.lex Nat.lt_wfRel Nat.lt_wfRel)))).wf
 
-theorem lex5_of {a b c d e a' b' c' d' e' : Nat}
-    (h : a' < a ∨ (a' = a ∧ (b' < b ∨ (b' = b ∧ (c' < c ∨ (c' = c ∧
-      (d' < d ∨ (d' = d ∧ e' < e)))))))) :
-    Lex5 (a', b', c', d', e') (a, b, c, d, e) := by
-  rcases h with h | ⟨rfl, h | ⟨rfl, h | ⟨rfl, h | ⟨rfl, h⟩⟩⟩⟩
-  · exact Prod.Lex.left _ _ h
-  · exact Prod.Lex.right _ (Prod.Lex.left _ _ h)
-  · exact Prod.Lex.right _ (Prod.Lex.right _ (Prod.Lex.left _ _ h))
-  · exact Prod.Lex.right _ (Prod.Lex.right _ (Prod.Lex.right _ (Prod.Lex.left _ _ h)))
-  · exact Prod.Lex.right _ (Prod.Lex.right _ (Prod.Lex.right _ (Prod.Lex.right _ h)))
+/-- When one component stays the same, compare the rest. -/
+theorem lex_of_eq {α : Type} {r : α → α → Prop} {a a' : Nat} {b b' : α}
+    (h : a' = a) (hr : r b' b) : Prod.Lex (· < ·) r (a', b') (a, b) :=
+  Prod.Lex.right' r (Nat.le_of_eq h) hr
 
 theorem ite_iff {P Q : Prop} [Decidable P] [Decidable Q] (h : P ↔ Q) {a b : Nat} :
     (if P then a else b) = (if Q then a else b) := by
@@ -325,10 +323,22 @@ theorem measure_learn {s : State} {n : Nat} (hn : n < N)
     ⟨rfl, rfl, rfl, fun i hi => by simp [State.pLearn, State.learn, setNode_ne hi]⟩
   have hnode : (s.pLearn n).node n = { s.node n with known := ⟨s.hub.seq, s.hub.head⟩ } := by
     simp [State.pLearn, State.learn]
-  apply lex5_of
-  right; refine ⟨f.dirty_eq (by rw [hnode]), Or.inl ?_⟩
+  apply lex_of_eq (f.dirty_eq (by rw [hnode]))
+  apply Prod.Lex.left
   apply f.sum_lt hn (fun i hi => f.stale_ne hi)
   unfold mStale; rw [hnode, f.seq]; simp; omega
+
+/-- A realization supplies one of the missing operations. -/
+theorem realize_miss {s : State} {n x : Nat} (hn : n < N) (f : Frame s (s.pRealize n x) n)
+    (hlt : ParLt s.U.par) (hxa : Anc s.U.par x s.hub.head) (hnl : ¬ (s.node n).lops x) :
+    sumN N (mMiss (s.pRealize n x)) < sumN N (mMiss s) := by
+  apply f.sum_lt hn (fun i hi => f.miss_ne hi)
+  have hlops : ((s.pRealize n x).node n).lops = fun y => (s.node n).lops y ∨ y = x := by
+    simp [State.pRealize, State.realize, State.recvObjs, State.recvOps]
+  unfold mMiss; rw [hlops, f.U, f.head]
+  apply cnt_lt
+  · intro y _ ⟨h1, h2⟩; exact ⟨h1, fun h => h2 (Or.inl h)⟩
+  · exact ⟨x, Nat.lt_succ_of_le (hxa.le hlt), ⟨hxa, hnl⟩, fun ⟨_, h⟩ => h (Or.inr rfl)⟩
 
 theorem measure_realize {s : State} (hI : Inv N s) {n x : Nat} (hn : n < N)
     (hx : Anc s.U.par x (s.node n).known.head) (hnl : ¬ (s.node n).lops x) :
@@ -336,20 +346,26 @@ theorem measure_realize {s : State} (hI : Inv N s) {n x : Nat} (hn : n < N)
   have f : Frame s (s.pRealize n x) n :=
     ⟨rfl, rfl, rfl, fun i hi => by
       simp [State.pRealize, State.realize, State.recvObjs, State.recvOps, setNode_ne hi]⟩
-  have hnode : ((s.pRealize n x).node n).heads = (s.node n).heads ∧
-      ((s.pRealize n x).node n).known = (s.node n).known ∧
-      ((s.pRealize n x).node n).lops = fun y => (s.node n).lops y ∨ y = x := by
-    simp [State.pRealize, State.realize, State.recvObjs, State.recvOps]
-  have hxa : Anc s.U.par x s.hub.head := hx.trans (hI.knownAnc n)
-  apply lex5_of
-  right; refine ⟨f.dirty_eq hnode.1, Or.inr ⟨?_, Or.inl ?_⟩⟩
+  refine lex_of_eq (f.dirty_eq ?_) (lex_of_eq ?_ (Prod.Lex.left _ _
+    (realize_miss hn f hI.parLt (hx.trans (hI.knownAnc n)) hnl)))
+  · simp [State.pRealize, State.realize, State.recvObjs, State.recvOps]
   · apply f.sum_eq (fun i hi => f.stale_ne hi)
-    unfold mStale; rw [hnode.2.1, f.seq]
-  · apply f.sum_lt hn (fun i hi => f.miss_ne hi)
-    unfold mMiss; rw [hnode.2.2, f.U, f.head]
-    apply cnt_lt
-    · intro y _ ⟨h1, h2⟩; exact ⟨h1, fun h => h2 (Or.inl h)⟩
-    · exact ⟨x, Nat.lt_succ_of_le (hxa.le hI.parLt), ⟨hxa, hnl⟩, fun ⟨_, h⟩ => h (Or.inr rfl)⟩
+    simp [mStale, State.pRealize, State.realize, State.recvObjs, State.recvOps, State.send]
+
+/-- An advance leaves the missing operations unchanged and clears one pending advance. -/
+theorem advance_tail {s : State} {n : Nat} (hn : n < N) (f : Frame s (s.advance n) n)
+    (hAnti : ∀ x y, (s.node n).heads x → (s.node n).heads y → Anc s.U.par x y → x = y)
+    (hna : ¬ ∃ h, (s.node n).heads h ∧ Anc s.U.par (s.node n).known.head h) :
+    sumN N (mMiss (s.advance n)) = sumN N (mMiss s) ∧
+      sumN N (mAdv (s.advance n)) < sumN N (mAdv s) := by
+  constructor
+  · apply f.sum_eq (fun i hi => f.miss_ne hi)
+    simp [mMiss, State.advance]
+  · apply f.sum_lt hn (fun i hi => f.adv_ne hi)
+    have h1 : ∃ h, maxSet s.U.par (fun y => (s.node n).heads y ∨ y = (s.node n).known.head) h ∧
+        Anc s.U.par (s.node n).known.head h :=
+      ⟨_, (advance_heads_iff_of hAnti hna).2 (Or.inl rfl), Anc.refl⟩
+    simp [mAdv, State.advance, h1, hna]
 
 theorem measure_advance {s : State} (hI : Inv N s) {n : Nat} (hn : n < N)
     (hna : ¬ ∃ h, (s.node n).heads h ∧ Anc s.U.par (s.node n).known.head h) :
@@ -361,11 +377,9 @@ theorem measure_advance {s : State} (hI : Inv N s) {n : Nat} (hn : n < N)
       maxSet s.U.par (fun y => (s.node n).heads y ∨ y = (s.node n).known.head) := by
     simp [State.advance]
   have hknown : ((s.advance n).node n).known = (s.node n).known := by simp [State.advance]
-  have hlops : ((s.advance n).node n).lops = (s.node n).lops := by simp [State.advance]
   have hka := hI.knownAnc n
-  apply lex5_of
-  right
-  refine ⟨?_, Or.inr ⟨?_, Or.inr ⟨?_, Or.inl ?_⟩⟩⟩
+  obtain ⟨miss, adv⟩ := advance_tail hn f (hI.headsAnti n) hna
+  refine lex_of_eq ?_ (lex_of_eq ?_ (lex_of_eq miss (Prod.Lex.left _ _ adv)))
   · apply cnt_congr
     intro i _
     by_cases hi : i = n
@@ -381,14 +395,6 @@ theorem measure_advance {s : State} (hI : Inv N s) {n : Nat} (hn : n < N)
     · exact f.dirty_ne hi
   · apply f.sum_eq (fun i hi => f.stale_ne hi)
     unfold mStale; rw [hknown, f.seq]
-  · apply f.sum_eq (fun i hi => f.miss_ne hi)
-    unfold mMiss; rw [hlops, f.U, f.head]
-  · apply f.sum_lt hn (fun i hi => f.adv_ne hi)
-    unfold mAdv; rw [hheads, hknown, f.U]
-    have h1 : ∃ h, maxSet s.U.par (fun y => (s.node n).heads y ∨ y = (s.node n).known.head) h ∧
-        Anc s.U.par (s.node n).known.head h := ⟨_, (H _).2 (Or.inl rfl), Anc.refl⟩
-    simp only [h1, hna, ↓reduceIte]
-    omega
 
 open Classical in
 /-- What a merge does to the last three components of the measure, which `measure` and
@@ -497,11 +503,10 @@ theorem measure_merge {s : State} (hI : Inv N s) {n : Nat} {L O : List Nat} (hn 
       · rintro ⟨h, hh, hna⟩; exact ⟨h, hh, fun hA => hna ((T hI.headLt).2 hA)⟩
       · rintro ⟨h, hh, hna⟩; exact ⟨h, hh, fun hA => hna ((T hI.headLt).1 hA)⟩
   have hk : ∀ i, (s.node i).known.head < s.U.next := fun i => hI.knownLt i
-  apply lex5_of
-  right
-  obtain ⟨t1, t2, t3⟩ := merge_tail (O := O) hn hI.parLt hI.headLt (fun _ _ h => hI.headsLt h)
-    hk hL ⟨a, b, ha, hb, hab⟩
-  refine ⟨cnt_congr (fun i _ => hdirty i), Or.inr ⟨?_, Or.inr ⟨t1, Or.inr ⟨t2, t3⟩⟩⟩⟩
+  obtain ⟨miss, adv, multi⟩ := merge_tail (O := O) hn hI.parLt hI.headLt
+    (fun _ _ h => hI.headsLt h) hk hL ⟨a, b, ha, hb, hab⟩
+  refine lex_of_eq (cnt_congr (fun i _ => hdirty i))
+    (lex_of_eq ?_ (lex_of_eq miss (lex_of_eq adv multi)))
   · apply sumN_congr; intro i _
     unfold mStale; rw [hhub]
     by_cases hi : i = n
@@ -526,8 +531,7 @@ theorem measure_pushAccept {s : State} (hI : Inv N s) {n hd : Nat} (hn : n < N)
     · subst hi; simp [State.pPushAccept, State.learn]
     · simp [State.pPushAccept, State.learn, setNode_ne hi]
   have hed : Anc s.U.par s.hub.head hd := hacc ▸ hk
-  apply lex5_of
-  left
+  apply Prod.Lex.left
   apply cnt_lt
   · intro i _ ⟨g, hg, hna⟩
     rw [hheads, hU, hhead] at *
@@ -545,8 +549,8 @@ theorem measure_pushLearn {s : State} {n : Nat} (hn : n < N) {s' : State}
     (f : Frame s s' n) (hheads : (s'.node n).heads = (s.node n).heads)
     (hknown : (s'.node n).known = ⟨s.hub.seq, s.hub.head⟩)
     (hs : (s.node n).known.seq < s.hub.seq) : Lex5 (measure N s') (measure N s) := by
-  apply lex5_of
-  right; refine ⟨f.dirty_eq hheads, Or.inl ?_⟩
+  apply lex_of_eq (f.dirty_eq hheads)
+  apply Prod.Lex.left
   apply f.sum_lt hn (fun i hi => f.stale_ne hi)
   unfold mStale; rw [hknown, f.seq]; simp; omega
 

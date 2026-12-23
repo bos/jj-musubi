@@ -28,6 +28,22 @@ use crate::presence::Presence;
 use crate::remote_url::without_credentials;
 use crate::workspaces;
 
+/// What a local operation can stand for in shared history now.
+enum Identity<'a> {
+    Root,
+    Shared(&'a CanonicalOp),
+    LocalOnly,
+    Unresolved,
+}
+
+#[derive(Default)]
+struct Parents {
+    /// Canonical parents once each, in native order.
+    shared: Vec<CanonicalOp>,
+    /// A parent already has a preferred replacement or is itself awaiting reparenting.
+    reparent: bool,
+}
+
 impl NodeRepo {
     /// The canonical form of each local op head, but for one from before this repository
     /// joined, which has none until a merge takes it in (see [`Self::canonicalize`]).
@@ -173,39 +189,50 @@ impl NodeRepo {
         self.move_workspaces(&rewrites)
     }
 
-    /// The canonical parents of a local operation. Also whether a preferred local realization
-    /// of one of them is another local operation than the parent.
-    fn current_parents(&self, parents: &[LocalOp]) -> (Vec<CanonicalOp>, bool) {
-        let mut renamed = false;
-        let mut current = vec![];
+    /// A realization below a fresh join can also parent new shared work. Its current
+    /// mapping takes precedence over what we learned before that mapping existed.
+    fn identity(&self, id: &LocalOp) -> Identity<'_> {
+        if id == self.root_op_id() {
+            Identity::Root
+        } else if let Some(canonical) = self.map.canonical_of(id) {
+            Identity::Shared(canonical)
+        } else if self.joins.before.contains(id) {
+            Identity::LocalOnly
+        } else {
+            Identity::Unresolved
+        }
+    }
+
+    /// Resolve the parents together, once every parent has an identity.
+    fn resolve_parents(&self, parents: &[LocalOp]) -> Option<Parents> {
+        let mut result = Parents::default();
         for parent in parents {
-            // A realization first seen below a fresh join can have acquired
-            // a shared mapping since. Use that mapping wherever it occurs.
-            let Some(canonical) = self.canonical_of(parent) else {
-                assert!(
-                    self.joins.before.contains(parent),
-                    "parents canonicalized first"
-                );
-                continue;
+            let id = match self.identity(parent) {
+                Identity::Unresolved => return None,
+                Identity::LocalOnly => continue,
+                Identity::Root => self.canonical.root_operation_id(),
+                Identity::Shared(id) => {
+                    result.reparent |= self.late.contains(parent)
+                        || self
+                            .map
+                            .local_of(id)
+                            .is_some_and(|preferred| preferred != parent);
+                    id
+                }
             };
-            // A warm cache can know an old source and its realization under the same
-            // canonical id. New children must use the preferred physical parent.
-            renamed |= self
-                .map
-                .local_of(&canonical)
-                .is_some_and(|preferred| preferred != parent);
-            if !current.contains(&canonical) {
-                current.push(canonical);
+            if !result.shared.contains(id) {
+                result.shared.push(id.clone());
             }
         }
-        (current, renamed)
+        Some(result)
     }
 
     pub fn canonical_of(&self, local: &LocalOp) -> Option<CanonicalOp> {
-        if local == self.root_op_id() {
-            return Some(self.canonical.root_operation_id().clone());
+        match self.identity(local) {
+            Identity::Root => Some(self.canonical.root_operation_id().clone()),
+            Identity::Shared(id) => Some(id.clone()),
+            Identity::LocalOnly | Identity::Unresolved => None,
         }
-        self.map.canonical_of(local).cloned()
     }
 
     pub fn local_of(&self, canonical: &CanonicalOp) -> Option<LocalOp> {
@@ -213,12 +240,6 @@ impl NodeRepo {
             return Some(self.root_op_id().clone());
         }
         self.map.local_of(canonical).cloned()
-    }
-
-    fn needs_canonicalization(&self, id: &LocalOp) -> bool {
-        id != self.root_op_id()
-            && self.map.canonical_of(id).is_none()
-            && !self.joins.before.contains(id)
     }
 
     /// Returns the canonical id of a local operation, canonicalizing it and any
@@ -236,56 +257,45 @@ impl NodeRepo {
         // Post-order walk: an operation is canonicalized once all its parents are.
         let mut stack: Vec<(LocalOp, Option<StoreOperation>)> = vec![(local.clone(), None)];
         while let Some((id, loaded)) = stack.pop() {
-            if !self.needs_canonicalization(&id) {
+            if !matches!(self.identity(&id), Identity::Unresolved) {
                 continue;
             }
-            let op = match loaded {
-                Some(op) => op,
-                None => op_store.read_operation(&id.0).block_on()?,
-            };
-            // A join point that `jj op abandon` rewrote, abandoning history from before the
-            // join, which no other machine has: its parents are from before the join.
-            if OpAttrs(&op.metadata.attributes).canonical().is_none()
-                && let Some(join) = self.joins.join_of(&op)
-            {
-                let join = join.clone();
-                self.insert_map(id, join)?;
-                continue;
-            }
-            let parents = LocalOp::parents_of(&op);
-            let mut missing = parents
-                .iter()
-                .filter(|parent| self.needs_canonicalization(parent))
-                .peekable();
-            if missing.peek().is_some() {
-                stack.push((id, Some(op)));
-                stack.extend(missing.map(|parent| (parent.clone(), None)));
-                continue;
-            }
-            let canonical_id = if let Some(canonical) = OpAttrs(&op.metadata.attributes).canonical()
-            {
-                let Some(named) = self.realized_canonical(&id, &op, &parents, canonical)? else {
-                    self.joins.before.insert(id);
-                    continue;
-                };
-                named
-            } else if self.is_before_join(&id, &op, &parents)? {
-                self.joins.before.insert(id);
-                continue;
+            let op = if let Some(op) = loaded {
+                op
             } else {
-                let late = parents.iter().any(|parent| self.late.contains(parent));
-                let (parents, renamed) = self.current_parents(&parents);
-                if renamed || late {
+                let op = op_store.read_operation(&id.0).block_on()?;
+                // Even if `jj op abandon` rewrote the join point, stop there. Everything
+                // below it is the history the join stands for.
+                if OpAttrs(&op.metadata.attributes).canonical().is_none()
+                    && let Some(join) = self.joins.join_of(&op)
+                {
+                    self.insert_map(id, join.clone())?;
+                    continue;
+                }
+                op
+            };
+            let native = LocalOp::parents_of(&op);
+            let Some(parents) = self.resolve_parents(&native) else {
+                stack.push((id, Some(op)));
+                stack.extend(
+                    native
+                        .into_iter()
+                        .filter(|p| matches!(self.identity(p), Identity::Unresolved))
+                        .map(|p| (p, None)),
+                );
+                continue;
+            };
+            if let Some((canonical, reparent)) = self.translate(&id, op, parents)? {
+                if reparent {
                     self.late.push(id.clone());
                 }
-                self.write_canonical(&id, &op, parents)?
-            };
-            self.insert_map(id, canonical_id)?;
+                self.insert_map(id, canonical)?;
+            } else {
+                self.joins.before.insert(id);
+            }
         }
-        match self.canonical_of(local) {
-            Some(canonical) => Ok(canonical),
-            None => Err(NodeError::BeforeJoin(local.0.hex())),
-        }
+        self.canonical_of(local)
+            .ok_or_else(|| NodeError::BeforeJoin(local.0.hex()))
     }
 
     /// Whether `id`, a realization this copy hasn't mapped, is from before the join: as in a
@@ -313,17 +323,16 @@ impl NodeRepo {
         &self,
         id: &LocalOp,
         op: &StoreOperation,
-        parents: &[LocalOp],
+        parents: &[CanonicalOp],
     ) -> Result<bool, NodeError> {
-        if self.joins.is_empty() || parents.is_empty() {
+        if self.joins.is_empty() || op.parents.is_empty() {
             return Ok(false);
         }
         let mut foreign = false;
-        for parent in parents {
-            // The root and parents confined to pre-join history have no mapping.
-            let Some(canonical) = self.map.canonical_of(parent) else {
+        for canonical in parents {
+            if canonical == self.canonical.root_operation_id() {
                 continue;
-            };
+            }
             // canonical_view needs the same cached presence.
             let presence = self.presences.presence(&self.canonical, canonical)?;
             if presence.worked(self.machine.key()).is_some() {
@@ -333,7 +342,7 @@ impl NodeRepo {
         }
         // Abandoning one side of a private merge can leave the root beside
         // another private parent. Neither connects it to the hive.
-        if !foreign && parents != std::slice::from_ref(self.root_op_id()) {
+        if !foreign && op.parents != std::slice::from_ref(&self.root_op_id().0) {
             return Ok(true);
         }
         // Only the root or a foreign branch connects this command to shared
@@ -419,76 +428,60 @@ impl NodeRepo {
         Ok(ancestors)
     }
 
-    /// The canonical operation a realization names in its `musubi.canonical` attribute.
-    /// `jj op abandon` rewrites the operations above the ones it abandons, keeping their
-    /// metadata, so a rewritten realization still names its canonical operation, but has other
-    /// parents: it is the hive's operation on parents that are not its own, which stops this
-    /// copy syncing where the abandon dropped operations the hive has. Its parents must already
-    /// be canonicalized. Returns `None` for a realization confined to pre-join history.
-    fn realized_canonical(
+    /// The identity of a command or realization and whether it needs reparenting.
+    /// A local-only operation contributes its view at the next merge, without a parent edge.
+    fn translate(
         &mut self,
         id: &LocalOp,
-        op: &StoreOperation,
-        local_parents: &[LocalOp],
-        canonical: &str,
-    ) -> Result<Option<CanonicalOp>, NodeError> {
-        let below_join = self.is_realization_before_join(id)?;
-        let named = OperationId::try_from_hex(canonical)
-            .map(CanonicalOp)
-            .filter(|c| self.canonical.has_operation(c));
-        let Some(canonical_id) = named else {
+        mut op: StoreOperation,
+        parents: Parents,
+    ) -> Result<Option<(CanonicalOp, bool)>, NodeError> {
+        if let Some(name) = OpAttrs(&op.metadata.attributes).canonical() {
+            let below_join = self.is_realization_before_join(id)?;
+            let named = OperationId::try_from_hex(name)
+                .map(CanonicalOp)
+                .filter(|c| self.canonical.has_operation(c));
+            let Some(canonical) = named else {
+                if below_join {
+                    return Ok(None);
+                }
+                return Err(NodeError::DanglingAttribute {
+                    op: id.0.hex(),
+                    canonical: name.to_owned(),
+                });
+            };
+            // A realization below a fresh join can parent new shared work if every native
+            // parent still maps to the named history.
+            let wanted = self.canonical.parents(&canonical)?;
+            if parents.shared == wanted && (!below_join || parents.shared.len() == op.parents.len())
+            {
+                return Ok(Some((canonical, parents.reparent)));
+            }
             if below_join {
                 return Ok(None);
             }
-            return Err(NodeError::DanglingAttribute {
-                op: id.0.hex(),
-                canonical: canonical.to_owned(),
-            });
-        };
-        let wanted = self.canonical.parents(&canonical_id)?;
-        let (parents, renamed) = self.current_parents(local_parents);
-        // After a fresh join the same realization can also parent new work.
-        // Reuse it only if every native parent still maps to the named history.
-        if below_join && (parents.len() != local_parents.len() || parents != wanted) {
+
+            // `jj op abandon` can leave a realization on different parents with the same
+            // metadata. Put it back if its parents are all still there.
+            if self.reaches_all(&parents.shared, &wanted)? {
+                return Ok(Some((canonical, true)));
+            }
+            if OpAttrs(&op.metadata.attributes).has_original_parents() {
+                tracing::info!(
+                    "operation {} realizes canonical operation {} but no longer has its parents",
+                    id.0.hex(),
+                    canonical.0.hex()
+                );
+                return Err(NodeError::RewrittenRealization);
+            }
+            // A local operation musubi rewrote. Translate it afresh on the parents it has.
+            // The fetch base and accepted push catch lost history (`NodeAdapter::read_heads`).
+            OpAttrs(&mut op.metadata.attributes).remove_canonical();
+        } else if self.is_before_join(id, &op, &parents.shared)? {
             return Ok(None);
         }
-        if renamed
-            || local_parents
-                .iter()
-                .any(|parent| self.late.contains(parent))
-        {
-            self.late.push(id.clone());
-        }
-        if parents == wanted {
-            return Ok(Some(canonical_id));
-        }
-        if self.reaches_all(&parents, &wanted)? {
-            // Put back on the parents it names, with what is above it, before anything else
-            // reads the op heads (`reparent_late`).
-            if !self.late.contains(id) {
-                self.late.push(id.clone());
-            }
-        } else {
-            if !OpAttrs(&op.metadata.attributes).has_original_parents() {
-                // An operation this machine wrote, which musubi rewrote and marked
-                // (`reparent_late`, `with_per_machine`), cut off from what its canonical
-                // operation stands on by `jj op abandon` below it. Translate it afresh, on the
-                // parents it has, as an unmarked one: whether the abandon took history the hub
-                // has is for the fetch base and the accepted push to say
-                // (`NodeAdapter::read_heads`).
-                let mut op = op.clone();
-                OpAttrs(&mut op.metadata.attributes).remove_canonical();
-                return self.write_canonical(id, &op, parents).map(Some);
-            }
-            // For the daemon's log: the error says what a user needs.
-            tracing::info!(
-                "operation {} realizes canonical operation {} but no longer has its parents",
-                id.0.hex(),
-                canonical_id.0.hex()
-            );
-            return Err(NodeError::RewrittenRealization);
-        }
-        Ok(Some(canonical_id))
+        let canonical = self.write_canonical(id, &op, parents.shared)?;
+        Ok(Some((canonical, parents.reparent)))
     }
 
     /// Whether every one of `wanted` is one of `have` or below one. `jj op abandon` of an

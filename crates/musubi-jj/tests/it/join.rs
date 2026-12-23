@@ -321,7 +321,7 @@ fn a_fresh_join_can_reuse_a_realization_after_cache_loss() {
     a.jj(&["describe", "-m", "new shared work"]);
     let child = source.canonical_heads().unwrap().pop().unwrap();
     sync(&source, &mut node, &child);
-    node.merge_heads().unwrap();
+    let merge = node.merge_heads().unwrap();
     assert_eq!(node.local_of(&head).unwrap(), original);
     // Once the shared parent is back, a command on it must retain its edge.
     b.jj(&[
@@ -334,11 +334,25 @@ fn a_fresh_join_can_reuse_a_realization_after_cache_loss() {
         "-r",
         "heads(all())",
     ]);
+    let command = node
+        .local_heads()
+        .unwrap()
+        .into_iter()
+        .find(|id| id != &merge)
+        .unwrap();
     let expected = node.canonical_heads().unwrap();
     assert_eq!(expected.len(), 2);
+    let translated = node.canonical_of(&command).unwrap();
+    assert_eq!(node.canonical_store().parents(&translated).unwrap(), [head]);
     drop(node);
-    std::fs::remove_file(b.repo_path().join("musubi/translation")).unwrap();
-    assert_eq!(open(&b).canonical_heads().unwrap(), expected);
+    for cached in [true, false] {
+        if !cached {
+            std::fs::remove_file(b.repo_path().join("musubi/translation")).unwrap();
+        }
+        let mut reopened = open(&b);
+        assert_eq!(reopened.canonical_heads().unwrap(), expected);
+        assert_eq!(reopened.canonical_of(&command), Some(translated.clone()));
+    }
 }
 
 /// A poll can bring back the canonical data behind an old realization. That

@@ -322,6 +322,12 @@ object query for an uninterrupted 200-operation chain. The next idle core decisi
 only for heads and the accepted base. These are trait calls. A single native call can
 read many objects.
 
+The generated graph test `ancestors_excluding_is_what_heads_reach_and_bases_dont` checks
+membership and exact traversal order against the generated edges. On complete logs, where
+the index knows every generation, it also records requests for operation bytes and rejects
+repeat reads in a single difference walk. Partial stores can need extra reads to compute
+provisional generations.
+
 `transfer::idle_sync_does_no_history_walk_or_transaction` traces a full round on two settled
 colocated repositories. It counts the node's head reads and merged-repository loads, probes
 the canonical ancestry walks, maintenance transactions and activity timestamp reads, and

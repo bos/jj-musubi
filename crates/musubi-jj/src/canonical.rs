@@ -721,19 +721,15 @@ impl CanonicalStore {
             return;
         }
         let root = self.root_operation_id();
-        let parent_generations: Option<Vec<u64>> = parents
-            .iter()
-            .map(|p| {
-                if p == root {
-                    Some(0)
-                } else {
-                    generations.get(p).copied()
-                }
-            })
-            .collect();
-        if let Some(parent_generations) = parent_generations {
-            let generation = parent_generations.into_iter().max().unwrap_or(0) + 1;
-            generations.insert(id.clone(), generation);
+        let highest = parents.iter().try_fold(0, |highest, parent| {
+            if parent == root {
+                Some(highest)
+            } else {
+                Some(highest.max(*generations.get(parent)?))
+            }
+        });
+        if let Some(highest) = highest {
+            generations.insert(id.clone(), highest + 1);
         }
     }
 
@@ -772,38 +768,19 @@ impl CanonicalStore {
         stop: impl Fn(&CanonicalOp) -> bool,
     ) -> Result<Vec<CanonicalOp>, CanonicalError> {
         tracing::trace!(name: "ancestors_until", target: "musubi::work", "ancestors_until");
-        let mut order = vec![];
-        let mut done: HashSet<CanonicalOp> = HashSet::new();
-        // (operation, whether its parents have been pushed)
-        let mut stack: Vec<(CanonicalOp, bool)> =
-            heads.iter().map(|h| (h.clone(), false)).collect();
-        while let Some((id, expanded)) = stack.pop() {
-            if done.contains(&id) {
-                continue;
+        let mut seen = HashSet::new();
+        postorder(heads, |id| {
+            if !seen.insert(id.clone())
+                || id == self.root_operation_id()
+                || stop(id)
+                || !self.has_operation(id)
+            {
+                return Ok(None);
             }
-            if expanded {
-                done.insert(id.clone());
-                order.push(id);
-                continue;
-            }
-            if id == *self.root_operation_id() || stop(&id) || !self.has_operation(&id) {
-                done.insert(id);
-                continue;
-            }
-            let parents = self.parents(&id)?;
-            stack.push((id, true));
-            stack.extend(
-                parents
-                    .into_iter()
-                    .filter(|p| !done.contains(p))
-                    .map(|p| (p, false)),
-            );
-        }
-        Ok(order)
+            self.parents(id).map(Some)
+        })
     }
-}
 
-impl CanonicalStore {
     /// The operations in `anc*(heads)` but not in `anc*(bases)`, as [`Self::ancestors_until`]
     /// lists them with `stop` accepting `anc*(bases)`: ancestors before descendants, without
     /// the root or operations this store lacks.
@@ -820,6 +797,12 @@ impl CanonicalStore {
         bases: &[CanonicalOp],
     ) -> Result<Vec<CanonicalOp>, CanonicalError> {
         tracing::trace!(name: "ancestors_excluding", target: "musubi::work", "ancestors_excluding");
+        if heads.is_empty() || heads == bases {
+            return Ok(vec![]);
+        }
+        if bases.is_empty() {
+            return self.ancestors_until(heads, |_| false);
+        }
         let ([head], [base]) = (heads, bases) else {
             return self.walk_difference(heads, bases);
         };
@@ -831,23 +814,22 @@ impl CanonicalStore {
 
         // Every operation above the base's generation is ours to return. Peel off a
         // single-parent chain so a push adding just that chain needs no queue or set.
-        let mut id = head.clone();
+        let mut frontier = heads.to_vec();
         let mut chain = vec![];
         for _ in floor..self.generation(head)? {
-            let mut parents = self.parents(&id)?;
-            if parents.len() != 1 {
-                break;
-            }
-            chain.push(id);
-            id = parents.pop().expect("one parent");
+            let [id] = frontier.as_slice() else { break };
+            let parents = self.parents(id)?;
+            // A merge above the floor belongs to the result too. Resume at
+            // its parents so we never read the merge a second time.
+            chain.append(&mut frontier);
+            frontier = parents;
         }
-        chain.reverse();
-        if id == *base {
+        if frontier == bases {
+            chain.reverse();
             return Ok(chain);
         }
-        // At a merge or an unrelated operation, walk only what remains below the chain.
-        let mut order = self.walk_difference(&[id], bases)?;
-        order.append(&mut chain);
+        let mut order = self.walk_difference(&frontier, bases)?;
+        order.extend(chain.into_iter().rev());
         Ok(order)
     }
 
@@ -865,9 +847,6 @@ impl CanonicalStore {
             open: usize,
         }
         let mark = |walk: &mut Walk, id: &CanonicalOp, mark: u8| -> Result<(), CanonicalError> {
-            if id == self.root_operation_id() || !self.has_operation(id) {
-                return Ok(());
-            }
             match walk.marks.get_mut(id) {
                 Some(marks) => {
                     if *marks == HEAD && mark & BASE != 0 {
@@ -875,6 +854,7 @@ impl CanonicalStore {
                     }
                     *marks |= mark;
                 }
+                None if id == self.root_operation_id() || !self.has_operation(id) => {}
                 None => {
                     walk.marks.insert(id.clone(), mark);
                     walk.queue.push((self.generation(id)?, id.clone()));
@@ -896,22 +876,44 @@ impl CanonicalStore {
         for id in heads {
             mark(&mut walk, id, HEAD)?;
         }
-        let mut found = HashSet::new();
+        let mut found = HashMap::new();
         while walk.open > 0 {
             let Some((_, id)) = walk.queue.pop() else {
                 break;
             };
             let marks = walk.marks[&id];
+            let parents = self.parents(&id)?;
+            for parent in &parents {
+                mark(&mut walk, parent, marks)?;
+            }
             if marks == HEAD {
                 walk.open -= 1;
-                found.insert(id.clone());
-            }
-            for parent in self.parents(&id)? {
-                mark(&mut walk, &parent, marks)?;
+                found.insert(id, parents);
             }
         }
-        self.ancestors_until(heads, |id| !found.contains(id))
+        // Generation order decided membership. Restore the caller's parent
+        // order from those same edges, consuming each entry on its first visit.
+        postorder(heads, |id| Ok(found.remove(id)))
     }
+}
+
+/// Visit siblings last to first and emit each operation after its parents.
+/// `take` returns None at the boundary and on every repeat visit.
+fn postorder(
+    heads: &[CanonicalOp],
+    mut take: impl FnMut(&CanonicalOp) -> Result<Option<Vec<CanonicalOp>>, CanonicalError>,
+) -> Result<Vec<CanonicalOp>, CanonicalError> {
+    let mut order = Vec::new();
+    let mut stack: Vec<_> = heads.iter().cloned().map(|id| (id, false)).collect();
+    while let Some((id, expanded)) = stack.pop() {
+        if expanded {
+            order.push(id);
+        } else if let Some(parents) = take(&id)? {
+            stack.push((id, true));
+            stack.extend(parents.into_iter().map(|parent| (parent, false)));
+        }
+    }
+    Ok(order)
 }
 
 /// Adds the stored `kind` named `name` to `torn` if `read`, its hash once read, isn't
@@ -1416,6 +1418,31 @@ mod tests {
             (&reopened, &graph),
             (&partial, &subset),
         ] {
+            let mut remaining = edges.clone();
+            let mut below = vec![];
+            take_ancestors(&mut remaining, &bases, &mut below);
+            let mut expected = vec![];
+            take_ancestors(&mut remaining, &heads, &mut expected);
+            assert_eq!(store.ancestors_until(&bases, |_| false).unwrap(), below);
+            assert_eq!(
+                store
+                    .ancestors_until(&heads, |id| below.contains(id))
+                    .unwrap(),
+                expected
+            );
+            // On a complete log the generations are known. Neither finding the
+            // difference nor putting it in order should read any operation twice.
+            let reads = &store.shared.log.operation_reads;
+            if edges.len() == graph.len() {
+                *reads.lock().unwrap() = Some(Vec::new());
+            }
+            assert_eq!(store.ancestors_excluding(&heads, &bases).unwrap(), expected);
+            if let Some(ids) = reads.lock().unwrap().take() {
+                let unique: HashSet<_> = ids.iter().collect();
+                assert_eq!(ids.len(), unique.len(), "{ids:?}");
+                assert!(expected.iter().all(|id| unique.contains(&id.0)));
+            }
+            // Check generations last so the walk also exercises a cold cache.
             for id in &ops {
                 if edges.len() == graph.len() {
                     // The log works out every one, whatever order it holds them in.
@@ -1430,19 +1457,6 @@ mod tests {
                     }
                 }
             }
-            let mut remaining = edges.clone();
-            let mut below = vec![];
-            take_ancestors(&mut remaining, &bases, &mut below);
-            let mut expected = vec![];
-            take_ancestors(&mut remaining, &heads, &mut expected);
-            assert_eq!(store.ancestors_until(&bases, |_| false).unwrap(), below);
-            assert_eq!(
-                store
-                    .ancestors_until(&heads, |id| below.contains(id))
-                    .unwrap(),
-                expected
-            );
-            assert_eq!(store.ancestors_excluding(&heads, &bases).unwrap(), expected);
         }
     }
 

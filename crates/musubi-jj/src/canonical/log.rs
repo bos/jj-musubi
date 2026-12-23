@@ -213,6 +213,8 @@ pub struct Log {
     index: Mutex<Index>,
     /// The view rebuilt last, which is usually the base of the next one asked for.
     recent: Mutex<Option<(ViewId, Arc<Vec<u8>>)>>,
+    #[cfg(test)]
+    pub(super) operation_reads: Mutex<Option<Vec<OperationId>>>,
 }
 
 impl std::fmt::Debug for Log {
@@ -246,6 +248,8 @@ impl Log {
             lock,
             index: Mutex::default(),
             recent: Mutex::default(),
+            #[cfg(test)]
+            operation_reads: Mutex::default(),
         };
         log.scan(&mut log.index())?;
         Ok(log)
@@ -374,6 +378,15 @@ impl Log {
             .ops
             .get(id)
             .map(|entry| entry.payload);
+        #[cfg(test)]
+        if let Some(reads) = self
+            .operation_reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            reads.push(id.clone());
+        }
         span.map(|span| self.read(span)).transpose()
     }
 

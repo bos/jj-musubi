@@ -57,8 +57,6 @@ use content::ContentGraph;
 use intent::Intent;
 
 #[cfg(test)]
-use content::FileVersion;
-#[cfg(test)]
 use intent::view_roots;
 
 /// In sorted hex ids, matches start at the lower bound of the prefix and are contiguous.
@@ -158,34 +156,5 @@ impl NodeRepo {
     ) -> Result<PublicationReport, NodeError> {
         let (base, ops) = self.publication_pending()?;
         self.publication_report(&ops, &base, cache)
-    }
-}
-
-#[cfg(test)]
-impl NodeRepo {
-    /// Every version in every raw side of `id`'s tree, and of jj's merge of its parents'.
-    fn publication_trees(
-        &self,
-        id: &CommitId,
-    ) -> Result<(BTreeSet<FileVersion>, BTreeSet<FileVersion>), NodeError> {
-        let graph = ContentGraph::new(self.loader.store(), &self.repo_path);
-        let commit = self.loader.store().get_commit(id)?;
-        let all = |sides| graph.added(sides, BTreeSet::new(), BTreeSet::new());
-        let tree = all(content::sides(commit.tree_ids()))?.versions;
-        let base = match commit.parent_ids() {
-            [] => BTreeSet::new(),
-            [parent] => {
-                all(content::sides(
-                    self.loader.store().get_commit(parent)?.tree_ids(),
-                ))?
-                .versions
-            }
-            _ => {
-                let repo = self.repo_at(&self.local_heads()?[0])?;
-                let base = pollster::FutureExt::block_on(commit.parent_tree(repo.index()))?;
-                all(content::sides(base.tree_ids()))?.versions
-            }
-        };
-        Ok((tree, base))
     }
 }

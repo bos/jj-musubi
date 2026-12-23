@@ -905,10 +905,14 @@ or earlier version had where the commit no longer does, as a move leaves it.
 `Publication.lean` derives the pending commits, earlier versions and intentional versions from
 jj's operation facts, and decides whether a plan may be sent (`maySend`).
 
-- `charged_coverage`: `coverage` holds for these, given the native contracts in `Native`.
+- `charged_coverage` applies `coverage` under `Native`. The oracle checks this same proposition
+  on the supplied history, including the order of parents and predecessors and whether the
+  earlier versions visible at the basis belong to its history.
   `protected_not_pending`, `known_not_pending`: intentional and known commits aren't pending.
-- `changed_plan_held`: a plan over the limits cannot be sent under the approval of a different
-  plan.
+- `approved_coverage` combines this with `changed_plan_held`. When sending over budget, every
+  retained version outside free history and merge results must be in the approved list. The
+  native token must bind the approval to the exact plan. The tests change limits and outgoing
+  history to check that a saved approval then stops working.
 - Cleanup freezes source intent, contracts operation parents with `Contract.cpar` and adds a
   checkpoint that references every intentional commit version. `cleanup_keeps_current_view`,
   `cleanup_keeps_context` and `cleanup_keeps_unselected` (a surviving operation keeps its

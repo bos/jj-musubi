@@ -1,12 +1,18 @@
 #![allow(clippy::unwrap_used)]
 
 use super::cleanup::CleanupEffect;
+use super::content::ContentId;
+use super::content::FileVersion;
 use super::intent::automatic_git_bookkeeping;
 use super::*;
 use crate::op_id::LocalOp;
 use crate::oracle::Oracle;
+use jj_lib::backend::TreeValue;
+use jj_lib::matchers::EverythingMatcher;
+use jj_lib::merged_tree::MergedTree;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::op_store::OperationId;
+use jj_lib::repo_path::RepoPathBuf;
 use musubi_testutil::TestEnv;
 use musubi_testutil::TestRepo;
 use pollster::FutureExt as _;
@@ -111,7 +117,7 @@ struct ModelCleanup {
     request: serde_json::Value,
     selected: Vec<usize>,
     parents: Vec<(usize, Vec<usize>)>,
-    commits: Vec<CommitId>,
+    commits: HashMap<CommitId, usize>,
     labels: HashMap<LocalOp, usize>,
     canonical_labels: HashMap<OperationId, usize>,
 }
@@ -134,7 +140,7 @@ impl ModelCleanup {
             self.intentional,
             "applied native intent must match Lean"
         );
-        let index = |id: &CommitId| self.commits.binary_search(id).unwrap();
+        let index = |id: &CommitId| self.commits[id];
         let heads = node.canonical_heads().unwrap();
         let current = node.canonical.read_operation_view(&heads[0]).unwrap();
         let operations: Vec<_> = ops.iter().enumerate().map(|(i, id)| {
@@ -226,6 +232,30 @@ fn writes_json(
         .collect()
 }
 
+/// Ask jj to enumerate every leaf of every side, without musubi's subtree shortcuts.
+fn versions(tree: &MergedTree) -> BTreeSet<FileVersion> {
+    let mut files = BTreeSet::new();
+    for side in tree.tree_ids() {
+        let raw = tree
+            .store()
+            .get_tree(RepoPathBuf::root(), side)
+            .block_on()
+            .unwrap();
+        for (path, value) in
+            futures::executor::block_on_stream(raw.entries_matching(&EverythingMatcher))
+        {
+            let id = match value.unwrap() {
+                TreeValue::File { id, .. } => ContentId::File(id),
+                TreeValue::Symlink(id) => ContentId::Symlink(id),
+                TreeValue::GitSubmodule(id) => ContentId::Submodule(id),
+                TreeValue::Tree(_) => unreachable!("jj enumerates leaves"),
+            };
+            files.insert(FileVersion { path, id });
+        }
+    }
+    files
+}
+
 fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
     let heads = node.canonical_heads().unwrap();
     let base = node
@@ -254,6 +284,7 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
     let view = view_roots(&current);
     commits.extend(view.iter().cloned());
     let mut facts = vec![];
+    let mut predecessors: HashMap<_, Vec<CommitId>> = HashMap::new();
     let mut accounting = BTreeSet::new();
     let mut intent_known = true;
     let intent = Intent::new(node);
@@ -290,19 +321,25 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
                 .into_iter()
                 .collect()
         };
-        if !checkpoint && !initial {
-            for (commit, previous) in op.commit_predecessors.iter().flatten() {
-                if previous.is_empty() && view.wc_commit_ids.values().any(|wc| wc == commit) {
-                    history.extend(
-                        node.loader
-                            .store()
-                            .get_commit(commit)
-                            .unwrap()
-                            .parent_ids()
-                            .iter()
-                            .cloned(),
-                    );
-                }
+        for (commit, previous) in op.commit_predecessors.iter().flatten() {
+            predecessors
+                .entry(commit.clone())
+                .or_default()
+                .extend(previous.iter().cloned());
+            if !checkpoint
+                && !initial
+                && previous.is_empty()
+                && view.wc_commit_ids.values().any(|wc| wc == commit)
+            {
+                history.extend(
+                    node.loader
+                        .store()
+                        .get_commit(commit)
+                        .unwrap()
+                        .parent_ids()
+                        .iter()
+                        .cloned(),
+                );
             }
         }
         let required = node.required_commits(std::slice::from_ref(id)).unwrap();
@@ -313,22 +350,35 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
             automatic, frozen, history, op, view, checkpoint, required, parents,
         ));
     }
-    // Every commit the model reads about: those named, their ancestors, and the versions of
-    // their changes visible at the basis, with theirs.
-    let mut commits = node.publication_commit_closure(commits).unwrap();
+    // Native orders both edges, though only parent edges contribute to ancestry.
     let basis = accounting::Known::at(node, &base).unwrap();
     let store = node.loader.store();
-    let visible = |id: &CommitId| basis.versions(&store.get_commit(id).unwrap()).unwrap();
-    let mut versions: HashMap<_, _> = commits.iter().map(|id| (id.clone(), visible(id))).collect();
-    commits.extend(
-        node.publication_commit_closure(versions.values().flatten().cloned())
-            .unwrap(),
-    );
-    let commits: Vec<_> = commits.into_iter().collect();
-    let index = |id: &CommitId| commits.binary_search(id).unwrap();
+    let commits = jj_lib::dag_walk::topo_order_forward(
+        commits,
+        Clone::clone,
+        |id| {
+            let mut edges = store.get_commit(id).unwrap().parent_ids().to_vec();
+            edges.extend(predecessors.remove(id).unwrap_or_default());
+            edges
+        },
+        |id| format!("cycle of parents and predecessors at {id}"),
+    )
+    .unwrap();
+    let labels: HashMap<_, _> = commits
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(i, id)| (id, i))
+        .collect();
+    let index = |id: &CommitId| labels[id];
+    let repo = node.repo_at(&node.local_heads().unwrap()[0]).unwrap();
     let trees: Vec<_> = commits
         .iter()
-        .map(|id| node.publication_trees(id).unwrap())
+        .map(|id| {
+            let commit = store.get_commit(id).unwrap();
+            let base = commit.parent_tree(repo.index()).block_on().unwrap();
+            (versions(&commit.tree()), versions(&base))
+        })
         .collect();
     let mut objects = BTreeMap::new();
     let mut paths = BTreeSet::new();
@@ -339,10 +389,21 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
         objects.entry(&file.id).or_insert(file);
         paths.insert(&file.path);
     }
-    let graph = ContentGraph::new(store, &node.repo_path);
+    // Count bytes actually read, independently of the Git header fast path.
     let sizes: Vec<_> = objects
         .values()
-        .map(|file| graph.content_bytes(file).unwrap())
+        .map(|file| match &file.id {
+            ContentId::File(id) => {
+                let mut reader = store.read_file(&file.path, id).block_on().unwrap();
+                futures::io::copy(&mut reader, &mut futures::io::sink())
+                    .block_on()
+                    .unwrap()
+            }
+            ContentId::Symlink(id) => {
+                store.read_symlink(&file.path, id).block_on().unwrap().len() as u64
+            }
+            ContentId::Submodule(_) => 0,
+        })
         .collect();
     let objects: Vec<_> = objects.into_keys().collect();
     let paths: Vec<_> = paths.into_iter().collect();
@@ -352,17 +413,23 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
             "object": objects.binary_search(&&file.id).unwrap(),
         })
     };
+    let mut ancestry: Vec<BTreeSet<usize>> = Vec::new();
     let commit_rows: Vec<_> = commits
         .iter()
         .zip(&trees)
         .map(|(id, (tree, base_tree))| {
             let commit = store.get_commit(id).unwrap();
-            let versions = versions.remove(id).unwrap_or_else(|| visible(id));
+            let versions = basis.versions(&commit).unwrap();
+            let mut ancestors = BTreeSet::from([index(id)]);
+            for parent in commit.parent_ids() {
+                ancestors.extend(&ancestry[index(parent)]);
+            }
+            ancestry.push(ancestors);
             json!({
                 "tree": tree.iter().map(&file_json).collect::<Vec<_>>(),
                 "base": base_tree.iter().map(&file_json).collect::<Vec<_>>(),
                 "parents": commit.parent_ids().iter().map(&index).collect::<Vec<_>>(),
-                "ancestors": node.publication_commit_closure([id.clone()]).unwrap().iter().map(&index).collect::<Vec<_>>(),
+                "ancestors": ancestry[index(id)],
                 "known": versions.iter().map(&index).collect::<Vec<_>>(),
             })
         })
@@ -466,6 +533,7 @@ fn compare_model(node: &mut NodeRepo, selected: &[String]) -> ModelCleanup {
         assert_eq!(reply["afterFits"], !after.held());
         assert_eq!(content, after.content);
     }
+    let commits = labels;
     let mut labels: HashMap<_, _> = all_ops
         .iter()
         .filter_map(|id| node.local_of(id).map(|local| (local, op_index(id))))
@@ -1581,7 +1649,17 @@ fn raw_tree_walk_includes_directory_sides_of_file_directory_conflicts() {
     repo.jj(&["new", file.trim(), dir.trim()]);
     let node = start(&repo);
     let current = CommitId::try_from_hex(commit_id(&repo, "@").trim()).unwrap();
-    let (files, _) = node.publication_trees(&current).unwrap();
+    let store = node.loader.store();
+    let tree = store.get_commit(&current).unwrap().tree();
+    let files = ContentGraph::new(store, &node.repo_path)
+        .added(
+            content::sides(tree.tree_ids()),
+            BTreeSet::new(),
+            BTreeSet::new(),
+        )
+        .unwrap()
+        .versions;
+    assert_eq!(files, versions(&tree));
     assert!(
         files
             .iter()

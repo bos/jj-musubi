@@ -1542,11 +1542,18 @@ hash-visible annotation step before `Contract.cpar` changes ordered parents. The
 ancestry theorems of `Contract.lean` are used directly, rather than assuming that a flat list
 proves graph safety.
 
-`node::publication::tests` builds actual repositories using jj commands. It gives the oracle each
-commit's raw tree, its parents' merged tree, its parents and ancestors, and the versions of its
-change visible at the basis. The oracle derives the known commits from the operations through
-the basis. The tests compare pending commits, exact file-version sets, intentional commit sets,
-unique path counts, byte counts, budget decisions, approval and stale-source decisions.
+`node::publication::tests` builds repositories using jj commands. It numbers commits after
+both parents and recorded predecessors, building ancestry through parents alone. The oracle
+checks `Native`, the premises of `charged_coverage`, before comparing results. A smoke case must
+refuse a commit as its own predecessor. The fixtures use jj's recursive tree iterator on every
+raw side and count bytes by reading objects to check musubi's selective tree walk and use of
+Git object headers. For intentional commits it suffices to look up the candidate paths once
+per distinct tree (`delta_by_side`). Counting trees at that lookup in
+`cleanup_preserves_private_slash_workspace_names_and_explicit_old_versions` gave two distinct
+trees for five trees across commits.
+
+The tests compare pending commits, exact file-version sets, intentional commit sets, unique
+path counts, byte counts, budget decisions, approval and stale-source decisions.
 `jjs_index_at_an_operation_is_what_the_operations_up_to_it_refer_to` pins what jj's index at an
 operation holds, which the native code reads as what the hub has. Selected-cleanup fixtures
 compare the preview and the *applied native state*, including ordered contracted parents and
@@ -1569,11 +1576,8 @@ path list. The fixture stops its daemons after setup to keep the inspected opera
 reproducible. A fixture pins that `jj git init` in a Git clone makes the commits that only remote
 branches and tags reach intentional.
 
-The native source contracts remain explicit: jj's creation/rewrite records, automatic snapshot
-flag and pinned command descriptions identifying selected revisions; complete commit/tree-side
-object closure, raw tree sides and actual byte sizes; what jj's index at an operation holds;
-collision-resistant content identities, with operation-image coalescence refused; and
-canonicalization's view, expected-ref and causal-presence projections. Prepared native effects are
-read back and checked before op-head installation. These focused checks do not establish a full
-refinement of every native jj command. A publication hold is an intentional lack of send progress;
-convergence requires holds eventually resolving.
+The oracle shares the native observations of jj's rewrite records, snapshot flag, decoded
+revision selections, required commit ids and versions visible at the basis. Checking their
+consistency cannot prove that the observations are complete. Native checks also cover refusing
+operation images that coalesce and reading back the prepared view, expected refs and causal
+presence before installing op heads. Convergence requires publication holds eventually resolving.

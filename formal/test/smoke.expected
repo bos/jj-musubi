@@ -58,3 +58,4 @@
 {"kept":[0,1,2],"merge":[2],"ok":true}
 {"kept":[0,1,2,3,4],"merge":[2,4,3],"ok":true}
 {"error":"bad request: every parent must be numbered before its operation","ok":false}
+{"error":"bad request: publication history violates Native","ok":false}

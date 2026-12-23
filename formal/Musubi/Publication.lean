@@ -54,6 +54,7 @@ def references (ops : List Operation) : List Nat := (ops.flatMap Operation.requi
 
 /-- jj's commits, as the native side reads them. -/
 structure Commits where
+  ids : List Nat
   /-- Every version in every raw side of the commit's tree. -/
   tree : Nat → List File
   /-- Every version in jj's merge of the commit's parents' trees. -/
@@ -117,24 +118,29 @@ theorem mem_closure {cs : Commits} {roots : List Nat} {c : Nat} :
     c ∈ closure cs roots ↔ ∃ r ∈ roots, c ∈ cs.ancestors r := by
   simp [closure, List.mem_eraseDups, List.mem_flatMap]
 
-/-- What the theorems assume of the native side. The oracle fixtures don't check these, which
-hold of jj's history: ancestors are closed and include the commit; parents and recorded
-predecessors come earlier in an order of creation, `<` here (a commit's id names its parents,
-and a predecessor existed before the version written from it); recorded predecessors are
-required by their operation; and a version visible at the basis is one the hub has. -/
-structure Native (cs : Commits) (known : List Nat) (ops : List Operation) : Prop where
-  self_mem : ∀ c, c ∈ cs.ancestors c
-  trans : ∀ c a, a ∈ cs.ancestors c → ∀ b ∈ cs.ancestors a, b ∈ cs.ancestors c
-  parent_mem : ∀ c q, q ∈ cs.parents c → q ∈ cs.ancestors c
-  parent_lt : ∀ c q, q ∈ cs.parents c → q < c
-  known_free : ∀ c s, s ∈ cs.known c → s ∈ closure cs known
-  previous_required : ∀ op ∈ ops, ∀ w ∈ op.writes, ∀ s ∈ w.previous, s ∈ op.required
-  previous_lt : ∀ op ∈ ops, ∀ w ∈ op.writes, ∀ s ∈ w.previous, s < w.commit
+/-- Executable premises of the coverage proof. Ancestor rows include the commit and are
+closed under parents. Parents and recorded predecessors precede the commit in table order.
+Each predecessor is required by its operation and each visible prior belongs to the basis. -/
+def Native (cs : Commits) (known : List Nat) (ops : List Operation) : Prop :=
+  (∀ r ∈ known ++ protectedRoots ops ++ references ops, r ∈ cs.ids) ∧
+  (∀ r ∈ cs.ids, r ∈ cs.ancestors r ∧ ∀ c ∈ cs.ancestors r,
+    c ∈ cs.ids ∧ (∀ p ∈ cs.parents c, p < c ∧ p ∈ cs.ancestors r) ∧
+      ∀ s ∈ cs.known c, s ∈ closure cs known) ∧
+  (∀ op ∈ ops, ∀ w ∈ op.writes, w.commit ∈ cs.ids ∧
+    ∀ s ∈ w.previous, s < w.commit ∧ s ∈ op.required)
+
+instance (cs : Commits) (known : List Nat) (ops : List Operation) :
+    Decidable (Native cs known ops) := by
+  unfold Native; infer_instance
+
+private theorem Native.protected_self {cs : Commits} {known : List Nat} {ops : List Operation}
+    (hn : Native cs known ops) (c : Nat) (h : c ∈ protectedRoots ops) : c ∈ cs.ancestors c :=
+  (hn.2.1 c (hn.1 c (by simp [h]))).1
 
 theorem protected_not_pending {cs : Commits} {known : List Nat} {ops : List Operation} {c : Nat}
     (hn : Native cs known ops) (h : c ∈ protectedRoots ops) : c ∉ pending cs known ops := by
   have : c ∈ freeCommits cs known ops :=
-    mem_closure.mpr ⟨c, List.mem_append_right _ h, hn.self_mem c⟩
+    mem_closure.mpr ⟨c, List.mem_append_right _ h, hn.protected_self c h⟩
   simp [pending, List.mem_filter, this]
 
 theorem known_not_pending {cs : Commits} {known : List Nat} {ops : List Operation} {c : Nat}
@@ -152,21 +158,27 @@ theorem closed (cs : Commits) (known : List Nat) (ops : List Operation)
   pend_of c hU hF := by simp [pending, List.mem_filter, hU, hF]
   parents c hU _ q hq := by
     obtain ⟨r, hr, hc⟩ := mem_closure.mp hU
-    exact Or.inr ⟨hn.parent_lt c q hq,
-      mem_closure.mpr ⟨r, hr, hn.trans r c hc q (hn.parent_mem c q hq)⟩⟩
-  prior c _ _ s hs := by
+    have row := hn.2.1 r (hn.1 r (List.mem_append_right _ hr))
+    obtain ⟨hlt, hp⟩ := (row.2 c hc).2.1 q hq
+    exact Or.inr ⟨hlt, mem_closure.mpr ⟨r, hr, hp⟩⟩
+  prior c hU _ s hs := by
     simp only [graph, priors, List.mem_append, List.mem_flatMap, List.mem_filter,
       beq_iff_eq] at hs
     rcases hs with hk | ⟨w, ⟨hw, hwc⟩, hs⟩
-    · obtain ⟨r, hr, hsr⟩ := mem_closure.mp (hn.known_free c s hk)
-      exact Or.inl (mem_closure.mpr ⟨r, List.mem_append_left _ hr, hsr⟩)
+    · obtain ⟨r, hr, hc⟩ := mem_closure.mp hU
+      have row := hn.2.1 r (hn.1 r (List.mem_append_right _ hr))
+      obtain ⟨k, hm, hsk⟩ := mem_closure.mp ((row.2 c hc).2.2 s hk)
+      exact Or.inl (mem_closure.mpr ⟨k, List.mem_append_left _ hm, hsk⟩)
     · obtain ⟨op, hop, hw⟩ := hw
-      refine Or.inr ⟨hwc ▸ hn.previous_lt op hop w hw s hs, mem_closure.mpr ⟨s, ?_, hn.self_mem s⟩⟩
-      simp only [references, List.mem_eraseDups, List.mem_flatMap]
-      exact ⟨op, hop, hn.previous_required op hop w hw s hs⟩
+      obtain ⟨hlt, hreq⟩ := (hn.2.2 op hop w hw).2 s hs
+      have hr : s ∈ references ops := by
+        simp only [references, List.mem_eraseDups, List.mem_flatMap]
+        exact ⟨op, hop, hreq⟩
+      have row := hn.2.1 s (hn.1 s (List.mem_append_right _ hr))
+      exact Or.inr ⟨hwc ▸ hlt, mem_closure.mpr ⟨s, hr, row.1⟩⟩
   ref_free r hr := by
     simp only [refs, List.mem_filter] at hr
-    exact mem_closure.mpr ⟨r, List.mem_append_right _ hr.1, hn.self_mem r⟩
+    exact mem_closure.mpr ⟨r, List.mem_append_right _ hr.1, hn.protected_self r hr.1⟩
 
 /-- Safety, for the operations' own definitions: every version a retained commit has is
 charged, or the hub has or gets it with intentional history, or jj's merge of a pending
@@ -177,6 +189,23 @@ theorem charged_coverage {cs : Commits} {known : List Nat} {ops : List Operation
     f ∈ charged cs known ops ∨ (∃ k ∈ freeCommits cs known ops, f ∈ cs.tree k) ∨
       ∃ c' ∈ closure cs (references ops), f ∈ mergeCreated (graph cs ops) c' :=
   coverage (closed cs known ops hn) (c + 1) c (by omega) hc hf
+
+/-- For a publication over budget, every retained file version outside free history and
+merge results must appear in the user's approved list. The token binding the native approval
+to that list is a separate implementation obligation. -/
+theorem approved_coverage {cs : Commits} {known : List Nat} {ops : List Operation}
+    (hn : Native cs known ops) {limits : Limits} {approved plan : Plan}
+    (hfiles : plan.extra = charged cs known ops)
+    (hlarge : fits limits (fileCount plan.extra) plan.bytes = false)
+    (hsend : maySend limits plan (some approved) = true)
+    {c : Nat} (hc : c ∈ closure cs (references ops)) {f : File} (hf : f ∈ cs.tree c) :
+    f ∈ approved.extra ∨ (∃ k ∈ freeCommits cs known ops, f ∈ cs.tree k) ∨
+      ∃ c' ∈ closure cs (references ops), f ∈ mergeCreated (graph cs ops) c' := by
+  by_cases same : approved = plan
+  · rw [same, hfiles]
+    exact charged_coverage hn hc hf
+  · rw [changed_plan_held limits approved plan hlarge same] at hsend
+    contradiction
 
 /-- Sealing changes hash-visible nonparent content. It precedes contraction and is not
 identified with the source operation's immutable body or physical jj id. -/

@@ -14,13 +14,15 @@ use musubi_sync::hive::Hive;
 use musubi_testutil::TestEnv;
 use musubi_testutil::TestRepo;
 
-fn add(hive: &mut Hive, repo: &TestRepo) -> usize {
+fn add(hive: &mut Hive, repo: &TestRepo, files: u64, bytes: u64) -> usize {
     let mut settings = repo.settings();
     let mut config = settings.config().clone();
     config.add_layer(
         ConfigLayer::parse(
             ConfigSource::CommandArg,
-            "musubi.publication.max-files = 10\nmusubi.publication.max-bytes = 32\n",
+            &format!(
+                "musubi.publication.max-files = {files}\nmusubi.publication.max-bytes = {bytes}\n"
+            ),
         )
         .unwrap(),
     );
@@ -54,8 +56,8 @@ fn held_snapshots_receive_other_work_and_cleanup_never_uploads_the_accident() {
     let alpha = env.init_repo("alpha");
     let beta = env.init_repo("beta");
     let mut hive = Hive::new(&env.root().join("hub"), Backend::GIT).unwrap();
-    let a = add(&mut hive, &alpha);
-    let b = add(&mut hive, &beta);
+    let a = add(&mut hive, &alpha, 0, 32);
+    let b = add(&mut hive, &beta, 10, 32);
     hive.sync_all().unwrap();
     alpha.write_file("README.txt", "README");
     alpha.write_file("AGENTS.md", "keep");
@@ -163,9 +165,10 @@ fn an_exact_override_sends_held_content_but_does_not_approve_later_snapshots() {
     let env = TestEnv::new();
     let repo = env.init_repo("alpha");
     let mut hive = Hive::new(&env.root().join("hub"), Backend::GIT).unwrap();
-    let a = add(&mut hive, &repo);
+    let a = add(&mut hive, &repo, 1, 0);
     hive.sync(a).unwrap();
-    repo.write_file("large", &"x".repeat(64));
+    repo.write_file("first", "x");
+    repo.write_file("second", "y");
     repo.jj(&["status"]);
     let first = current(&repo);
     assert!(held(&hive.sync(a).unwrap_err()));
@@ -184,7 +187,8 @@ fn an_exact_override_sends_held_content_but_does_not_approve_later_snapshots() {
             .unwrap()
             .is_empty()
     );
-    repo.write_file("another", &"y".repeat(64));
+    repo.write_file("third", "z");
+    repo.write_file("fourth", "w");
     repo.jj(&["status"]);
     let second = current(&repo);
     assert!(held(&hive.sync(a).unwrap_err()));
@@ -197,7 +201,7 @@ fn an_exact_override_sends_held_content_but_does_not_approve_later_snapshots() {
         [second]
     );
     // An explicit commit makes those files intentional history and needs no override.
-    repo.jj(&["commit", "-m", "Keep both large files"]);
+    repo.jj(&["commit", "-m", "Keep the files"]);
     hive.sync(a).unwrap();
 }
 
@@ -209,11 +213,11 @@ fn a_first_join_hold_does_not_turn_unoffered_history_into_legacy_history() {
     let mut hive = Hive::new(&env.root().join("hub"), Backend::GIT).unwrap();
     alpha.write_file("base", "base");
     alpha.jj(&["commit", "-m", "base"]);
-    let a = add(&mut hive, &alpha);
+    let a = add(&mut hive, &alpha, 0, 32);
     hive.sync(a).unwrap();
     beta.write_file("junk", &"x".repeat(64));
     beta.jj(&["status"]);
-    let b = add(&mut hive, &beta);
+    let b = add(&mut hive, &beta, 10, 32);
     assert!(held(&hive.sync(b).unwrap_err()));
     std::fs::remove_file(beta.path().join("junk")).unwrap();
     beta.jj(&["status"]);

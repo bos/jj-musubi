@@ -671,6 +671,7 @@ def publicationReply (j : Json) : Except String Json := do
   let ancestorRows ← rows.mapM (getNats · "ancestors")
   let knownRows ← rows.mapM (getNats · "known")
   let cs : Publication.Commits := {
+    ids := List.range rows.size
     tree := fun c => trees[c]?.getD []
     base := fun c => bases[c]?.getD []
     parents := fun c => parentRows[c]?.getD []
@@ -680,6 +681,8 @@ def publicationReply (j : Json) : Except String Json := do
   let operations ← j.getObjValAs? (Array Json) "operations"
   let operations ← operations.toList.mapM decodeOperation
   let known ← getNats j "known"
+  unless decide (Publication.Native cs known operations) do
+    throw "publication history violates Native"
   let selected ← getNats j "selected"
   let view ← getNats j "view"
   let limits : Publication.Limits := ⟨← getNat j "maxFiles", ← getNat j "maxBytes"⟩

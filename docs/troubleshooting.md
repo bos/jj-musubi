@@ -225,12 +225,21 @@ workspace. Otherwise try a smaller selection, or approve the inspected history o
 all of it shared.
 
 If the command says "cleanup finished, but workspace metadata could not be updated", history
-was already pruned. Restore write access to the named workspaces' metadata, then run `jj status`
-there and follow any recovery hint. Native jj recovery may restore discarded history. Inspect
-`musubi sync --outgoing` again and prune the newly reported operations if needed; the original
-operation ids may no longer exist. The history rewrite and metadata updates leave checked-out
-files untouched; the preceding snapshot follows jj's normal colocated Git import/export behavior
-and may update checkout files.
+was already pruned. An interrupted cleanup may also leave a workspace on an old operation.
+Recovering it can bring back discarded history and check out an older version of your files.
+Even `jj status` can do this if `snapshot.auto-update-stale` is on.
+
+1. Run `musubi daemon stop` to pause syncing on this machine. Before running jj, copy edits
+   outside the repo and note any deletions in each affected workspace.
+2. Restore write access to the workspace metadata. Run
+   `jj --config=snapshot.auto-update-stale=false status` in each workspace. If jj reports
+   sibling operations, run the `jj op integrate` command it suggests, then repeat the status
+   check. If it reports a stale working copy, follow its `jj workspace update-stale` hint.
+3. Check the files against your backup. If jj checked out an older version, look for the
+   version with your edits in `jj log --summary -r 'divergent()'`. Restore just the affected
+   paths with `jj restore --from <commit-id> <paths>...` or use your backup.
+4. Inspect `musubi sync --outgoing` again and prune any unwanted operations before running
+   `musubi daemon start` if the daemon was running. The original operation ids may have changed.
 
 To recover wanted files without approving held history, [make and verify a new
 copy](#rescue-work-in-a-new-copy). Copy only the files you want into it. Don't copy

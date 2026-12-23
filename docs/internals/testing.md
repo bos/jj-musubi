@@ -420,6 +420,8 @@ invocation marker selects the CLI's capture while retaining unselected recovery 
 later native snapshot. In the same module,
 `operation_prefixes_distinguish_unique_missing_and_ambiguous_ids` checks the prefix lookup
 that outgoing reports and cleanup share, including duplicate ids.
+After the checkpoint goes in, `interrupted_cleanup_keeps_each_workspaces_snapshot_basis`
+checks [partial updates and recovery](conformance.md#snapshot-publication).
 `snapshot_bytes_are_unique_and_intentional_commits_are_exempt` checks that two paths to
 one object each show its size while the operation and report count its bytes once.
 

@@ -2026,6 +2026,9 @@
     "crates/musubi/src/sync.rs": "coordination"
   },
   "oracleModels": {
+    "finishRecords": [
+      "Publication"
+    ],
     "publication": [
       "Publication",
       "Contract"

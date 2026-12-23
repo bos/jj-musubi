@@ -318,6 +318,9 @@ pub enum Command {
     /// versions may become unrecoverable. jj config keys musubi.publication.max-files and
     /// musubi.publication.max-bytes set the limits; 0 disables the corresponding limit.
     ///
+    /// If pruning stops partway through, back up edits in every workspace before running jj.
+    /// Recovery can change files.
+    ///
     /// `jj op abandon` of operations the hive already has stops this copy syncing for good,
     /// since other machines keep them. To discard operations not yet sent, use --prune.
     Sync {

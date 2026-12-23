@@ -18,7 +18,6 @@ use jj_lib::ref_name::WorkspaceNameBuf;
 use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo as _;
 use jj_lib::working_copy::LockedWorkingCopy;
-use jj_lib::workspace::WorkspaceLoaderFactory as _;
 use pollster::FutureExt as _;
 use serde::Deserialize;
 use serde::Serialize;
@@ -56,11 +55,12 @@ impl PublicationCleanup {
     }
 }
 
+#[cfg(test)]
+#[path = "tests/recovery.rs"]
+mod recovery;
+
 /// What an applied cleanup did.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "tests read the images and checkpoint")
-)]
+#[cfg_attr(not(test), expect(dead_code, reason = "tests read the images"))]
 pub(super) struct CleanupEffect {
     /// How many operations it removed.
     pub(super) pruned: usize,
@@ -234,14 +234,8 @@ impl NodeRepo {
                 path: root.clone(),
                 reason: err.to_string(),
             };
-            let workspace = jj_lib::workspace::DefaultWorkspaceLoaderFactory
-                .create(&root)
-                .map_err(|err| cannot_read(&err))?
-                .load(
-                    self.loader.settings(),
-                    &jj_lib::default_backend_factories::default_backend_factories(),
-                    &jj_lib::default_backend_factories::default_working_copy_factories(),
-                )
+            let workspace = self
+                .load_workspace(&root)
                 .map_err(|err| cannot_read(&err))?;
             if workspace.workspace_name().as_str() != name.as_str()
                 || workspace
@@ -493,6 +487,19 @@ impl NodeRepo {
         token: &str,
         cache: &mut PublicationCache,
     ) -> Result<CleanupEffect, NodeError> {
+        let (effect, workspaces) = self.install_cleanup(selectors, token, cache)?;
+        self.finish_cleanup(workspaces, &effect.checkpoint)?;
+        Ok(effect)
+    }
+
+    /// The checkpoint is visible once this returns. Workspace metadata is still locked
+    /// and records the old operations until each workspace is finished separately.
+    fn install_cleanup(
+        &mut self,
+        selectors: &[String],
+        token: &str,
+        cache: &mut PublicationCache,
+    ) -> Result<(CleanupEffect, Vec<CleanupWorkspace>), NodeError> {
         let plan = self.preview_publication_cleanup(selectors, cache)?;
         if token != plan.token {
             return Err(PublicationError::OutgoingChanged.into());
@@ -522,12 +529,12 @@ impl NodeRepo {
             return Err(PublicationError::OutgoingChanged.into());
         }
         drop(lock);
-        self.finish_cleanup(workspaces, &checkpoint)?;
-        Ok(CleanupEffect {
+        let effect = CleanupEffect {
             pruned: plan.selected.len(),
             images: contraction.movements,
             checkpoint,
-        })
+        };
+        Ok((effect, workspaces))
     }
 
     /// Reads the head under the op-head lock, refusing it unless it is the one the preview

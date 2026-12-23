@@ -732,6 +732,13 @@ def publicationReply (j : Json) : Except String Json := do
     ("afterView", nats afterState.view),
     ("afterIntentional", nats (Publication.protectedRoots afterState.operations))]
 
+def finishRecordsReply (j : Json) : Except String Json := do
+  let checkpoint ← j.getObjValAs? String "checkpoint"
+  let records ← j.getObjValAs? (List (String × String)) "records"
+  let saved ← j.getObjValAs? (List Bool) "saved"
+  return Json.mkObj [("ok", toJson true),
+    ("records", toJson (Publication.finishRecords checkpoint records saved))]
+
 /-- Every stage of a first sync, with the gate decisions and all its successors. -/
 def firstSyncReply (_ : Json) : Except String Json := do
   let stages : List FirstSync.Stage :=
@@ -759,7 +766,8 @@ abbrev Session := Option (Nat × EState)
 /-- Requests that need no session, by `op`, whose errors are bad requests: the decoding failing,
 or the model refusing what was decoded. -/
 def badRequestOps : List (String × (Json → Except String Json)) :=
-  [("publication", publicationReply), ("chunks", chunksReply), ("refresh", refreshReply),
+  [("publication", publicationReply), ("finishRecords", finishRecordsReply),
+    ("chunks", chunksReply), ("refresh", refreshReply),
     ("attempts", attemptsReply), ("names", namesReply), ("copies", copiesReply),
     ("copy-detach", copyDetachReply), ("firstSync", firstSyncReply),
     ("expected", expectedReply), ("refs", refsReply), ("opHeads", OpHeads.Json.reply),

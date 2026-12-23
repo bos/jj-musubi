@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- If pruning finishes but a workspace's metadata can't be updated, musubi now warns you
+  to back up edits there before running jj. Its recovery can check out an older version.
+  See [recovering after cleanup](docs/troubleshooting.md#accidental-files-and-cleanup).
+
 - If `jj workspace add` stops after recording the directory of a workspace with a `/` in
   its name, the daemon now checks for it again before syncing. Rename the workspace in
   its directory before syncing, as for a completed add.

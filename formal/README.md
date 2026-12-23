@@ -120,7 +120,7 @@ adapters meet those conditions.
 | `Musubi/Names.lean` | The candidate prefixes a machine's workspaces can be shown under, and the first one free. |
 | `Musubi/Identity.lean` | Names copies record (`musubi.name`), how long each has held its name, and the names a machine shows the copies present under, with `#guard` tests of them. |
 | `Musubi/PublicationDelta.lean` | What pending commits add: each one's versions new against its parents, their merge and its earlier versions, the safety of charging only those, and how that compares with the definition it replaced. |
-| `Musubi/Publication.lean` | Pending commits, priors and intentional versions from jj's operation facts, exact approval, selected operation cleanup, and checks of the prepared result before installation. |
+| `Musubi/Publication.lean` | Pending commits, priors and intentional versions from jj's operation facts, exact approval, selected operation cleanup, checks before installation and workspace updates after it. |
 | `Musubi/OpHeads.lean` | What musubi decides about op heads it moves, as a pure function for the oracle and the code: `same` (`plan::same`); and what it reads of operations. |
 | `Musubi/OpHeadsJson.lean` | The oracle's `opHeads` request. |
 | `Musubi/OpHeadsRace.lean` | A small model of the op heads among jj commands, `jj op abandon`, `jj op integrate` and musubi's moves, and its theorems. |
@@ -923,6 +923,11 @@ jj's operation facts, and decides whether a plan may be sent (`maySend`).
 - `applyCleanup` installs a prepared result only if its checks pass: `stale_cleanup_refused`
   (the expected heads differ), `uncertain_cleanup_refused` (`intentKnown` is false), and
   `installed_keeps_view_context`, `installed_keeps_intentional` for what it installs.
+- After installation, `finishRecords` models a prefix of workspace metadata saves, each of
+  which may fail. `finish_keeps_bases` shows that every workspace still records the same
+  working-copy commit, given the check of commit identity under the locks. The recorded
+  operations can now differ. Native tests check the premise against jj. The proof assumes
+  the locks exclude other writers and ends before jj recovers a stale workspace.
 
 The oracle evaluates these same definitions, with native jj fixtures comparing exact sets and
 applied effects; see [conformance](../docs/internals/conformance.md#snapshot-publication).

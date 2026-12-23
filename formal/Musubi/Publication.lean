@@ -373,4 +373,30 @@ theorem installed_keeps_intentional (cs : Commits) (known expected : List Nat)
     c ∈ references installed.operations :=
   (installed_effect happly).2 c hc
 
+/-- Once the checkpoint is at the head, jj saves each workspace's recorded operation
+separately. Each bit says whether that save took effect. On interruption the bits end
+early, leaving the remaining records untouched. -/
+def finishRecords (checkpoint : String) :
+    List (String × String) → List Bool → List (String × String)
+  | (name, old) :: rest, saved :: more =>
+    (name, if saved then checkpoint else old) :: finishRecords checkpoint rest more
+  | records, _ => records
+
+/-- Under the commit-identity check made with all workspaces locked, any pattern of
+failures or interruption leaves every file tree based on the same commit. The operation
+itself may still be stale. -/
+theorem finish_keeps_bases {α : Type} (basis : String × String → α)
+    (checkpoint : String) (records : List (String × String)) (saved : List Bool)
+    (checked : ∀ r ∈ records, basis (r.1, checkpoint) = basis r) :
+    (finishRecords checkpoint records saved).map basis = records.map basis := by
+  induction records generalizing saved with
+  | nil => simp [finishRecords]
+  | cons r rest ih =>
+    obtain ⟨name, old⟩ := r
+    cases saved with
+    | nil => rfl
+    | cons b more =>
+      have tail := ih more (fun r h => checked r (List.mem_cons_of_mem _ h))
+      cases b <;> simp [finishRecords, tail, checked (name, old) (by simp)]
+
 end Musubi.Publication

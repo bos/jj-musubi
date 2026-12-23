@@ -67,6 +67,7 @@ open Musubi
 #assert_axioms Publication.uncertain_cleanup_refused
 #assert_axioms Publication.stale_cleanup_refused
 #assert_axioms Publication.changed_plan_held
+#assert_axioms Publication.finish_keeps_bases
 #assert_axioms PublicationDelta.coverage
 #assert_axioms PublicationDelta.old_subset
 #assert_axioms PublicationDelta.extra_free

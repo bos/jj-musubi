@@ -159,7 +159,9 @@ pub enum PublicationError {
     PreviewMismatch,
     /// Each workspace whose metadata jj couldn't update, with where it is and why.
     #[error(
-        "cleanup finished, but workspace metadata could not be updated for {}",
+        "cleanup finished, but workspace metadata could not be updated for {}\n\
+         Hint: run `musubi daemon stop` and back up edits in these workspaces before running jj. \
+         Recovery can change files.",
         .0.join("; ")
     )]
     WorkspacesNotUpdated(Vec<String>),

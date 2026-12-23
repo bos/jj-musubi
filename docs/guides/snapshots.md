@@ -81,10 +81,13 @@ from colocated Git refs, which can rebase commits and update checkout files. Aut
 working-copy recovery is disabled for this step, even when `snapshot.auto-update-stale` is
 enabled; follow jj's recovery hint if the workspace is already stale.
 
-Every local workspace must have a current recorded basis, including secondary workspaces. If
-cleanup names a workspace that needs updating, run `jj status` there and follow its recovery
-hint, then retry. For inaccessible or missing workspace metadata, follow the
-[recovery advice](../troubleshooting.md#accidental-files-and-cleanup).
+If pruning refuses to start because a workspace is stale, run
+`jj --config=snapshot.auto-update-stale=false status` there and follow jj's recovery hint.
+Check secondary workspaces too, then retry.
+
+If pruning stops partway through or finishes with a workspace metadata error, **back up edits
+in every affected workspace before running jj**. Even `jj status` can replace files during
+automatic recovery. See [recovery advice](../troubleshooting.md#accidental-files-and-cleanup).
 
 Now check that the hold is lifted:
 

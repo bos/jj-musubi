@@ -1609,6 +1609,14 @@ path list. The fixture stops its daemons after setup to keep the inspected opera
 reproducible. A fixture pins that `jj git init` in a Git clone makes the commits that only remote
 branches and tags reach intentional.
 
+After installation, `interrupted_cleanup_keeps_each_workspaces_snapshot_basis` compares
+`finishRecords` with jj's workspace names and recorded operations after reopening the repo.
+The fixture stops after one of three saves, or obstructs jj's second checkout record so its
+atomic replacement fails. It checks the commit identity premise against jj before cleanup and
+its conclusion afterwards. A crash can leave approval on disk, but neither the checkpoint nor
+the history that jj restores in recovery matches the approved report. The test verifies the
+edit and deletion remain recoverable together even if jj checks out a divergent version.
+
 The oracle and implementation share jj's rewrite records and snapshot flag, the classification
 of automatic Git and musubi operations, retained intent decoding, initial intent and revision
 selection. After cleanup, the oracle reads back intent and commit closure with the production

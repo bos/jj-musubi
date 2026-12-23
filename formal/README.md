@@ -508,7 +508,8 @@ with permission already granted. `applied_kept` and `apply_blocks_stop` prove th
 sequence of events after a grant retains it and rules out a successful cancellation.
 `exit_requires_leave` and `stopped_stays` prove that cancellation can end the worker only
 after the copy leaves its hive, and then the gate stays shut. `failed_retries` says a failed
-membership write lets the worker try again. Scheduling, other reasons to end a worker and
+membership write lets the worker try again even after more cancellation events. Scheduling,
+other reasons to end a worker and
 the result of file writes are outside this model. See the [conformance
 check](../docs/internals/conformance.md#stopping-a-first-sync).
 

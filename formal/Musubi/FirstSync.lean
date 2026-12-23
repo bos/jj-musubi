@@ -59,7 +59,14 @@ theorem stopped_stays (events : List Event) :
   | nil => rfl
   | cons e es ih => cases e <;> exact ih
 
-/-- A failed leave lets the worker try the sync again. -/
-theorem failed_retries : mayApply (step .stopping .failed) = true := by decide
+/-- After a failed leave, no sequence of late cancellation events can block a retry. -/
+theorem failed_retries (events : List Event) :
+    mayApply (events.foldl step (step .stopping .failed)) = true := by
+  suffices ∀ s, s = .closed ∨ s = .applied → mayApply (events.foldl step s) = true from
+    this .closed (.inl rfl)
+  induction events with
+  | nil => rintro _ (rfl | rfl) <;> decide
+  | cons e es ih =>
+    rintro _ (rfl | rfl) <;> apply ih <;> cases e <;> decide
 
 end Musubi.FirstSync

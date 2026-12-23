@@ -1,6 +1,7 @@
 //! Which copies are present at canonical operations (see `crate::presence`), and forgetting
 //! copies: another machine's, as `musubi forget` does, or this one's, as `musubi leave` does.
 
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use jj_lib::backend::CommitId;
 use jj_lib::object_id::ObjectId as _;
 use jj_lib::op_store::RefTarget;
 use jj_lib::op_store::View;
+use jj_lib::ref_name::WorkspaceName;
 use jj_lib::ref_name::WorkspaceNameBuf;
 use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo as _;
@@ -212,11 +214,16 @@ impl NodeRepo {
             return Ok(None);
         }
         let own: Vec<(WorkspaceNameBuf, RemovedWorkspace)> = self
-            .own_workspaces(&repo, &canonical)?
-            .into_iter()
+            .own_workspaces(repo.view(), &canonical)
             .map(|(name, commit)| {
-                let git_head = repo.view().git_head(&name).clone();
-                (name, RemovedWorkspace { commit, git_head })
+                let git_head = repo.view().git_head(name).clone();
+                (
+                    name.clone(),
+                    RemovedWorkspace {
+                        commit: commit.clone(),
+                        git_head,
+                    },
+                )
             })
             .collect();
         let mut tx = repo.start_transaction();
@@ -282,10 +289,7 @@ impl NodeRepo {
         )));
         while let Some(op) = ops.try_next().block_on()? {
             let view = op.view().block_on()?;
-            if !self
-                .own_of_view(view.wc_commit_ids().clone(), &canonical)
-                .is_empty()
-            {
+            if self.own_workspaces(&view, &canonical).next().is_some() {
                 break;
             }
             let metadata = op.metadata();
@@ -319,45 +323,34 @@ impl NodeRepo {
         self.replace_hidden_working_copies(true)
     }
 
-    /// This machine's own workspaces in `repo`'s view, whose canonical form is `canonical`.
-    pub(super) fn own_workspaces(
+    /// Select this machine's workspaces without copying the view.
+    pub(super) fn own_workspaces<'v>(
         &self,
-        repo: &ReadonlyRepo,
+        view: &'v jj_lib::view::View,
         canonical: &CanonicalOp,
-    ) -> Result<BTreeMap<WorkspaceNameBuf, CommitId>, NodeError> {
-        Ok(self.own_of_view(repo.view().wc_commit_ids().clone(), canonical))
+    ) -> impl Iterator<Item = (&'v WorkspaceNameBuf, &'v CommitId)> {
+        let own = self.own_workspace_filter(canonical);
+        view.wc_commit_ids()
+            .iter()
+            .filter(move |(name, _)| own(name))
     }
 
-    /// This machine's of `workspaces`, a local view's, whose canonical form is `canonical`:
-    /// every one whose name has no `/`, and of those with one, those jj's workspace store
-    /// records a directory for, as it does for no other machine's (`slashed_workspaces`),
-    /// read as the store is now. Those are this machine's to keep but not to publish
-    /// (`view::is_publishable`), and the copy doesn't sync while its op heads have one. Any
-    /// other name with a `/` is one another machine's workspace is shown by, here or in a
-    /// view `jj undo` or `jj op restore` brings back, and realizations show other machines'
-    /// workspaces again as the canonical view has them. Before the join, every workspace is
-    /// this machine's.
-    pub(super) fn own_of_view(
+    /// Before the join every workspace is this machine's. Afterwards a name with a
+    /// slash can also show another machine's workspace, even one that `jj undo`
+    /// restored under an old name. Keep it locally only if jj still records its
+    /// directory or the record is unreadable. Never publish it (`view::is_publishable`).
+    /// Read the directory index stamp at most once per view, only for slash names.
+    pub(super) fn own_workspace_filter(
         &self,
-        workspaces: BTreeMap<WorkspaceNameBuf, CommitId>,
         canonical: &CanonicalOp,
-    ) -> BTreeMap<WorkspaceNameBuf, CommitId> {
-        if canonical == self.canonical.root_operation_id()
-            || workspaces
-                .keys()
-                .all(|name| super::view::is_publishable(name))
-        {
-            return workspaces;
+    ) -> impl Fn(&WorkspaceName) -> bool {
+        let before_join = canonical == self.canonical.root_operation_id();
+        let stamp = LazyCell::new(|| self.store_stamp());
+        move |name| {
+            before_join
+                || super::view::is_publishable(name)
+                || !matches!(self.recorded_directory(name, &stamp), Ok(None))
         }
-        let stamp = self.store_stamp();
-        workspaces
-            .into_iter()
-            .filter(|(name, _)| {
-                super::view::is_publishable(name)
-                    // One whose record can't be read now is kept, as this machine's.
-                    || !matches!(self.recorded_directory(name, &stamp), Ok(None))
-            })
-            .collect()
     }
 
     /// This machine's own workspaces in `heads`, merged as jj merges them.
@@ -392,7 +385,11 @@ impl NodeRepo {
                 .canonical_of(&LocalOp(op.id().clone()))
                 .unwrap_or_else(|| self.canonical.root_operation_id().clone());
             let view = op.view().block_on()?;
-            Ok::<_, NodeError>(self.own_of_view(view.wc_commit_ids().clone(), &canonical))
+            Ok::<BTreeMap<_, _>, NodeError>(
+                self.own_workspaces(&view, &canonical)
+                    .map(|(name, commit)| (name.clone(), commit.clone()))
+                    .collect(),
+            )
         };
         let Some((first, rest)) = ops.split_first() else {
             return Ok(BTreeMap::new());

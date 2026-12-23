@@ -170,8 +170,8 @@ impl NodeRepo {
             .canonical_of(head)
             .ok_or(PublicationError::LockedHeadChanged)?;
         let mut own: BTreeSet<_> = self
-            .own_workspaces(&repo, &canonical)?
-            .into_keys()
+            .own_workspaces(repo.view(), &canonical)
+            .map(|(name, _)| name.clone())
             .collect();
         own.extend(self.own_names(&canonical)?);
         let mut paths: BTreeMap<PathBuf, WorkspaceNameBuf> = BTreeMap::new();

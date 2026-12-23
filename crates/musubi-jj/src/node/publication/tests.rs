@@ -632,7 +632,7 @@ fn cleanup_refuses_unavailable_or_reassigned_workspace_paths() {
     let name = jj_lib::ref_name::WorkspaceName::new("feat-x");
     // A workspace can predate jj's path registry. Exercise that supported store state
     // through the public store API, without inventing any checked-out file state. (One
-    // with a `/` in its name and no record is taken for another machine's: `own_of_view`.)
+    // with a `/` and no record belongs to another machine per `own_workspace_filter`.)
     node.loader.workspace_store().forget(&[name]).unwrap();
     let err = node
         .apply_publication_cleanup(&selected, &plan.token, &mut cache)

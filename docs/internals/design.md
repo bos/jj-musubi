@@ -277,7 +277,7 @@ and stays deterministic.
 
 Nor does musubi keep such a name here, unpublished, unless jj's workspace store records a
 directory for it, as it does for every workspace of this machine's and for none of another's
-(`own_of_view`), and then the copy doesn't sync (below). Any other name with a `/` is a name
+(`own_workspace_filter`). The copy then stops syncing (below). Any other name with a `/` is one
 another machine's workspace is shown by, as this machine shows it or showed it in a view `jj undo`
 or `jj op restore` brings back, under a name the hive no longer gives it, even from a hive the
 copy left before joining afresh. musubi takes it for no workspace of this machine's: realizations

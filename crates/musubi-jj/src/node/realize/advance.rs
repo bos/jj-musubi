@@ -392,8 +392,11 @@ impl NodeRepo {
             .read_operation(&realized.0)
             .block_on()?;
         let view = self.loader.op_store().read_view(&raw.view_id).block_on()?;
-        let target_own = self.own_of_view(view.wc_commit_ids, canonical);
-        if !own.keys().any(|name| target_own.contains_key(name)) {
+        let local = self.own_workspace_filter(canonical);
+        if !own
+            .keys()
+            .any(move |name| view.wc_commit_ids.contains_key(name) && local(name))
+        {
             return Ok(false);
         }
         let fields = self.inherited_per_machine(&sources)?;

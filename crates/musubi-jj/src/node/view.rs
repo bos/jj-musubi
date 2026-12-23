@@ -31,7 +31,7 @@ use crate::workspaces;
 /// The names with a `/` that earlier releases recorded on realizations, and on the commands
 /// they rewrote, as this machine's own where the canonical view didn't give them to it.
 /// Nothing reads it now: a name with a `/` is this machine's only where jj's workspace store
-/// records a directory for it (`own_of_view`). Local to this copy: canonicalizing drops it,
+/// records a directory for it (`own_workspace_filter`). Canonicalizing drops this attribute,
 /// as it drops the other local attributes (`OpAttrs::remove_private_workspaces`).
 pub(crate) const LOCAL_WORKSPACES: &str = "musubi.local-workspaces";
 
@@ -683,11 +683,14 @@ impl NodeRepo {
         private: &BTreeSet<WorkspaceNameBuf>,
     ) -> Result<BTreeMap<String, String>, NodeError> {
         let machines = machines_of(canonical_view, presence);
-        let mut own = self.own_names_in(canonical_view, presence)?;
-        own.extend(private.iter().cloned());
+        let own = self.own_names_in(canonical_view, presence)?;
         Ok(workspaces::display_names(&machines, |name| {
-            own.iter()
-                .any(|workspace| workspace.as_str().starts_with(&format!("{name}/")))
+            own.iter().chain(private).any(|workspace| {
+                workspace
+                    .as_str()
+                    .strip_prefix(name)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            })
         }))
     }
 

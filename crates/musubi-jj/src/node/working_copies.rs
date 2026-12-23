@@ -37,10 +37,9 @@ impl NodeRepo {
     /// changes to them never count (see `canonical_view`), and the canonical view still has
     /// them. Drops other machines' workspaces under names the hive no longer gives them, as
     /// `jj undo` or `jj op restore` brings back, even from a hive this copy left: every name
-    /// with a `/` it doesn't show (`own_of_view`). None is a workspace of this machine's,
-    /// which jj records a directory for: it refuses to go on while there is one
-    /// ([`Self::refuse_slashed_workspaces`]). Returns whether it wrote an operation, which then
-    /// needs uploading.
+    /// with a `/` it doesn't show (`own_workspace_filter`). If jj records a local directory
+    /// for such a name, [`Self::refuse_slashed_workspaces`] stops the sync first.
+    /// Returns whether it wrote an operation that needs uploading.
     pub fn show_other_workspaces(&mut self) -> Result<bool, NodeError> {
         self.prepared = None;
         self.refuse_slashed_workspaces()?;
@@ -62,7 +61,6 @@ impl NodeRepo {
         let view = self.canonical.read_operation_view(canonical)?;
         let prefixes = self.prefixes_with_own(&view, &head.presence, &BTreeSet::new())?;
         let names = self.names_of(&view, &prefixes);
-        let hive_heads: Vec<CommitId> = view.head_ids.iter().cloned().collect();
         let mut tx = None;
         for (key, commit) in &view.wc_commit_ids {
             let Some(name) = names.get(key) else {
@@ -81,7 +79,7 @@ impl NodeRepo {
                 // the hive kept it. Never show a commit the hive hides, though: that would
                 // bring back a commit something rewrote. Such a workspace waits for its
                 // machine's next operation, and nothing here stands for it meanwhile.
-                if !is_ancestor_of_any(repo, commit, &hive_heads)? {
+                if !is_ancestor_of_any(repo, commit, &view.head_ids)? {
                     if here.is_some() {
                         head.edit(&mut tx)
                             .remove_workspace(name)
@@ -98,12 +96,12 @@ impl NodeRepo {
                 .map_err(index_err)?;
         }
         let shown_names: BTreeSet<&WorkspaceNameBuf> = names.values().collect();
-        let own = self.own_of_view(repo.view().wc_commit_ids().clone(), canonical);
+        let own = self.own_workspace_filter(canonical);
         for name in repo
             .view()
             .wc_commit_ids()
             .keys()
-            .filter(|name| !shown_names.contains(name) && !own.contains_key(*name))
+            .filter(|name| !shown_names.contains(name) && !own(name))
         {
             head.edit(&mut tx)
                 .remove_workspace(name)
@@ -162,12 +160,12 @@ impl NodeRepo {
         let (mut abandoned, mut rewritten, mut rebased) = (vec![], vec![], vec![]);
         // Each hidden commit rebased, by the commit it was, so that workspaces sharing one
         // share its rebase too, as when jj rebases it.
-        let mut rebases: HashMap<CommitId, Option<CommitId>> = HashMap::new();
-        for (name, wc) in self.own_workspaces(repo, canonical)? {
-            if is_visible(repo, &wc)? {
+        let mut rebases: HashMap<&CommitId, Option<CommitId>> = HashMap::new();
+        for (name, wc) in self.own_workspaces(repo.view(), canonical) {
+            if is_visible(repo, wc)? {
                 continue;
             }
-            let wc_commit = repo.store().get_commit_async(&wc).block_on()?;
+            let wc_commit = repo.store().get_commit_async(wc).block_on()?;
             if let Some(rewrite) = visible_rewrite(repo, wc_commit.change_id())? {
                 let rewrite = repo.store().get_commit_async(&rewrite).block_on()?;
                 head.edit(&mut tx)
@@ -178,7 +176,7 @@ impl NodeRepo {
                 continue;
             }
             if forgotten {
-                let rebase = match rebases.get(&wc) {
+                let rebase = match rebases.get(wc) {
                     Some(rebase) => rebase.clone(),
                     None => {
                         let rebase = rebase_hidden(head, &mut tx, wc_commit)?;
@@ -201,7 +199,7 @@ impl NodeRepo {
             // abandoned, and one with several diverged, so neither says where to go.
             let mut parent = wc_commit;
             while !is_visible(repo, parent.id())? {
-                if parent.id() != &wc
+                if parent.id() != wc
                     && let Some(rewrite) = visible_rewrite(repo, parent.change_id())?
                 {
                     parent = repo.store().get_commit_async(&rewrite).block_on()?;
@@ -303,10 +301,10 @@ fn new_parents(repo: &ReadonlyRepo, parents: &[CommitId]) -> Result<Vec<CommitId
 }
 
 /// Whether `commit` is one of `heads` or an ancestor of one.
-fn is_ancestor_of_any(
+fn is_ancestor_of_any<'a>(
     repo: &ReadonlyRepo,
     commit: &CommitId,
-    heads: &[CommitId],
+    heads: impl IntoIterator<Item = &'a CommitId>,
 ) -> Result<bool, NodeError> {
     let index = repo.index();
     if !index.has_id(commit).block_on().map_err(index_err)? {

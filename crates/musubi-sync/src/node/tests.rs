@@ -38,6 +38,30 @@ fn retryable_errors_do_not_pause_a_copy() {
     }
 }
 
+/// A probe can read a whole view and ask the object store about every referenced commit.
+#[test]
+fn one_completeness_probe_per_base_per_round() -> anyhow::Result<()> {
+    let cache = Default::default();
+    let mut probes = 0;
+    for id in [1, 2] {
+        let base = super::OpId::new(vec![id]);
+        let mut query = || {
+            super::base_complete(&cache, &base, || {
+                probes += 1;
+                Ok(id == 1)
+            })
+        };
+        assert_eq!(query()?, id == 1);
+        assert_eq!(query()?, id == 1);
+    }
+    assert_eq!(probes, 2);
+    cache.take(); // Next poll, after a possible garbage collection.
+    let base = super::OpId::new(vec![2]);
+    assert!(super::base_complete(&cache, &base, || anyhow::bail!("read failed")).is_err());
+    assert!(super::base_complete(&cache, &base, || Ok(true))?);
+    Ok(())
+}
+
 /// A repeated head needs no probe. Advancing it needs just the
 /// last edge, but moving it back must still enforce both reachability checks.
 #[test]

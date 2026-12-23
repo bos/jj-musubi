@@ -593,21 +593,10 @@ impl LocalRepo for NodeAdapter {
         if base == *self.root() {
             return Ok(base);
         }
-        let cached = self
-            .checked_base
-            .borrow()
-            .as_ref()
-            .filter(|(op, _)| *op == base)
-            .map(|(_, complete)| *complete);
-        let complete = match cached {
-            Some(complete) => complete,
-            None => {
-                let required = self.required_commits(std::slice::from_ref(&base))?;
-                let complete = self.repo.object_store()?.missing(&required)?.is_empty();
-                *self.checked_base.borrow_mut() = Some((base.clone(), complete));
-                complete
-            }
-        };
+        let complete = base_complete(&self.checked_base, &base, || {
+            let required = self.required_commits(std::slice::from_ref(&base))?;
+            Ok(self.repo.object_store()?.missing(&required)?.is_empty())
+        })?;
         // The hub omits these objects unconditionally. A local image of the base does not
         // establish that its raw view's objects survived an abandon and the user's gc.
         Ok(if complete { base } else { self.root().clone() })
@@ -713,6 +702,22 @@ fn read_optional_op(path: &Path) -> anyhow::Result<Option<OpId>> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err.into()),
     }
+}
+
+/// Several parts of a fetch need the same answer. Cache both outcomes, never errors.
+fn base_complete(
+    cache: &RefCell<Option<(OpId, bool)>>,
+    base: &OpId,
+    probe: impl FnOnce() -> anyhow::Result<bool>,
+) -> anyhow::Result<bool> {
+    if let Some((op, complete)) = &*cache.borrow()
+        && op == base
+    {
+        return Ok(*complete);
+    }
+    let complete = probe()?;
+    cache.replace(Some((base.clone(), complete)));
+    Ok(complete)
 }
 
 /// Writes `op` to `path`, overwritten in place: it changes at every advance and push, and ext4

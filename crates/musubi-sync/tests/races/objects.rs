@@ -145,6 +145,13 @@ fn an_empty_object_reply_retries_from_the_remade_hub() {
             .is_empty()
     );
 
+    // A local base alone cannot justify omitting the objects of its raw view.
+    // Model collection of those objects, then restore the base for the rollback race.
+    let beta = &mut hive.hive.members[1].adapter;
+    beta.set_accepted_base(&old).unwrap();
+    assert_eq!(&beta.accepted_base().unwrap(), beta.root());
+    beta.set_accepted_base(&base).unwrap();
+
     // Beta starts against the rolled-back hub. Alpha republishes while beta's notice is
     // delayed, so beta's own stale push is rejected and teaches it the old head.
     poll(&mut hive, 1);

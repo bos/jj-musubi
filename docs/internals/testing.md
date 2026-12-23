@@ -1157,6 +1157,8 @@ commands that actually changed a scalar record, through original source parents.
 commands inheriting an unchanged scalar only carry those values.
 `imports::physical_head_writers_are_distinct_from_merge_record_terms` checks nested conflict
 cancellation with jj's ref merge, an unchanged scalar command, and a later actual write.
+After two writers leave a conflict, the test requires an import of either writer's HEAD
+to pass by the `import:concurrent_heads` rule and rejects their common parent's HEAD.
 It also checks two independent reconciliations with differing closest bases. That rare case
 uses jj's recursive merge in a lazy isolated copy, with independent settings and randomness.
 The entire source history must validate; a correct merged record still supplies no physical

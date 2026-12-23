@@ -1064,13 +1064,9 @@ fn physical_head_writers_are_distinct_from_merge_record_terms() {
             vec![wrote_a.clone(), wrote_c.clone()],
             false,
         );
-        let a_again = make(
-            "import git head: A again",
-            target(&a),
-            vec![base.clone()],
-            true,
-        );
-        let c_again = make("import git head: C again", target(&c), vec![base], true);
+        // Either concurrent writer could have left HEAD. Their common parent could not.
+        let [a_again, c_again, stale_import] =
+            [&a, &c, &x].map(|id| make("import git head", target(id), vec![base.clone()], true));
         let synthesized = make(
             "reconcile divergent operations",
             target(&x),
@@ -1124,7 +1120,7 @@ fn physical_head_writers_are_distinct_from_merge_record_terms() {
         let corrupt_criss_cross = make(
             "invalid criss-cross record",
             RefTarget::absent(),
-            vec![a_again, other_c],
+            vec![a_again.clone(), other_c],
             false,
         );
         // A workspace deletion wins over an unchanged binding on the other branch. jj
@@ -1304,6 +1300,12 @@ fn physical_head_writers_are_distinct_from_merge_record_terms() {
                 "a copied record without the matching native initialization is no writer"
             );
         }
+        for id in [a_again, c_again] {
+            crate::coverage::begin();
+            world.check_head_import(0, &mut log, &id).unwrap();
+            assert!(crate::coverage::reached("import:concurrent_heads"));
+        }
+        assert!(world.check_head_import(0, &mut log, &stale_import).is_err());
         world
             .justify_head(0, &mut log, &cleanup, "default", &target(&c))
             .unwrap();

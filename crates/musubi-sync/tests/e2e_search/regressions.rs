@@ -167,8 +167,11 @@ fn e2e_command_rerun_past_jj_duplicate_commit_bug() {
 #[test]
 fn e2e_imports_follow_what_jj_makes_of_a_git_move() {
     let (mut world, a, old_topic) = describe_under_bookmarks();
+    crate::coverage::begin();
     world.move_git_branch(0, "topic", &old_topic);
     world.jj(0, &["status"]);
+    world.check_imports(0);
+    assert!(crate::coverage::reached("import:plain_jj"));
     assert_eq!(
         head_rev(&world, "feature"),
         a,

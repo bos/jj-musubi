@@ -184,7 +184,6 @@ impl PresenceMemo {
         let mut presence = Arc::default();
         for (id, walked) in ops {
             let parents = &walked.parents;
-            store.note_generation(&id, parents);
             let mut of_parents = Vec::with_capacity(parents.len());
             for parent in parents {
                 let known = match done.get(parent) {

@@ -49,6 +49,7 @@ use jj_lib::object_id::PrefixResolution;
 use jj_lib::op_store::OperationId;
 use jj_lib::op_store::ViewId;
 
+use super::CanonicalError;
 use crate::objects::bundle;
 
 /// The length of an operation or view id.
@@ -214,7 +215,14 @@ pub struct Log {
     /// The view rebuilt last, which is usually the base of the next one asked for.
     recent: Mutex<Option<(ViewId, Arc<Vec<u8>>)>>,
     #[cfg(test)]
-    pub(super) operation_reads: Mutex<Option<Vec<OperationId>>>,
+    pub(super) walk: Mutex<Option<Walk>>,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct Walk {
+    pub reads: Vec<OperationId>,
+    pub expanded: Vec<OperationId>,
 }
 
 impl std::fmt::Debug for Log {
@@ -249,7 +257,7 @@ impl Log {
             index: Mutex::default(),
             recent: Mutex::default(),
             #[cfg(test)]
-            operation_reads: Mutex::default(),
+            walk: Mutex::default(),
         };
         log.scan(&mut log.index())?;
         Ok(log)
@@ -371,6 +379,18 @@ impl Log {
             .contains_key(id))
     }
 
+    #[cfg(test)]
+    fn measure(&self, record: impl FnOnce(&mut Walk)) {
+        if let Some(walk) = self
+            .walk
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            record(walk);
+        }
+    }
+
     /// An operation's encoding, if the log has it.
     pub fn operation(&self, id: &OperationId) -> io::Result<Option<Vec<u8>>> {
         let span = self
@@ -379,24 +399,59 @@ impl Log {
             .get(id)
             .map(|entry| entry.payload);
         #[cfg(test)]
-        if let Some(reads) = self
-            .operation_reads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-        {
-            reads.push(id.clone());
-        }
+        self.measure(|walk| walk.reads.push(id.clone()));
         span.map(|span| self.read(span)).transpose()
     }
 
-    /// An operation's generation, if the log has it and worked it out as it read it.
-    pub fn generation(&self, id: &OperationId) -> io::Result<Option<u64>> {
-        Ok(self
-            .index_having(|index| index.ops.contains_key(id))?
-            .ops
-            .get(id)
-            .and_then(|entry| entry.generation))
+    /// The index keeps generations of settled operations and parents of all others.
+    /// So even with a gap in the log we need no operation reads. Finish each unsettled
+    /// operation after its parents and keep its generation only for the caller's walk.
+    pub fn generation(
+        &self,
+        id: &OperationId,
+        provisional: &mut HashMap<OperationId, u64>,
+    ) -> Result<u64, CanonicalError> {
+        if id.as_bytes() == [0; ID_LEN] {
+            return Ok(0);
+        }
+        if let Some(height) = provisional.get(id) {
+            return Ok(*height);
+        }
+        // Another process may have supplied a missing ancestor.
+        let mut index = self.index();
+        if let Some(height) = index.ops.get(id).and_then(|entry| entry.generation) {
+            return Ok(height);
+        }
+        self.scan(&mut index).map_err(super::io_err(&self.path))?;
+        if let Some(height) = index.ops.get(id).and_then(|entry| entry.generation) {
+            return Ok(height);
+        }
+        let mut stack = vec![(id, false)];
+        while let Some((op, expanded)) = stack.pop() {
+            if provisional.contains_key(op) {
+                continue;
+            }
+            let height = match index.ops.get(op).map(|entry| entry.generation) {
+                None => 0,
+                Some(Some(height)) => height,
+                Some(None) => {
+                    let parents = index
+                        .blocked
+                        .get(op)
+                        .ok_or_else(|| CanonicalError::MalformedOperation(op.hex()))?;
+                    if !expanded {
+                        #[cfg(test)]
+                        self.measure(|walk| walk.expanded.push(op.clone()));
+                        stack.push((op, true));
+                        stack.extend(parents.iter().map(|p| (p, false)));
+                        continue;
+                    }
+                    1 + parents.iter().map(|p| provisional[p]).max().unwrap_or(0)
+                }
+            };
+            provisional.insert(op.clone(), height);
+        }
+        Ok(provisional[id])
     }
 
     /// A view in normal form, if the log has it.

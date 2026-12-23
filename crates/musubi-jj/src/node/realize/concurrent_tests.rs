@@ -920,7 +920,7 @@ fn a_workspace_moved_two_ways_follows_jjs_tie_break_after_realization() {
         .iter()
         .map(|head| node.loader.load_operation(&head.0).block_on().unwrap())
         .collect();
-    heads.sort_by_key(|op| op.metadata().time.end.timestamp);
+    heads.sort_by_key(|op| (op.metadata().time.end.timestamp, op.id().clone()));
     let (before, _) = node
         .loader
         .merge_operations(heads, None, None, [])

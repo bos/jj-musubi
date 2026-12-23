@@ -32,6 +32,7 @@ pub(super) use advance::PublishedHistoryCache;
 pub(super) use merge::MergeDiagnosis;
 #[cfg(test)]
 use merge::fields_of;
+pub(super) use merge::merge_order;
 #[cfg(test)]
 pub(super) use merge::merged_by_jj;
 #[cfg(test)]

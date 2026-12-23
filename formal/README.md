@@ -631,8 +631,12 @@ one op head that descends from its parents, an operation leaves alone a workspac
 change to, nor a rewrite of the commit the op head puts it on, and keeps its change to one the op
 head left alone (`load_keeps`, `load_takes`, with `keeps` naming that commit). These two are for
 one op head: with several, jj's merge can go through a common ancestor below some of them that
-changed the workspace and changed it back. `load_congr` assumes op heads that ended at different
-times; jj takes two that ended in the same millisecond in the order the file system lists them.
+changed the workspace and changed it back. jj orders equal end times by operation id. Exporting
+to Git can change that id. `preflight_covers` proves that the insertion ranks checked before
+export cover every resulting id, exactly one plus the number of heads with that end time.
+The implementation must preserve the time and order the existing heads as jj does.
+For each candidate it also checks the reverse order to detect rebase cycles. With two
+operations in total it tries both orders once, even on a tie.
 `load_single` and `load_local` are how jj loads at all, and aren't pinned. `Jj.trivial` shows
 only that the laws don't contradict each other.
 

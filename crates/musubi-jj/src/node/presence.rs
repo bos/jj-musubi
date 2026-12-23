@@ -375,7 +375,7 @@ impl NodeRepo {
             .iter()
             .map(|head| self.loader.load_operation(&head.0).block_on())
             .collect::<Result<Vec<_>, _>>()?;
-        native.sort_by_key(|op| op.metadata().time.end.timestamp);
+        native.sort_unstable_by(super::realize::merge_order);
         self.merged_local_workspaces(&native)
     }
 

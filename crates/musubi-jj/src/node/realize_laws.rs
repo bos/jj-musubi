@@ -1,15 +1,14 @@
 //! What `Realize.lean` assumes of jj's merge of op heads (`Jj`), against jj itself, as
 //! `heads_laws` does for how commands publish (docs/internals/conformance.md, "Realization"):
 //! jj drops an op head below another without writing a merge (`load_drop`); it merges the rest in
-//! the order they ended (`load_congr`); and beside one op head it merges workspaces name by name,
+//! by end time then id (`load_congr`); and beside one op head it merges workspaces name by name,
 //! so that an operation that leaves a workspace alone doesn't move it, and one that changes a
 //! workspace the op head left alone has its change kept, whichever ended first (`load_keeps`,
 //! `load_takes`). An operation that leaves a workspace alone but rewrites the commit the op head
 //! put it on does move it, which is why `keeps` names that commit. The operations are written
 //! with jj-lib on an older operation and put beside the op heads, as a realization or a command
-//! run `--at-op` would be; the `jj` binary then loads them. The tests can't choose the order the
-//! file system lists op heads in, so `load_congr` is pinned as "the one that ended first wins,
-//! whatever it does". `load_single` and `load_local` are how jj loads at all, and aren't pinned.
+//! run with `--at-op` would be. The `jj` binary then loads them. `load_single` and `load_local`
+//! remain assumptions.
 
 #![allow(clippy::unwrap_used)]
 
@@ -152,6 +151,51 @@ fn jj_merges_op_heads_in_the_order_they_ended() {
             Some(first),
             "p first: {p_first}"
         );
+    }
+}
+
+/// Two moves in one millisecond. jj and musubi must agree on which workspace survives,
+/// even when musubi sees the larger id first.
+#[test]
+fn jj_and_musubi_break_end_time_ties_by_operation_id() {
+    let env = TestEnv::new();
+    let (repo, base, p, q) = repo_with_commits(&env);
+    let node = super::NodeRepo::open(&repo.repo_path(), &repo.settings()).unwrap();
+    // A loader's operation clock is fixed in its settings.
+    let at = node.repo_at(&super::LocalOp(base)).unwrap();
+    let moved = |commit, label: &str| {
+        let mut tx = at.start_transaction();
+        set_wc("default", commit)(tx.repo_mut());
+        tx.write(label)
+            .block_on()
+            .unwrap()
+            .leave_unpublished()
+            .operation()
+            .clone()
+    };
+    let mut ops = [moved(&p, "p"), moved(&q, "q")];
+    ops.sort_by(|a, b| a.id().cmp(b.id()));
+    let [first, second] = ops;
+    assert_eq!(first.metadata().time.end, second.metadata().time.end);
+    // Preflight must cover either relative order if Git export changes the first id.
+    let before = operations(&repo);
+    node.try_merge(vec![second.clone()], &first).unwrap();
+    assert_eq!(operations(&repo) - before, 2);
+    // Two tied peers give three insertion positions and three distinct reversals.
+    let third = moved(&p, "third");
+    let before = operations(&repo);
+    node.try_merge(vec![second.clone(), third], &first).unwrap();
+    assert_eq!(operations(&repo) - before, 6);
+    let expected = commit_at(&repo, first.id(), "default").unwrap();
+    let parents = [first.id().clone(), second.id().clone()];
+    let ours = node
+        .merge_unpublished(&super::LocalOp(parents[0].clone()), &[second])
+        .unwrap();
+    set_heads(&repo, &parents);
+    for id in [load(&repo), ours.0] {
+        let op = node.loader.load_operation(&id).block_on().unwrap();
+        assert_eq!(op.parent_ids(), parents);
+        assert_eq!(commit_at(&repo, &id, "default").as_ref(), Some(&expected));
     }
 }
 

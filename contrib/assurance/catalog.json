@@ -213,7 +213,7 @@
       "id": "realize",
       "area": "history",
       "title": "Received work lands as jj would merge it",
-      "detail": "Through any interleaving of jj commands and crashes, nothing leaves the op log and publishing shows jj's merge of the op heads with the received work.",
+      "detail": "Under modeled locking and publication rules, history survives crashes and publishing shows jj’s merge. Deliberate history removal is excluded.",
       "code": [
         "crates/musubi-jj/src/node/realize.rs"
       ],

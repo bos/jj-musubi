@@ -911,7 +911,7 @@ head store by choosing a daemon check while jj waits, then letting jj finish its
 The concurrent search lets each command pause before it creates its new head as well as
 before its unlink. It adds actions to kill either command, to stop the daemon and start it
 again, with or without the translation cache, and to settle and merge the remaining heads. jj
-can order the parents of a merge with equal timestamps either way, so states compare a merge by
+breaks end-time ties by operation id. Since ids vary between runs, states compare a merge by
 its body with its parents sorted.
 
 An ordinary command publishes inside jj's op-heads lock, which it takes before adding its new
@@ -935,9 +935,9 @@ it exits without either. While it holds the lock, the daemon merges no heads. Tw
 add heads beside the same old head, since both take the lock, so the merge here removes one head
 and never has the two to remove one at a time that `UnlinkLoader` is for.
 
-A native merge is not reproducible. jj orders the parents of a merge by their end times, so
-jj puts them in whatever order its hash set gives, which changes from run to run. musubi's
-rewrites of the merge, and the canonical forms it gives them, follow that order. States name each
+Even when a schedule replays, operation ids can differ. jj sorts the parents by end time
+and then by id. musubi follows that order, so ties can change the result across runs.
+States name each
 operation by a key: its id for the starting history, and otherwise a hash of its body with its
 parents' keys, a merge's sorted, and ids in its metadata replaced by their keys. That makes a
 merge and what is written on it comparable across runs, but not musubi's rewrites of a merge.

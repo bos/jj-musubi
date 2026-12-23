@@ -9,6 +9,10 @@
   daemon with `musubi daemon restart` after upgrading. The first sync rebuilds cached
   operation mappings as needed. Upgrading cannot recall operations already shared.
 
+- When two operations end in the same millisecond, musubi now uses jj's order to merge
+  them. This can change which of two moves of the same workspace wins. Sync also skips
+  redundant history walks and snapshot scans.
+
 - A saved ssh destination keeps using ssh when a local hub later advertises the same name.
   Set `musubi.hub` to the local directory to make that hub the default.
 

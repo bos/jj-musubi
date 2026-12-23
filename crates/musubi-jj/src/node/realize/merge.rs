@@ -26,6 +26,11 @@ use crate::op_attrs::OpAttrs;
 use crate::op_id::CanonicalOp;
 use crate::op_id::LocalOp;
 
+/// jj's `resolve_op_heads` breaks end-time ties by operation id.
+pub(in crate::node) fn merge_order(a: &Operation, b: &Operation) -> std::cmp::Ordering {
+    (a.metadata().time.end.timestamp, a.id()).cmp(&(b.metadata().time.end.timestamp, b.id()))
+}
+
 #[derive(Default)]
 pub(in crate::node) struct MergeDiagnosis(Mutex<UnmergeableMemo>);
 
@@ -140,9 +145,8 @@ impl NodeRepo {
     }
 
     /// The realization `head` merged with this machine's concurrent op heads `theirs`, as
-    /// jj merges op heads on loading them, in order of their end times, into an operation
-    /// written but not published.
-    pub(super) fn merge_unpublished(
+    /// jj merges op heads on loading them, into an operation written but not published.
+    pub(in crate::node) fn merge_unpublished(
         &self,
         head: &LocalOp,
         theirs: &[Operation],
@@ -154,12 +158,17 @@ impl NodeRepo {
                 .block_on()
                 .map_err(|err| format!("{err:#}"))?,
         );
-        operations.sort_by_key(|op| op.metadata().time.end.timestamp);
+        operations.sort_unstable_by(merge_order);
+        self.merge_in_order(operations)
+            .map(|repo| LocalOp(repo.op_id().clone()))
+    }
+
+    fn merge_in_order(&self, operations: Vec<Operation>) -> Result<Arc<ReadonlyRepo>, String> {
         catch_jj_panic(|| {
             self.loader
                 .merge_operations(operations, None, Some("reconcile divergent operations"), [])
                 .block_on()
-                .map(|(repo, _)| LocalOp(repo.op_id().clone()))
+                .map(|(repo, _)| repo)
                 .map_err(|err| format!("{err:#}"))
         })
     }
@@ -203,19 +212,17 @@ impl NodeRepo {
         if theirs.is_empty() {
             return Ok((superseded, theirs));
         }
-        // This machine's operations that the hive doesn't have: one of them conflicts. Not
-        // musubi's own (`is_musubi_operation`): reverting one that shows other machines'
-        // workspaces again can let jj merge, taking a working copy as abandoned and rebasing
-        // another machine's work off it, but musubi shows it again before the next sync.
-        let roots = realized_op.parents().block_on()?;
-        let ours: Vec<LocalOp> = op_walk::walk_ancestors_range(&theirs, &roots)
-            .try_filter(|op| std::future::ready(!is_musubi_operation(op)))
-            .map_ok(|op| LocalOp(op.id().clone()))
-            .try_collect()
-            .block_on()?;
-        let mut operations = theirs.clone();
-        operations.push(realized_op.clone());
-        if let Err(reason) = self.try_merge(operations) {
+        if let Err(reason) = self.try_merge(theirs.clone(), &realized_op) {
+            // This machine's operations that the hive doesn't have: one of them conflicts. Not
+            // musubi's own (`is_musubi_operation`): reverting one that shows other machines'
+            // workspaces again can let jj merge, taking a working copy as abandoned and rebasing
+            // another machine's work off it, but musubi shows it again before the next sync.
+            let roots = realized_op.parents().block_on()?;
+            let ours: Vec<LocalOp> = op_walk::walk_ancestors_range(&theirs, &roots)
+                .try_filter(|op| std::future::ready(!is_musubi_operation(op)))
+                .map_ok(|op| LocalOp(op.id().clone()))
+                .try_collect()
+                .block_on()?;
             // The same heads and the hive's same operation, as when the sync is retried,
             // give the same result. Failing to find it leaves the advice to list them.
             heads.sort();
@@ -255,22 +262,37 @@ impl NodeRepo {
         Ok((superseded, theirs))
     }
 
-    /// Whether jj can merge `operations` without failing or panicking. jj merges op heads in
-    /// order of their end times, and the result can depend on the order, so this tries that
-    /// order, and the reverse too: equal times sort either way.
-    fn try_merge(&self, mut operations: Vec<Operation>) -> Result<(), String> {
-        operations.sort_by_key(|op| op.metadata().time.end.timestamp);
-        let reversed: Vec<_> = operations.iter().rev().cloned().collect();
-        for order in [operations, reversed] {
-            catch_jj_panic(|| {
-                self.loader
-                    .merge_operations(order, None, Some("reconcile divergent operations"), [])
-                    .block_on()
-                    .map(|_| ())
-                    .map_err(|err| format!("{err:#}"))
-            })?;
+    /// Git export and carrying this copy's Git records can change the realization's id
+    /// after preflight, but preserve its end time. Try every position it could take among
+    /// equally timed heads (`Realize.preflight_covers`). Also check the reverse, since a
+    /// cycle may surface only in that direction, including when diagnosing a revert.
+    pub(in crate::node) fn try_merge(
+        &self,
+        mut heads: Vec<Operation>,
+        incoming: &Operation,
+    ) -> Result<(), String> {
+        // For two operations the two orders exhaust all possibilities, even on a tie.
+        if heads.len() == 1 {
+            heads.push(incoming.clone());
+            return self.try_both_orders(heads);
         }
-        Ok(())
+        heads.sort_unstable_by(merge_order);
+        let end = incoming.metadata().time.end.timestamp;
+        let first = heads.partition_point(|op| op.metadata().time.end.timestamp < end);
+        let last = heads.partition_point(|op| op.metadata().time.end.timestamp <= end);
+        for i in first..last {
+            let mut possible = heads.clone();
+            possible.insert(i, incoming.clone());
+            self.try_both_orders(possible)?;
+        }
+        heads.insert(last, incoming.clone());
+        self.try_both_orders(heads)
+    }
+
+    fn try_both_orders(&self, mut heads: Vec<Operation>) -> Result<(), String> {
+        self.merge_in_order(heads.clone())?;
+        heads.reverse();
+        self.merge_in_order(heads).map(|_| ())
     }
 
     /// Of this machine's operations the hive doesn't have, `ours` (newest first), the newest
@@ -293,16 +315,10 @@ impl NodeRepo {
         // Where `jj op revert` starts: jj's merge of the op heads, in jj's order, as any
         // command loads them.
         let mut heads = heads.to_vec();
-        heads.sort_by_key(|op| op.metadata().time.end.timestamp);
-        let Ok(Ok(head)) = catch_jj_panic(|| {
-            Ok(self
-                .loader
-                .merge_operations(heads, None, Some("reconcile divergent operations"), [])
-                .block_on())
-        }) else {
+        heads.sort_unstable_by(merge_order);
+        let Ok(head) = self.merge_in_order(heads) else {
             return Ok(None);
         };
-        let head = head.0;
         let mut ops = vec![];
         for id in ours {
             ops.push(self.loader.load_operation(&id.0).block_on()?);
@@ -319,7 +335,7 @@ impl NodeRepo {
             let Some(revert_op) = self.revert_on(&head, op, &parent)? else {
                 continue;
             };
-            if self.try_merge(vec![revert_op, realized.clone()]).is_ok() {
+            if self.try_merge(vec![realized.clone()], &revert_op).is_ok() {
                 return Ok(Some(LocalOp(op.id().clone())));
             }
         }
@@ -390,10 +406,7 @@ impl NodeRepo {
                 own.push(op);
             }
         }
-        own.sort_by(|a, b| {
-            (b.metadata().time.end.timestamp, b.id())
-                .cmp(&(a.metadata().time.end.timestamp, a.id()))
-        });
+        own.sort_unstable_by(|a, b| merge_order(b, a));
         let ours: Vec<LocalOp> = own.iter().map(|op| LocalOp(op.id().clone())).collect();
         let mut sorted_heads = heads.to_vec();
         sorted_heads.sort();
@@ -453,7 +466,7 @@ impl NodeRepo {
     /// `op`, one of the op heads `heads`, if reverting it on top of itself, as
     /// `jj --at-op <op> op revert <op>` does, lets jj merge the result with the other heads.
     fn revert_merges(&self, heads: &[LocalOp], op: &Operation) -> Option<LocalOp> {
-        let mut operations = heads
+        let operations = heads
             .iter()
             .filter(|head| head.0 != *op.id())
             .map(|head| self.loader.load_operation(&head.0).block_on())
@@ -461,8 +474,8 @@ impl NodeRepo {
             .ok()?;
         let parent = op.parents().block_on().ok()?.remove(0);
         let at_op = self.loader.load_at(op).block_on().ok()?;
-        operations.push(self.revert_on(&at_op, op, &parent).ok()??);
-        self.try_merge(operations)
+        let reverted = self.revert_on(&at_op, op, &parent).ok()??;
+        self.try_merge(operations, &reverted)
             .is_ok()
             .then(|| LocalOp(op.id().clone()))
     }

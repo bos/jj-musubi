@@ -1023,10 +1023,13 @@ another machine's workspace it adds appears, whichever ended first
 the op head put the workspace on, which moves it
 (`jj_moves_a_workspace_whose_commit_the_other_operation_rewrote`, why `keeps` names a commit).
 The tests write operations with jj-lib on an older operation, put them beside the op heads with
-no lock, and have the `jj` binary load them. They can't choose the order the file system lists
-op heads in. `load_congr` assumes operations that end at different times: jj sorts op heads by
-when they ended, to the millisecond, and two that end together it takes in the order the file
-system lists them. `load_single` and `load_local` are how jj loads at all, and aren't pinned;
+no lock, and have the `jj` binary load them.
+`jj_and_musubi_break_end_time_ties_by_operation_id`
+checks tied end times against jj even for input in reverse id order.
+`Realize.preflight_covers` counts possible insertion positions after an id change. Native tests
+check both parent orders with two operations and six distinct orders with three tied
+operations. They assume export preserves the incoming operation's end time.
+`load_single` and `load_local` remain assumptions.
 `heads_laws` pins that commands publish under the lock and that `update_op_heads` adds before it
 removes.
 

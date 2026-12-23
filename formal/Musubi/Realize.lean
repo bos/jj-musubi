@@ -72,18 +72,46 @@ open Musubi.OpHeads.Race (Act Act.apply)
 
 /-! ## jj -/
 
+/-- Where `try_merge` inserts a realization among heads sorted by end time and operation id.
+Git export can change the id but preserves the time. The two partition points count heads
+ending strictly earlier and heads ending no later. -/
+def preflight (hs : List (Int × Nat)) (t : Int) : List Nat :=
+  let first := (hs.filter (·.1 < t)).length
+  let last := (hs.filter (·.1 ≤ t)).length
+  List.range' first (last + 1 - first)
+
+/-- Every possible post-export id has its rank checked. There is exactly one candidate plus
+one for each tied head, regardless of how many other heads there are. -/
+theorem preflight_covers (hs : List (Int × Nat)) (t : Int) (id : Nat) :
+    (hs.filter fun h => h.1 < t ∨ (h.1 = t ∧ h.2 < id)).length ∈ preflight hs t ∧
+    (preflight hs t).length = (hs.filter (·.1 = t)).length + 1 := by
+  have mem (m s n : Nat) : m ∈ List.range' s n ↔ s ≤ m ∧ m < s + n := by
+    simp only [List.mem_range', Nat.one_mul]
+    constructor
+    · rintro ⟨i, _, _⟩
+      omega
+    · intro h
+      exact ⟨m - s, by omega, by omega⟩
+  simp only [preflight, mem, List.length_range']
+  induction hs with
+  | nil => simp
+  | cons h hs ih =>
+    simp only [List.filter_cons, decide_eq_true_eq]
+    repeat' split
+    all_goals (try simp only [List.length_cons]) <;> omega
+
 /-- jj, as far as realization needs it. `load par view hs` is the view jj shows at the op heads
-`hs`: it drops the op heads below another and merges the rest, in the order the operations ended
+`hs`: it drops the op heads below another and merges the rest, by end time then operation id
 (`resolve_op_heads` and `merge_operations`). `ws v n` is the commit of workspace `n` in the view
 `v`, and `keeps v b n c` says that `v` records no change since `b` that jj's merge carries to
 workspace `n` at commit `c`: neither a move of `n` nor a rewrite or abandonment of `c`.
 
 The laws are what jj does, pinned by `node::realize_laws` but for `load_single` and `load_local`,
 which are how jj loads at all: one op head is its own view; the order jj finds op heads in
-doesn't matter, as it sorts them by when they ended, which assumes they ended at different
-times; an op head below another is dropped; jj reads nothing but the operations below the op
-heads; and an operation `r` beside one op head `h` that descends from `r`'s parents leaves alone a
-workspace that `r` keeps at `h`'s commit, and takes `r`'s change to one that `h` keeps at `r`'s
+doesn't matter, as it sorts them by when they ended, breaking ties by operation id; an op head
+below another is dropped; jj reads nothing but the operations below the op heads; and an
+operation `r` beside one op head `h` that descends from `r`'s parents leaves alone a workspace
+that `r` keeps at `h`'s commit, and takes `r`'s change to one that `h` keeps at `r`'s
 commit. With several op heads, jj's merge can go through a common ancestor below some of them
 that changed the workspace and changed it back, so these two laws are for one op head. -/
 structure Jj (V N C : Type) where

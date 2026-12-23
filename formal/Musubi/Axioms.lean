@@ -43,6 +43,8 @@ elab "#assert_axioms " id:ident : command => do
 
 open Musubi
 
+#assert_axioms Musubi.Realize.preflight_covers
+
 #assert_axioms FirstSync.applied_kept
 #assert_axioms FirstSync.apply_blocks_stop
 #assert_axioms FirstSync.exit_requires_leave

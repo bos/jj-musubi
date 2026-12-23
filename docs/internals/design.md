@@ -199,7 +199,9 @@ Translation keeps per-machine fields per-machine:
     holds jj's `git_import_export.lock` from the export until it has published the op head, so a
     concurrent `jj` command never sees the operation before `.git` matches it.
   - Before publishing it, musubi merges it with this machine's own concurrent operations as jj
-    will, in jj's order and the reverse, since the result can depend on the order. jj can't
+    will, in jj's order and the reverse. A cycle can surface only in one direction.
+    Git export can change an operation id, so musubi tries each position the incoming
+    operation could take among heads with the same end time. jj can't
     merge some concurrent operations ([races.md, "Known jj
     limitations"](races.md#known-jj-limitations)), and publishing them would leave every `jj`
     command here failing. So if the merge fails, musubi publishes nothing, and the sync fails,

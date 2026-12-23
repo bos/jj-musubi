@@ -1399,41 +1399,14 @@ operations whose merge jj shows once musubi has published the realization (`sett
 test runs real jj and musubi, with commands and crashes where it likes, and compares the
 repository with jj's own merge of `settledE`. -/
 
-/-- Whether `x` is `y` or below it, looking `fuel` parents deep. -/
-def ancB (par : Nat → List Nat) (x : Nat) : Nat → Nat → Bool
-  | 0, y => x == y
-  | f + 1, y => x == y || (par y).any (ancB par x f)
-
-theorem ancB_sound {par : Nat → List Nat} {x : Nat} :
-    ∀ {f y : Nat}, ancB par x f y = true → Anc par x y
-  | 0, y, h => by simp [ancB] at h; subst h; exact Anc.refl
-  | f + 1, y, h => by
-    simp only [ancB, Bool.or_eq_true, beq_iff_eq, List.any_eq_true] at h
-    rcases h with rfl | ⟨p, hp, hxp⟩
-    · exact Anc.refl
-    · exact Anc.step hp (ancB_sound hxp)
-
-theorem ancB_complete {par : Nat → List Nat} (hlt : ParLt par) {x y : Nat} (h : Anc par x y) :
-    ∀ {f : Nat}, y ≤ f → ancB par x f y = true := by
-  induction h with
-  | refl => intro f _; cases f <;> simp [ancB]
-  | @step p y hp _ ih =>
-    intro f hf
-    have := hlt y p hp
-    cases f with
-    | zero => omega
-    | succ f =>
-      simp only [ancB, Bool.or_eq_true, List.any_eq_true]
-      exact Or.inr ⟨p, hp, ih (by omega)⟩
-
 /-- The operations of `hs` below no other, each once. -/
 def maxE (par : Nat → List Nat) (hs : List Nat) : List Nat :=
-  (maximalOps (fun x y => ancB par x y y) hs).eraseDups
+  (maximalOps (isAncestor par) hs).eraseDups
 
 theorem mem_maxE {par : Nat → List Nat} (hlt : ParLt par) {hs : List Nat} {x : Nat} :
     x ∈ maxE par hs ↔ Max par hs x := by
   rw [maxE, List.mem_eraseDups]
-  exact mem_maximalOps (fun _ _ => ⟨ancB_sound, fun h => ancB_complete hlt h (Nat.le_refl _)⟩)
+  exact mem_maximalOps (isAncestor_iff hlt)
 
 /-- What jj shows once the realization `r` is published beside the op heads `heads`: its merge of
 these operations. -/
@@ -1447,16 +1420,12 @@ theorem settled_sound {par : Nat → List Nat} {view : Nat → V} (hlt : ParLt p
 
 /-- The operations below `hs`. -/
 def keptE (par : Nat → List Nat) (hs : List Nat) : List Nat :=
-  (List.range (hs.foldr max 0 + 1)).filter fun x => hs.any fun h => ancB par x h h
+  (List.range (hs.foldr max 0 + 1)).filter fun x => hs.any (isAncestor par x)
 
 theorem mem_keptE {par : Nat → List Nat} (hlt : ParLt par) {hs : List Nat} {x : Nat} :
     x ∈ keptE par hs ↔ ∃ h ∈ hs, Anc par x h := by
-  simp only [keptE, List.mem_filter, List.mem_range, List.any_eq_true]
-  constructor
-  · rintro ⟨_, h, hh, hx⟩
-    exact ⟨h, hh, ancB_sound hx⟩
-  · rintro ⟨h, hh, hx⟩
-    exact ⟨Nat.lt_succ_of_le (Nat.le_trans (hx.le hlt) (le_foldr_max hh)),
-      h, hh, ancB_complete hlt hx (Nat.le_refl _)⟩
+  simp only [keptE, List.mem_filter, List.mem_range, List.any_eq_true, isAncestor_iff hlt]
+  exact ⟨And.right, fun ⟨h, hh, hx⟩ =>
+    ⟨Nat.lt_succ_of_le (Nat.le_trans (hx.le hlt) (le_foldr_max hh)), h, hh, hx⟩⟩
 
 end Musubi.Realize

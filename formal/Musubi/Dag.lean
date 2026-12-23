@@ -86,6 +86,34 @@ theorem anc_cases {par : Nat → List Nat} {a x : Nat} (hA : Anc par a x) :
   | refl => exact Or.inl rfl
   | step hp hA => exact Or.inr ⟨_, hp, hA⟩
 
+/-- Search for one ancestor. In a parent-first numbering, a branch can stop as soon
+as it reaches or passes the target. -/
+def isAncestor (par : Nat → List Nat) (a x : Nat) : Bool :=
+  a == x || (decide (a < x) && (par x).any fun p => if p < x then isAncestor par a p else false)
+termination_by x
+
+theorem isAncestor_sound {par : Nat → List Nat} {a x : Nat} (h : isAncestor par a x = true) :
+    Anc par a x := by
+  induction x using Nat.strongRecOn with
+  | ind x ih =>
+    rw [isAncestor] at h
+    simp at h
+    rcases h with rfl | ⟨-, p, hp, hpx, hrec⟩
+    · exact Anc.refl
+    · exact Anc.step hp (ih p hpx hrec)
+
+theorem isAncestor_iff {par : Nat → List Nat} (hlt : ParLt par) (a x : Nat) :
+    isAncestor par a x = true ↔ Anc par a x := by
+  refine ⟨isAncestor_sound, ?_⟩
+  intro h
+  induction h with
+  | refl => rw [isAncestor]; simp
+  | @step p x hp hap ih =>
+    have hpx := hlt x p hp
+    rw [isAncestor]
+    simp
+    exact Or.inr ⟨Nat.lt_of_le_of_lt (hap.le hlt) hpx, p, hp, hpx, ih⟩
+
 /-- Two parent functions that agree throughout `anc*(x)` give `x` the same `anc*`. -/
 theorem anc_local {p₁ p₂ : Nat → List Nat} {x : Nat} (hpar : ∀ b, Anc p₁ b x → p₁ b = p₂ b)
     {a : Nat} : Anc p₁ a x ↔ Anc p₂ a x := by

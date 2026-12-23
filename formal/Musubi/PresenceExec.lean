@@ -47,53 +47,27 @@ theorem parLt (ho : orderedB ops = true) : ParLt (par ops) := by
       simp [opAt, List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_lt hy)]
     simp [par, this] at hp
 
-/-- `a ∈ anc*(x)`, searching only operations above `a`. -/
-def ancB (a x : Nat) : Bool :=
-  a == x || (decide (a < x) && (par ops x).any fun p => if p < x then ancB a p else false)
-termination_by x
-
-theorem ancB_iff (ho : orderedB ops = true) (a x : Nat) :
-    ancB ops a x = true ↔ Anc (par ops) a x := by
-  induction x using Nat.strongRecOn with
-  | ind x ih =>
-    rw [ancB]
-    simp only [Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true, decide_eq_true_eq,
-      List.any_eq_true]
-    constructor
-    · rintro (rfl | ⟨-, p, hp, hrec⟩)
-      · exact Anc.refl
-      · split at hrec
-        · rename_i hpx
-          exact Anc.step hp ((ih p hpx).1 hrec)
-        · exact absurd hrec (by simp)
-    · intro hA
-      by_cases hx : a = x
-      · exact Or.inl hx
-      · rcases anc_cases hA with e | ⟨p, hp, hap⟩
-        · exact absurd e hx
-        · have hpx := parLt ops ho x p hp
-          refine Or.inr ⟨Anc.lt_of_ne (parLt ops ho) hA hx, p, hp, ?_⟩
-          simp only [hpx, ↓reduceIte]
-          exact (ih p hpx).2 hap
-
 def coveredB (x k w : Nat) : Bool :=
-  (List.range (x + 1)).any fun f => forgetB ops f k && ancB ops f x && ancB ops w f
+  (List.range (x + 1)).any fun f =>
+    forgetB ops f k && isAncestor (par ops) f x && isAncestor (par ops) w f
 
 theorem coveredB_iff (ho : orderedB ops = true) (x k w : Nat) :
     coveredB ops x k w = true ↔ (hist ops).Covered ((hist ops).AncOf x) k w := by
-  simp only [coveredB, List.any_eq_true, List.mem_range, Bool.and_eq_true, ancB_iff ops ho]
+  simp only [coveredB, List.any_eq_true, List.mem_range, Bool.and_eq_true,
+    isAncestor_iff (parLt ops ho)]
   constructor
   · rintro ⟨f, -, ⟨hF, hfx⟩, hwf⟩
     exact ⟨f, hfx, hF, hwf⟩
   · rintro ⟨f, hfx, hF, hwf⟩
     exact ⟨f, Nat.lt_succ_of_le (hfx.le (parLt ops ho)), ⟨hF, hfx⟩, hwf⟩
 
-def uncovB (x k w : Nat) : Bool := ancB ops w x && workB ops w k && !coveredB ops x k w
+def uncovB (x k w : Nat) : Bool :=
+  isAncestor (par ops) w x && workB ops w k && !coveredB ops x k w
 
 theorem uncovB_iff (ho : orderedB ops = true) (x k w : Nat) :
     uncovB ops x k w = true ↔ (hist ops).Uncov x k w := by
   have hc := coveredB_iff ops ho x k w
-  simp only [uncovB, Bool.and_eq_true, Bool.not_eq_true', ancB_iff ops ho]
+  simp only [uncovB, Bool.and_eq_true, Bool.not_eq_true', isAncestor_iff (parLt ops ho)]
   constructor
   · rintro ⟨⟨hwx, hW⟩, hn⟩
     exact ⟨hwx, hW, fun c => by rw [← hc] at c; simp [c] at hn⟩
@@ -116,13 +90,13 @@ theorem presentB_iff (ho : orderedB ops = true) (x k : Nat) :
 
 /-- `k`'s latest work in `anc*(x)` that no forget saw. -/
 def latestB (x k : Nat) : List Nat :=
-  maximalOps (ancB ops) ((List.range (x + 1)).filter fun w => uncovB ops x k w)
+  maximalOps (isAncestor (par ops)) ((List.range (x + 1)).filter fun w => uncovB ops x k w)
 
 theorem mem_latestB (ho : orderedB ops = true) (x k c : Nat) :
     c ∈ latestB ops x k ↔ (hist ops).UMax x k c := by
   have bound : ∀ w, (hist ops).Uncov x k w → w < x + 1 :=
     fun w hu => Nat.lt_succ_of_le (hu.1.le (parLt ops ho))
-  simp only [latestB, mem_maximalOps (ancB_iff ops ho), maxSet, List.mem_filter,
+  simp only [latestB, mem_maximalOps (isAncestor_iff (parLt ops ho)), maxSet, List.mem_filter,
     List.mem_range, uncovB_iff ops ho]
   constructor
   · rintro ⟨⟨-, hu⟩, hmax⟩
@@ -179,15 +153,16 @@ theorem maxList_none : ∀ {ns : List Nat}, maxList ns = none → ns = []
 
 /-- `k`'s latest name records in `anc*(x)`. -/
 def latestRecsB (x k : Nat) : List Nat :=
-  maximalOps (ancB ops)
-    ((List.range (x + 1)).filter fun m => ancB ops m x && (namedB ops m k).isSome)
+  maximalOps (isAncestor (par ops))
+    ((List.range (x + 1)).filter fun m => isAncestor (par ops) m x && (namedB ops m k).isSome)
 
 theorem mem_latestRecsB (ho : orderedB ops = true) (x k m : Nat) :
     m ∈ latestRecsB ops x k ↔ (nhist ops).LatestRec x k m := by
   have bound : ∀ m, Anc (par ops) m x → m < x + 1 :=
     fun m hm => Nat.lt_succ_of_le (hm.le (parLt ops ho))
-  simp only [latestRecsB, mem_maximalOps (ancB_iff ops ho), maxSet, List.mem_filter,
-    List.mem_range, Bool.and_eq_true, ancB_iff ops ho]
+  simp only [latestRecsB, mem_maximalOps (isAncestor_iff (parLt ops ho)), maxSet, List.mem_filter,
+    List.mem_range, Bool.and_eq_true,
+    isAncestor_iff (parLt ops ho)]
   show _ ↔ Anc (par ops) m x ∧ (namedB ops m k).isSome ∧ _
   constructor
   · rintro ⟨⟨-, hm, hr⟩, hmax⟩

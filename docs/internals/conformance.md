@@ -355,6 +355,18 @@ the outer loop, connection setup, session restarts, offline and policy-blocked a
 Progress assumes continued dispatch, no permanent starvation by spurious moves, eventual
 recovery and [service by the driver](../../formal/README.md#asynchronous-progress-and-work).
 
+`daemon::worker::service::the_serving_loop_recovers_under_command_and_notification_load`
+runs `serve_retrying` and `serve_async` themselves. It checks requests, replies and virtual
+time independently of the trace oracle. It queues a caller during a lost push reply,
+fails the next overdue poll, then injects eight spurious moves. One announcement wakes
+the worker alone, then duplicates compete with enough callers to overflow one batch.
+Finally the copy's membership file disappears and comes back. The worker must drop the
+old session's move watch and resume polling without a caller. The test caught four
+deliberately introduced faults. We made the worker wait instead of retrying, reset the
+timer on a spurious move, serve an extra caller in the first batch or stop after suspension.
+The watches are scripted. The test covers finite contention on a paused clock. It makes
+no claim about real filesystem events, thread scheduling or unbounded fairness.
+
 The proof in [Async.lean](../../formal/README.md#asynchronous-progress-and-work) also
 bounds hub advances. After each exchange, `World::check_measure` requires the hub sequence
 number plus the first component of `rmeasure` to stay level or fall. A falling measure

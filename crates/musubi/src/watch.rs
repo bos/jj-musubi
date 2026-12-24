@@ -13,6 +13,13 @@ use notify::RecursiveMode;
 use notify::Watcher as _;
 use tokio::sync::mpsc;
 
+// Only the worker under test sees the injected notifications. Its op-head watch
+// stays silent, including when it tries to re-arm after a failed sync.
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static MOVES_ONLY: std::cell::Cell<Option<mpsc::Receiver<()>>>;
+}
+
 /// A directory watched for changes: files added to it, or one file in it going.
 pub struct Watcher {
     _watcher: notify::RecommendedWatcher,
@@ -22,6 +29,10 @@ pub struct Watcher {
 impl Watcher {
     /// Watches for new operations in the repository at `repo_path` (its `.jj/repo`).
     pub fn op_heads(repo_path: &Path) -> anyhow::Result<Self> {
+        #[cfg(test)]
+        if MOVES_ONLY.try_with(|_| ()).is_ok() {
+            anyhow::bail!("no op-head watch");
+        }
         Self::watch(&repo_path.join("op_heads/heads"), |event| {
             news(event, false)
         })
@@ -34,6 +45,10 @@ impl Watcher {
     /// file of its own, then renames it into place, so the rename is news too: the file's
     /// creation may wake the daemon before the record says anything new.
     pub fn moves(config_dir: &Path) -> anyhow::Result<Self> {
+        #[cfg(test)]
+        if let Ok(events) = MOVES_ONLY.try_with(std::cell::Cell::take) {
+            return Ok(Self::scripted(events.unwrap_or_else(|| mpsc::channel(1).1)));
+        }
         Self::watch(config_dir, move |event| news(event, true))
     }
 
@@ -79,6 +94,11 @@ impl Watcher {
     pub(crate) fn ready() -> Self {
         let (sender, events) = mpsc::channel(1);
         sender.try_send(()).expect("empty channel");
+        Self::scripted(events)
+    }
+
+    #[cfg(test)]
+    fn scripted(events: mpsc::Receiver<()>) -> Self {
         Self {
             _watcher: notify::recommended_watcher(|_: notify::Result<notify::Event>| {})
                 .expect("create test watcher"),

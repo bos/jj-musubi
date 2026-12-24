@@ -136,6 +136,39 @@ theorem eval_congr (resolved : T → Bool) (side : T → Option T)
   eval_congr_on resolved side h h' f (fun _ => True) (by simp)
     (fun i _ => heq i) n i trivial
 
+private theorem inherited_mem {target : T} {ps : List (I × T)} {p : I}
+    (h : inherited target ps = some p) : p ∈ ps.map Prod.fst := by
+  induction ps with
+  | nil => contradiction
+  | cons pair ps ih =>
+    rcases pair with ⟨i, t⟩
+    rw [inherited] at h
+    split at h
+    · cases Option.some.inj h; exact List.mem_cons_self
+    · exact List.mem_cons_of_mem _ (ih h)
+
+/-- Neither inheriting a target nor walking back through a changed conflict can jump
+outside the operation's direct parents. -/
+theorem follow_mem {resolved : T → Bool} {side : T → Option T} {o : Observation I T} {p : I}
+    (h : decide resolved side o = .follow p) : p ∈ o.parents.map Prod.fst := by
+  unfold decide at h
+  split at h
+  · contradiction
+  split at h
+  · contradiction
+  split at h
+  · rename_i i hi
+    cases h
+    exact inherited_mem hi
+  split at h
+  · rename_i i t hp
+    split at h
+    · contradiction
+    cases h
+    rw [hp]
+    exact List.mem_cons_self
+  · contradiction
+
 /-- A well-founded parent walk finishes. This is a hypothesis about the operation DAG,
 not a silent assumption that fuel exhaustion means there is no expected value. -/
 theorem eval_terminates (resolved : T → Bool) (side : T → Option T)

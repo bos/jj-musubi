@@ -81,7 +81,8 @@ impl HistoryTest {
         parents: &[usize],
         join: bool,
         known: Option<Option<RefTarget>>,
-        recorded: Option<Option<RefTarget>>,
+        // Keep the oracle's expected value separate from the bytes jj will read.
+        checkpoint: Option<(Option<RefTarget>, String)>,
     ) -> usize {
         let mut view = self.repo.view().store_view().clone();
         view.remote_views
@@ -101,12 +102,12 @@ impl HistoryTest {
             .map(|&p| self.entries[p].op.id().clone())
             .collect();
         op.metadata.description = format!("history operation {}", self.entries.len());
-        if let Some(value) = &recorded {
-            op.metadata.attributes.insert(
-                EXPECTED_ATTRIBUTE.to_owned(),
-                format_expected(&[(REF.into(), value.clone())]).unwrap(),
-            );
-        }
+        let recorded = checkpoint.map(|(value, text)| {
+            op.metadata
+                .attributes
+                .insert(EXPECTED_ATTRIBUTE.to_owned(), text);
+            value
+        });
         op.view_id = block_on(self.repo.op_store().write_view(&view)).unwrap();
         let id = block_on(self.repo.op_store().write_operation(&op)).unwrap();
         let op = block_on(self.repo.loader().load_operation(&id)).unwrap();
@@ -270,8 +271,24 @@ fn expected_history_conforms_to_model() {
     let absent = h.add(&RefTarget::absent(), &[0], false, None, None);
     let restored_absent = h.add(&conflict, &[absent], false, None, None);
     assert_eq!(h.check(restored_absent), Some(RefTarget::absent()));
-    for value in [Some(at(&a)), Some(RefTarget::absent()), None] {
-        let checkpoint = h.add(&conflict, &[0], false, None, Some(value.clone()));
+    let no_sides = RefTarget::from_removes_adds([Some(b.clone())], [None, None]);
+    let no_side = h.add(&no_sides, &[ra, rb], false, None, None);
+    assert_eq!(h.check(no_side), None);
+    let restored_none = h.add(&conflict, &[no_side], false, None, None);
+    assert_eq!(h.check(restored_none), None);
+    // Capture the expectation as cleanup does. Replacing the parents with the root
+    // without a checkpoint would choose the tied winner in all three cases.
+    for source in [private_parent, restored_absent, restored_none] {
+        let value = h.check(source);
+        assert_ne!(value, Some(tied.clone()));
+        let history = History {
+            known: &Expected::default(),
+            roots: std::slice::from_ref(h.repo.op_store().root_operation_id()),
+            is_join: &|_| false,
+        };
+        let values = expected_values(h.repo.store(), &h.entries[source].op, &history).unwrap();
+        let text = format_expected(&values).unwrap();
+        let checkpoint = h.add(&conflict, &[0], false, None, Some((value.clone(), text)));
         assert_eq!(h.check(checkpoint), value);
         let child = h.add(&conflict, &[checkpoint], false, None, None);
         assert_eq!(h.check(child), value);
@@ -282,7 +299,10 @@ fn expected_history_conforms_to_model() {
             &[0],
             true,
             Some(value.clone()),
-            Some(Some(at(&b))),
+            Some((
+                Some(at(&b)),
+                format_expected(&[(REF.into(), Some(at(&b)))]).unwrap(),
+            )),
         );
         assert_eq!(h.check(cached), value);
         let child = h.add(&conflict, &[cached], false, None, None);
@@ -309,7 +329,4 @@ fn expected_history_conforms_to_model() {
     let removed_newest = RefTarget::from_removes_adds([Some(removed)], [Some(a), Some(c.clone())]);
     let removal = h.add(&removed_newest, &[ra, rc], false, None, None);
     assert_eq!(h.check(removal), Some(at(&c)));
-    let no_sides = RefTarget::from_removes_adds([Some(b)], [None, None]);
-    let no_side = h.add(&no_sides, &[ra, rb], false, None, None);
-    assert_eq!(h.check(no_side), None);
 }

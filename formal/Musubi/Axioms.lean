@@ -17,6 +17,7 @@ import Musubi.ExecJson
 import Musubi.RegressScenario
 import Musubi.Refs
 import Musubi.Expected
+import Musubi.ExpectedExec
 import Musubi.Presence
 import Musubi.PresenceExec
 import Musubi.Copies
@@ -327,6 +328,7 @@ open Musubi
 #assert_axioms Refs.Expected.eval_congr_on
 #assert_axioms Refs.Expected.eval_congr
 #assert_axioms Refs.Expected.eval_terminates
+#assert_axioms Refs.Expected.Exec.run_succeeds_iff
 #assert_axioms Refs.Expected.eval_stable
 #assert_axioms Refs.Expected.eval_computes
 #assert_axioms Refs.Expected.eval_without_known_agrees

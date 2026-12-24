@@ -515,7 +515,8 @@ used them to construct each operation's target.
   classification and effective checkpoint values must agree there.
 - `eval_terminates`, `eval_stable`: a decreasing operation rank makes the walk finish, and
   extra fuel cannot change a successful answer. No expected value (`some none`) differs from
-  fuel exhaustion (`none`).
+  fuel exhaustion (`none`). `Expected.Exec.run_succeeds_iff` derives the rank from the
+  oracle's input checks. A valid table always gives an answer.
 - `eval_without_known_agrees`: removing correct memoized answers leaves successful walks
   equal, even with different fuel. It assumes each memoized answer is the uncached walk's
   result; recorded checkpoints instead need authoritative history.

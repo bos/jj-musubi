@@ -45,4 +45,24 @@ def run (tb : Table) (nodes : List Node) (head : Nat) : Option (Option Nat) :=
   if valid nodes head then eval tb.resolved.contains tb.side (observe nodes) (nodes.length + 1) head
   else none
 
+/-- A valid table cannot exhaust the oracle's fuel. A walk that finds no expectation
+still succeeds, returning `some none`. -/
+theorem run_succeeds_iff (tb : Table) (nodes : List Node) (head : Nat) :
+    (∃ e, run tb nodes head = some e) ↔ valid nodes head = true := by
+  unfold run
+  split
+  · rename_i h
+    refine ⟨fun _ => h, fun _ => ?_⟩
+    simp only [valid, Bool.and_eq_true, decide_eq_true_eq] at h
+    refine eval_terminates _ _ _ id ?_ _ _ (Nat.lt_succ_of_lt h.1)
+    intro i p hd
+    have hp := follow_mem hd
+    simp [observe, Function.comp_def] at hp
+    cases hi : nodes[i]? with
+    | none => rw [hi] at hp; exact (List.not_mem_nil hp).elim
+    | some node =>
+      exact parentsBefore_lt h.2 (i := i) (q := node.parents)
+        (by simp [hi]) (by simpa [hi] using hp)
+  · simp_all
+
 end Musubi.Refs.Expected.Exec

@@ -1256,6 +1256,15 @@ side. Cases distinguish:
 - a three-parent conflict and two merges of concurrent fetches followed by their merge (the
   minimal criss-cross shape).
 
+`Expected.Exec.run_succeeds_iff` shows that the oracle returns an answer exactly when the head
+exists and parents precede children. Each step follows a direct parent, so its index decreases.
+
+For three source histories the test calls `expected_values` and `format_expected`, writes the
+result on a replacement parented by the root and reloads it. The walk with an empty cache must
+keep the source value at that operation and its child. A non-winning side, absence and no
+expectation each differ from the answer without the record. This exercises serialization and
+the walk, leaving full cleanup, publication and restart outside the check.
+
 These fixtures cover those shapes **as history-walk inputs**. They do not extend `refs`'s
 state-machine runs: constructing the merged targets, merging all closest common ancestor
 views, and interleaving imports/exports at each intermediate merge require run semantics

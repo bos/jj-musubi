@@ -5526,6 +5526,8 @@ fn status_says_when_retrying_cannot_help() {
     except to see at once how a sync goes. It asks the daemon to sync, if the daemon serves the
     repository, and otherwise syncs in this process, saying if that's because the daemon isn't running.
 
+    If the first sync didn't finish and this repo is still joined, retry with `musubi sync`.
+
     In a colocated repository, sync exports resolved bookmarks moved by a merge to Git.
 
     If a hub reply leaves needed data missing, the sync fails. If the daemon serves this copy, it

@@ -142,6 +142,21 @@ a composite advance. `set_head` is injected only before any such effect; no atom
 successful full head change on error is invented. Real adapter fault injection is still needed for
 those boundaries. It adds no hub durability or power-cut recovery guarantee.
 
+The native `races::objects` tests separately block writes to `pushed` and `accepted_push`.
+The first error prevents a request. The second leaves the hub ahead of the caller. After
+reopening with a short prefix on disk, retrying the push or receiving the accepted operation
+repairs the corresponding record. Abandoning that operation must still stop this copy.
+
+The first write of `accepted_base` can leave a short hex prefix, including an empty file.
+The writer never truncates before overwriting, so in this failure model no complete base
+preceded that prefix. Polling and publication accounting start at the root. The tests require
+the next sync to restore the complete base and still hold a new over-budget snapshot. A partial
+overwrite of a previous base can instead leave a full-width mix of two ids. The test checks
+that a mix absent from the canonical store blocks both polling and accounting, then restores
+the previous base and checks recovery. The reader cannot identify every mixed id or infer the
+old base from one. These cases simulate the bytes left by short writes, without simulating
+power loss.
+
 `translation::failed_realization_writes_forget_the_batch` covers a native asynchronous-write
 boundary outside that logical projection. A filesystem obstacle makes the pinned jj simple op
 store fail to persist one view or operation while earlier and dependent later operations succeed.

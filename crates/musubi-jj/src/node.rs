@@ -31,7 +31,9 @@ use crate::objects::ObjectStore;
 use crate::objects::SimpleStore;
 use crate::op_id::CanonicalOp;
 use crate::op_id::LocalOp;
+use crate::translation_map::ID_HEX_LEN;
 use crate::translation_map::TranslationMap;
+use crate::translation_map::whole_id;
 use crate::workspaces::Machine;
 
 mod error;
@@ -308,11 +310,29 @@ impl NodeRepo {
         self
     }
 
-    /// The operation the hub accepted that this machine fetches from (the sync adapter's
-    /// `accepted_base`), if it has one.
+    /// The last saved fetch base, shared by sync and publication accounting.
+    ///
+    /// The sync adapter writes a fixed-width hex id in place without truncating the
+    /// file first. Only an interrupted first write can leave a short hex prefix.
+    /// There was no previous base to protect or to exclude from publication then.
+    /// A partial overwrite stays full length and still requires a store lookup.
+    pub fn read_accepted_base(&self) -> std::io::Result<Option<CanonicalOp>> {
+        let hex = match std::fs::read_to_string(self.repo_path.join("musubi/accepted_base")) {
+            Ok(hex) => hex,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        if hex.len() < ID_HEX_LEN && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(None);
+        }
+        let id = whole_id(hex.trim()).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "corrupt accepted_base")
+        })?;
+        Ok(Some(CanonicalOp(id)))
+    }
+
     pub(in crate::node) fn stored_base(&self) -> Option<CanonicalOp> {
-        let hex = std::fs::read_to_string(self.repo_path.join("musubi/accepted_base")).ok()?;
-        jj_lib::op_store::OperationId::try_from_hex(hex.trim()).map(CanonicalOp)
+        self.read_accepted_base().ok().flatten()
     }
 
     /// The machine whose key the repository whose `.jj/repo` directory is `repo_path` has, if

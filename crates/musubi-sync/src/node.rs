@@ -163,11 +163,10 @@ impl NodeAdapter {
     }
 
     fn read_base(&self) -> anyhow::Result<OpId> {
-        match fs::read_to_string(&self.base_path) {
-            Ok(hex) => OpId::try_from_hex(hex.trim()).context("corrupt accepted_base"),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(self.root().clone()),
-            Err(err) => Err(err.into()),
-        }
+        Ok(self
+            .repo
+            .read_accepted_base()?
+            .map_or_else(|| self.root().clone(), |op| op.0))
     }
 
     /// What a node does once its policy has nothing left to do, having just fetched the

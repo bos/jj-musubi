@@ -189,8 +189,13 @@ A filesystem copy duplicates the original's identity. Use `musubi clone` for ano
 copy; use `musubi join --original` for a move or restore only once the original is gone.
 See [Move, copy or restore a repo](guides/manage.md#move-copy-or-restore-a-repo).
 
-If the first sync fails after joining or cloning, the repo is set up and the daemon keeps
-trying. Fix the reported cause and run `musubi sync`; don't delete the repo to retry setup.
+If the first sync doesn't finish and the repo is still joined, fix any reported problem
+and run `musubi sync`. Don't delete the repo or run `musubi leave` to retry.
+If you stopped the first sync and musubi says the repo left the hive, run the join command
+in the hint.
+
+If a crash left this copy's first record of where to resume partly written, the next sync
+asks the hub for history from the start. Check the result with `musubi status`.
 
 ## Remote bookmarks remain conflicted after joining
 

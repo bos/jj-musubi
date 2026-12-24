@@ -1,7 +1,9 @@
 //! Interrupting a sync between the hub's reply and the next policy step.
 
 use std::fs;
+use std::io::Write as _;
 
+use jj_lib::object_id::ObjectId as _;
 use musubi_core::hub;
 use musubi_core::message::HeadKind;
 use musubi_core::message::Reply;
@@ -9,10 +11,13 @@ use musubi_core::message::Request;
 use musubi_core::node::LocalRepo as _;
 use musubi_core::node::Step;
 use musubi_jj::node::ACCEPTED_PUSH;
+use musubi_jj::node::PublicationCache;
+use musubi_jj::node::PublicationHeld;
 use musubi_jj::op_id::CanonicalOp;
 use musubi_sync::Attachment;
 use musubi_sync::OpId;
 use musubi_sync::node::history_lost;
+use musubi_testutil::TestEnv;
 
 use crate::fixture::Fixture;
 
@@ -38,28 +43,176 @@ fn next_request(hive: &mut Fixture, node: usize) -> Request<OpId, Attachment> {
     request
 }
 
-/// A reply arrives before the next step saves a new fetch base. Even if the daemon
-/// crashes in between, abandoning the accepted push must stop the copy.
-#[test]
-fn a_push_is_protected_as_soon_as_its_reply_is_learned() {
-    let mut hive = Fixture::new(&["alpha", "beta"]);
+/// Learn the push reply without taking the step that saves a new fetch base.
+fn push_before_saving_base(hive: &mut Fixture) -> OpId {
     let base = hive.hive.hub_head();
-    hive.commit(0, "a", "pushed");
-    poll(&mut hive, 0);
-    let push = next_request(&mut hive, 0);
+    let push = next_request(hive, 0);
     let accepted = hive.hive.handle(push).unwrap();
-    assert!(accepted.publish.is_some());
+    let head = accepted.publish.unwrap().head;
+    assert_ne!(head, base);
     let member = &mut hive.hive.members[0];
     member
         .core
         .handle_reply(&mut member.adapter, accepted.reply)
         .unwrap();
     assert_eq!(member.adapter.accepted_base().unwrap(), base);
-    hive.reopen(0);
+    assert_eq!(member.core.known().head, head);
+    head
+}
+
+fn assert_abandon_stops(hive: &mut Fixture) {
     hive.repo(0).jj(&["describe", "-m", "later"]);
     hive.repo(0).jj(&["op", "abandon", "@-"]);
     let error = hive.hive.members[0].adapter.heads().unwrap_err();
     assert!(history_lost(&error), "{error:#}");
+}
+
+/// A reply arrives before the next step saves a new fetch base. Even if the daemon
+/// crashes in between, abandoning the accepted push must stop the copy.
+#[test]
+fn a_push_is_protected_as_soon_as_its_reply_is_learned() {
+    let mut hive = Fixture::new(&["alpha", "beta"]);
+    hive.commit(0, "a", "pushed");
+    poll(&mut hive, 0);
+    push_before_saving_base(&mut hive);
+    hive.reopen(0);
+    assert_abandon_stops(&mut hive);
+}
+
+fn first_push() -> Fixture {
+    let env = TestEnv::new();
+    let alpha = env.init_repo("alpha");
+    let mut hive = Fixture::unsynced(env, vec![alpha]);
+    hive.commit(0, "a", "first push");
+    poll(&mut hive, 0);
+    hive
+}
+
+/// Block each write in turn. At restart leave what a short first write could
+/// have put on disk. The next push repairs its marker and polling the hub must
+/// repair the acknowledgment even though the sender never learned the reply.
+#[test]
+fn interrupted_push_records_still_protect_the_accepted_push() {
+    let mut hive = first_push();
+    let dir = hive.repo(0).repo_path().join("musubi");
+    let pushed = dir.join("pushed");
+    let accepted = dir.join(ACCEPTED_PUSH);
+    let root = hive.hive.hub_head();
+    let member = &mut hive.hive.members[0];
+    let [head]: [OpId; 1] = member.adapter.heads().unwrap().try_into().unwrap();
+    fs::create_dir(&pushed).unwrap();
+    let err = member.core.step(&mut member.adapter).unwrap_err();
+    assert!(err.is::<std::io::Error>(), "{err:#}");
+    assert_eq!(hive.hive.hub_head(), root);
+    assert!(!accepted.exists());
+
+    fs::remove_dir(&pushed).unwrap();
+    fs::write(&pushed, &head.hex()[..3]).unwrap();
+    hive.reopen(0);
+    poll(&mut hive, 0);
+    let push = next_request(&mut hive, 0);
+    assert!(matches!(&push, Request::Push { new, .. } if *new == head));
+    assert_eq!(fs::read_to_string(&pushed).unwrap(), head.hex());
+    let reply = hive.hive.handle(push).unwrap().reply;
+    assert_eq!(hive.hive.hub_head(), head);
+    fs::create_dir(&accepted).unwrap();
+    let member = &mut hive.hive.members[0];
+    let err = member
+        .core
+        .handle_reply(&mut member.adapter, reply)
+        .unwrap_err();
+    assert!(err.is::<std::io::Error>(), "{err:#}");
+    assert_eq!(member.core.known().head, root);
+
+    fs::remove_dir(&accepted).unwrap();
+    fs::write(&accepted, &head.hex()[..4]).unwrap();
+    hive.reopen(0);
+    poll(&mut hive, 0);
+    assert_eq!(fs::read_to_string(&accepted).unwrap(), head.hex());
+    // Even an interruption saving the first base cannot erase the acknowledgment.
+    fs::write(dir.join("accepted_base"), &head.hex()[..3]).unwrap();
+    hive.reopen(0);
+    assert_eq!(hive.hive.members[0].adapter.accepted_base().unwrap(), root);
+    assert_abandon_stops(&mut hive);
+}
+
+/// The first step after the acknowledgment saves a fetch base. A crash as it
+/// creates that file can leave no bytes, or part of the operation id.
+#[test]
+fn an_interrupted_first_base_retries_from_root() {
+    let mut hive = first_push();
+    let base = hive.repo(0).repo_path().join("musubi/accepted_base");
+    let root = hive.hive.hub_head();
+    let head = push_before_saving_base(&mut hive);
+    assert!(!base.exists());
+
+    let hex = head.hex();
+    fs::write(&base, "zz").unwrap();
+    hive.reopen(0);
+    assert!(hive.hive.members[0].adapter.accepted_base().is_err());
+    for len in [0, hex.len() - 1, 2] {
+        fs::write(&base, &hex[..len]).unwrap();
+        hive.reopen(0);
+        let member = &hive.hive.members[0];
+        let poll = member.adapter.poll(&member.core).unwrap();
+        assert!(matches!(poll, Request::Fetch { base, .. } if base == root));
+    }
+    // Conservative accounting from the root must still charge a new snapshot.
+    hive.repo(0).write_file("pending", "not approved");
+    hive.repo(0).jj(&["status"]);
+    hive.set_user_config(0, "musubi.publication.max-bytes = 1");
+    let report = hive
+        .node(0)
+        .outgoing_publication(&mut PublicationCache::default())
+        .unwrap();
+    assert_eq!(report.basis, root.hex());
+    assert!(report.files.iter().any(|file| file.path == "pending"));
+    assert!(report.held());
+    let err = hive.hive.sync(0).unwrap_err();
+    assert!(
+        err.chain().any(|cause| cause.is::<PublicationHeld>()),
+        "{err:#}"
+    );
+    assert_eq!(hive.hive.members[0].uploaded, 0);
+    assert_eq!(hive.hive.members[0].adapter.accepted_base().unwrap(), head);
+    assert_eq!(fs::read_to_string(&base).unwrap(), hex);
+    assert_eq!(hive.hive.hub_head(), head);
+}
+
+/// An interruption overwriting an older base leaves an apparently complete
+/// id. It must not be mistaken for the first write or used as a fetch base.
+#[test]
+fn a_partial_base_overwrite_stops_until_restored() {
+    let mut hive = Fixture::new(&["alpha", "beta"]);
+    let base = hive.repo(0).repo_path().join("musubi/accepted_base");
+    let old = fs::read_to_string(&base).unwrap();
+    hive.commit(0, "a", "second push");
+    poll(&mut hive, 0);
+    let head = push_before_saving_base(&mut hive);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&base)
+        .unwrap()
+        .write_all(&head.hex().as_bytes()[..old.len() / 2])
+        .unwrap();
+    let mixed = fs::read_to_string(&base).unwrap();
+    assert_eq!(mixed.len(), old.len());
+    assert_ne!(mixed, old);
+    assert_ne!(mixed, head.hex());
+    hive.reopen(0);
+    let member = &hive.hive.members[0];
+    assert!(member.adapter.poll(&member.core).is_err());
+    assert_eq!(fs::read_to_string(&base).unwrap(), mixed);
+    assert!(
+        hive.node(0)
+            .outgoing_publication(&mut PublicationCache::default())
+            .is_err()
+    );
+    fs::write(base, old).unwrap();
+    hive.reopen(0);
+    hive.hive.sync(0).unwrap();
+    assert_eq!(hive.hive.members[0].adapter.accepted_base().unwrap(), head);
+    assert_eq!(hive.hive.hub_head(), head);
 }
 
 /// Restoring an older store can leave an acknowledgement for an operation the store

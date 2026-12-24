@@ -5587,6 +5587,9 @@ fn status_says_when_retrying_cannot_help() {
     for repo in [&alpha, &beta] {
         musubi_in(&env, &logs, repo, &["daemon", "stop"]);
     }
+    // Alpha may have stopped before seeing beta's join. Merge it now so publishing the
+    // restores won't add a merge that integrating the last restore can't recover.
+    musubi_in(&env, &logs, &alpha, &["sync"]);
     let head = || {
         alpha.jj(&[
             "--ignore-working-copy",
@@ -5612,6 +5615,7 @@ fn status_says_when_retrying_cannot_help() {
     alpha.jj(&["describe", "-m", "between the restores"]);
     let last = restore();
     musubi_in(&env, &logs, &alpha, &["sync"]);
+    assert_eq!(head(), last);
     alpha.jj(&[
         "--ignore-working-copy",
         "op",

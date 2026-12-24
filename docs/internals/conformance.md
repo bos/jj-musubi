@@ -1338,6 +1338,26 @@ records and the physical Git ref must match the oracle's `expected` value, which
 sides when parent order changes. The fixture supplies the merge views. It leaves jj's
 construction of them and late reparenting outside this check.
 
+`translation::history::generated_translation_conforms` varies two to five branches, restores,
+ordered subsets of parents and repeated merges. The source rows supply the oracle's inputs
+before musubi sees them. A shared tag and a private Git record can name the same commit.
+Only the tag may survive in the shared view. The test also checks ordered edges at every
+generation, one reachable realization per shared ancestor and both directions of the mappings
+after independently discarding each copy's translation file.
+
+Fixed cases pin a conflict inheriting absence and a criss-cross history with three-, four-
+and five-parent merges. When the expected ref is absent, the receiver starts with a known
+conflict term so the test can observe its deletion. In mutation tests we deliberately reversed
+or dropped parents, retained the sender's Git record, skipped ref deletion or followed the
+last matching parent instead of the first. The tests caught each change.
+The [end-to-end search](testing.md#generated-end-to-end-tests) separately compares native
+merges with jj's replay. To generate more histories with shrinking, run
+
+```sh
+HEGEL_TEST_CASES=128 HEGEL_SEED=72835 just test -p musubi-jj --test it \
+  -E 'test(generated_translation_conforms)'
+```
+
 ### Request and reply
 
 `op: "expected"` supplies `nodes` in topological order and a `head` index. Each node has

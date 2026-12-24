@@ -33,6 +33,11 @@ test_cases = 300
 extends = "slow-cases"
 test_cases = 12
 
+# Translating a generated history in two real repositories takes about 65 ms on Linux.
+[profiles.translation]
+extends = "slow-cases"
+test_cases = 32
+
 # Each case asks the Lean oracle once, about a graph of up to nine operations.
 [profiles.op-heads]
 extends = "slow-cases"

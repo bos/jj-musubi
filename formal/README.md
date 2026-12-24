@@ -545,6 +545,9 @@ parents, checkpoints, three parents and minimal criss-cross
 ancestry. The finite oracle calls the same `eval` the theorems prove properties of, rather
 than an unproved executable copy. jj's ref algebra remains tested laws in `ref_laws`.
 
+A [native transfer test](../docs/internals/conformance.md#expected-values-from-history)
+checks that reversing the merge parents switches the target of the exported Git ref.
+
 This is a conditional history-computation theorem, not a proof that every translation or
 cleanup checkpoint supplies corresponding observations. In particular, the producer and
 persistence of checkpoint values, and correspondence of merged targets and ordered parents,

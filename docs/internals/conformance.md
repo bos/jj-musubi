@@ -1296,6 +1296,17 @@ beyond the binary slot laws. `merge3_synced` and `firstBase_reverts` constrain s
 but alone prove neither that recursive merge-base construction nor multihead runs preserve
 the history observations. No production mismatch is established by this refinement.
 
+`translation::translated_parent_order_decides_the_exported_conflict` follows one of these
+choices through two bundle transfers. Two operations restore the same conflict at `x@origin`
+from different resolved targets. The fixture writes both orders of these parents into jj's
+operation store. It checks ordered parents and remote targets in the canonical and realized
+histories. The sender's Git records must disappear from the shared views. After deleting the
+receiver's translation cache and reopening, the test checks that the published head reaches
+the realization and the realization retains its canonical identity. Both operations' Git
+records and the physical Git ref must match the oracle's `expected` value, which switches
+sides when parent order changes. The fixture supplies the merge views. It leaves jj's
+construction of them and late reparenting outside this check.
+
 ### Request and reply
 
 `op: "expected"` supplies `nodes` in topological order and a `head` index. Each node has

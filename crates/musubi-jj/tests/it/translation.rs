@@ -326,6 +326,175 @@ fn canonicalizing_a_realization_returns_its_canonical_operation() {
     );
 }
 
+/// Two restores leave the same conflict, but Git held a different side before each.
+/// Reversing just their order at a merge must change what the receiving copy exports.
+/// Read both stores directly so a translation cache cannot hide a reordered edge.
+#[test]
+fn translated_parent_order_decides_the_exported_conflict() {
+    use jj_lib::op_store::{RefTarget, RemoteRef, RemoteRefState};
+    use jj_lib::ref_name::{GitRefNameBuf, RefName, RemoteName};
+    use jj_lib::repo::Repo as _;
+    use musubi_jj::node::CANONICAL_ATTRIBUTE;
+    use pollster::FutureExt as _;
+
+    let env = TestEnv::new();
+    let a = env.init_repo("alpha");
+    let repo = a.loader().load_at_head(None).block_on().unwrap();
+    let mut tx = repo.start_transaction();
+    let mut sides = ["one", "two"].map(|description| {
+        tx.repo_mut()
+            .new_commit(
+                vec![repo.store().root_commit_id().clone()],
+                repo.store().empty_merged_tree(),
+            )
+            .set_description(description)
+            .write()
+            .block_on()
+            .unwrap()
+    });
+    sides.sort_by_key(|commit| commit.id().clone());
+    let repo = tx.commit("both sides").block_on().unwrap();
+    let [left, right] = sides.each_ref().map(|commit| commit.id().clone());
+    let targets = [
+        RefTarget::absent(),
+        RefTarget::normal(left.clone()),
+        RefTarget::normal(right.clone()),
+        RefTarget::from_removes_adds([None], [Some(left), Some(right)]),
+    ];
+    let remote = RemoteName::new("origin");
+    let name = RefName::new("x");
+    let git_ref: GitRefNameBuf = "refs/remotes/origin/x".into();
+    let mut source = open(&a);
+
+    for (machine, order, winner) in [("beta", [3, 4], 1), ("gamma", [4, 3], 2)] {
+        // Cut the history at the common base. The walk stops at a resolved target
+        // before crossing that cut. Indices 3 and 4 restore the conflict on 1 and 2.
+        let mut nodes = vec![json!({"target": 0, "parents": [], "boundary": true,
+            "known": [], "recorded": []})];
+        let mut native = vec![repo.operation().id().clone()];
+        let mut canonical = vec![source.canonicalize(&LocalOp(native[0].clone())).unwrap()];
+        // Each row gives the remote target, its ordered parents and alpha's Git record.
+        let history: [(usize, &[usize], Option<usize>); 5] = [
+            (1, &[0], Some(1)),
+            (2, &[0], Some(2)),
+            (3, &[1], Some(1)),
+            (3, &[2], Some(2)),
+            (3, &order, None),
+        ];
+        for (target, parents, record) in history {
+            let bookmark = RemoteRef {
+                target: targets[target].clone(),
+                state: RemoteRefState::Tracked,
+            };
+            let mut view = repo.view().store_view().clone();
+            view.remote_views
+                .entry(remote.to_owned())
+                .or_default()
+                .bookmarks
+                .insert(name.to_owned(), bookmark.clone());
+            if let Some(record) = record {
+                view.git_refs
+                    .insert(git_ref.clone(), targets[record].clone());
+            }
+            let mut op = repo.operation().store_operation().clone();
+            op.metadata.description = format!("history operation {}", native.len());
+            op.parents = parents.iter().map(|&p| native[p].clone()).collect();
+            op.view_id = repo.op_store().write_view(&view).block_on().unwrap();
+            let id = repo.op_store().write_operation(&op).block_on().unwrap();
+            let shared = source.canonicalize(&LocalOp(id.clone())).unwrap();
+            let store = source.canonical_store();
+            assert_eq!(
+                store.parents(&shared).unwrap(),
+                parents
+                    .iter()
+                    .map(|&p| canonical[p].clone())
+                    .collect::<Vec<_>>()
+            );
+            let shared_view = store.read_operation_view(&shared).unwrap();
+            assert_eq!(shared_view.remote_views[remote].bookmarks[name], bookmark);
+            assert!(!shared_view.git_refs.contains_key(&git_ref));
+            native.push(id);
+            canonical.push(shared);
+            nodes.push(
+                json!({"target": target, "parents": parents, "boundary": false,
+                "known": [], "recorded": []}),
+            );
+        }
+        let candidates = sides
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.committer().timestamp.timestamp.0, i + 1))
+            .collect::<Vec<_>>();
+        let answer = oracle::Oracle::query(&json!({"op": "expected", "nodes": nodes,
+            "head": 5, "resolved": [0, 1, 2], "sides": [{"target": 3, "candidates": candidates}]}));
+        assert_eq!(answer["value"], winner);
+
+        let b = env.init_repo(machine);
+        let mut receiver = open(&b);
+        ship_objects(&source, &receiver, &canonical[5]);
+        ship_operations(&source, &receiver, &canonical[5]);
+        let tip = receiver.advance(&canonical[5]).unwrap();
+        drop(receiver);
+        std::fs::remove_file(b.repo_path().join("musubi/translation")).unwrap();
+        let mut fresh = open(&b);
+        let store = fresh.loader().op_store();
+        // A colocated copy can publish a merge above the returned realization.
+        // Inspect the actual head before asking musubi to canonicalize anything.
+        let published = fresh.local_heads().unwrap();
+        let [head] = published.as_slice() else {
+            panic!("expected one published head, found {published:?}");
+        };
+        let op = store.read_operation(&head.0).block_on().unwrap();
+        let view = store.read_view(&op.view_id).block_on().unwrap();
+        assert_eq!(view.git_refs[&git_ref], targets[winner]);
+        let mut ancestors = vec![head.0.clone()];
+        loop {
+            let id = ancestors
+                .pop()
+                .expect("published head lost the realization");
+            if id == tip.0 {
+                break;
+            }
+            ancestors.extend(store.read_operation(&id).block_on().unwrap().parents);
+        }
+        let mut pending = vec![(5, tip.0.clone())];
+        while let Some((i, id)) = pending.pop() {
+            let op = store.read_operation(&id).block_on().unwrap();
+            assert_eq!(
+                op.metadata.attributes[CANONICAL_ATTRIBUTE],
+                canonical[i].0.hex()
+            );
+            if i == 0 {
+                continue;
+            }
+            let (target, parents, _) = history[i - 1];
+            assert_eq!(op.parents.len(), parents.len());
+            pending.extend(parents.iter().copied().zip(op.parents));
+            let view = store.read_view(&op.view_id).block_on().unwrap();
+            assert_eq!(
+                view.remote_views[remote].bookmarks[name].target,
+                targets[target]
+            );
+            if i == 5 {
+                assert_eq!(view.git_refs[&git_ref], targets[winner]);
+            } else {
+                assert!(!view.git_refs.contains_key(&git_ref));
+            }
+        }
+        assert_eq!(fresh.canonicalize(&tip).unwrap(), canonical[5]);
+        let git = gix::open(b.path()).unwrap();
+        assert_eq!(
+            git.find_reference(git_ref.as_str())
+                .unwrap()
+                .target()
+                .try_id()
+                .unwrap()
+                .to_string(),
+            targets[winner].as_normal().unwrap().hex()
+        );
+    }
+}
+
 /// Feed histories observed in the canonical store to the executable Lean model. Only
 /// identity, parents and local operation membership are projected here: commit objects and
 /// ref values have their own conformance tests.

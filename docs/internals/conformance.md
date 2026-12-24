@@ -1847,6 +1847,20 @@ path list. The fixture stops its daemons after setup to keep the inspected opera
 reproducible. A fixture pins that `jj git init` in a Git clone makes the commits that only remote
 branches and tags reach intentional.
 
+The Git test `publication::only_permitted_blobs_cross_the_wire` observes messages from
+`NodeDriver` on the in-memory transport before the hub handles them. It derives the allowed
+blob ids by hashing the fixture files with Git, independently of the report. It unpacks
+both inline attachments and the reassembled chunk upload into a separate, initially empty
+bare repo and enumerates even unreachable blobs. It refuses a push after cleanup and
+interrupts the upload of an approved file at the last chunk. A replacement written during
+that transfer must stay held after restarting the driver. The observer shares the envelope
+and bundle parsers. It checks Git blob contents on this schedule, not metadata, arbitrary
+byte streams, other schedules or the simple backend.
+
+Adding `--all` to `pack-objects` in a mutation test exposed the discarded draft on the
+rejected push. Treating any saved approval as valid let the replacement start an upload,
+which the test also caught.
+
 After installation, `interrupted_cleanup_keeps_each_workspaces_snapshot_basis` compares
 `finishRecords` with jj's workspace names and recorded operations after reopening the repo.
 The fixture stops after one of three saves, or obstructs jj's second checkout record so its

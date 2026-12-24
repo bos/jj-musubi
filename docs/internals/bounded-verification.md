@@ -1,10 +1,10 @@
 # Bounded verification of storage retries
 
-`storage_proofs::push_storage_retries` in
-[`musubi-core`](../../crates/musubi-core/src/storage_proofs.rs) checks the production
-`hub::Push::answer` against a small nondeterministic `HubStorage`. It supplements the Lean
-models and their conformance tests, the storage-call fault tests, fuzzing and the end-to-end
-search. It does not establish unbounded implementation refinement or asynchronous liveness.
+Two [Kani harnesses](../../crates/musubi-core/src/storage_proofs.rs), `push_storage_retries`
+and `delta_retry_after_competing_push`, check the production `hub::Push::answer` against a
+small nondeterministic `HubStorage`. They supplement the Lean models and their conformance
+tests, the storage-call fault tests, fuzzing and the end-to-end search. They do not establish
+unbounded implementation refinement or asynchronous liveness.
 
 ## What this adds
 
@@ -13,7 +13,7 @@ generated histories, Kani exhausts the choices below through the Rust handler, i
 independent faults on consecutive attempts. It checks these properties on each attempt.
 
 - The hub's head is closed and descends from its previous head.
-- Its sequence advances exactly once for the only possible new head, even across retries.
+- Its sequence advances exactly once for a new head, even across retries.
 - An error leaves the logical `(seq, head)` unchanged; imported content may remain.
 - Each reply reports the actual head and sequence. The old head, expected head, available
   objects and graph determine both the outcome and the reply kind. In particular, a matching
@@ -26,10 +26,11 @@ independent faults on consecutive attempts. It checks these properties on each a
   a stale expectation or sibling is rejected. Replaying that upload changes no head or
   sequence.
 
-Five `kani::cover!` checks report whether an error can retain uploaded objects and whether
-an incomplete upload, a rejection, a new acceptance and an idempotent retry are reachable.
-The nightly job requires all five. Replacing one goal with `false` still exits successfully
-under Kani 0.68.0, so the job checks its summary too.
+For the first harness, five `kani::cover!` checks report whether an error can retain
+uploaded objects and whether an incomplete upload, a rejection, a new acceptance and an
+idempotent retry are reachable. The nightly job requires all five and the four goals of the
+second harness. Replacing one goal with `false` still exits successfully under Kani 0.68.0,
+so the job checks its summary too.
 
 These are bounded safety and retry-completion checks, not a fairness claim about whether a
 driver sends that retry. [Asynchronous liveness](conformance.md#liveness) has separate
@@ -37,21 +38,22 @@ source contracts and environmental assumptions.
 
 ## Bounds and adapter assumptions
 
-The graph has exactly three operations: root `0`, operation `1` with parent `0`, and
+The first harness has exactly three operations: root `0`, operation `1` with parent `0`, and
 operation `2` with parent either `0` or `1`. Each nonroot operation requires one distinct
-object. Initially the closed head is `1`, sequence `1`; only its operation and object are
-stored. There are no other writers during or between calls.
+object. Initially the closed head is `1`, with only its operation and object stored. Both
+harnesses start with any positive `u64` sequence below its maximum, independent of the head
+label. This abstracts a prefix of history and leaves room for the one possible advance.
+There are no other writers during or between calls in the first harness.
 
-Every push announces operations `[1, 2]` and carries both operations in its attachment, with
-standalone views and no view deltas that could lack a base. The requested new head is `2`;
-the expected head is either `0` (stale) or `1`. The first two
-attempts resend the same upload, whose object attachment is any subset of the two objects.
-Each fallible call may independently fail on either attempt. The third sends all objects with
-failures disabled; the fourth replays it. There are exactly four handler calls, no crashes,
-and no other requests. `#[kani::unwind(4)]` bounds loop expansion, with Kani's unwinding
-assertions enabled: an insufficient bound is a failure, not a passing truncated search.
+Every push in the first harness announces operations `[1, 2]` and carries both in its
+attachment, with standalone views. The requested head is `2` and the expected head is either
+`0` (stale) or `1`. The first two attempts resend the same upload, whose object attachment is
+any subset of the two objects. Each fallible call may independently fail on either attempt.
+The third sends all objects with failures disabled. The fourth replays it. There are exactly
+four handler calls, no crashes and no other requests. Both harnesses use `#[kani::unwind(4)]`
+with unwinding assertions enabled, so insufficient loop expansion fails the check.
 
-The adapter's choices follow these contracts, traced through
+The first harness follows these adapter contracts, traced through
 [`HubAdapter`](../../crates/musubi-sync/src/hub.rs),
 [`HubStore`](../../crates/musubi-hub/src/store.rs),
 [`CanonicalStore`](../../crates/musubi-jj/src/canonical.rs) and
@@ -73,10 +75,9 @@ they do not claim each backend has every subset outcome. An object upload may su
 still missing objects needed by the new head: the hub checks closure separately.
 
 `HubAdapter::store_ops` can also succeed without every operation when a view delta lacks its
-base. The harness excludes that input by requiring standalone views: its successful operation
-import means everything offered was stored. This is a restriction on the operation attachment,
-not an assumption that filters failing executions. Missing-delta handling stays with the
-existing bundle and fault tests.
+base. Requiring standalone views in the first harness means every successful import stored
+everything offered. This restricts the operation attachment without filtering out failing
+executions. The second harness covers a missing base.
 
 `HubStore::set_head` appends the head log, then installs the ids gathered by `check_push`
 without another fallible read. A failed append can leave log effects with the logical
@@ -89,7 +90,30 @@ abstraction. The production adapters, bundle validation, content hashes, real ob
 sequence exhaustion, other requests and longer histories are outside this check. Their
 existing tests and proofs remain necessary.
 
+## Missing delta base and competing pushes
+
+`delta_retry_after_competing_push` starts at head 1 and adds two children of 1, operations
+2 and 3. The first push announces both in bundle order and proposes 3. A missing delta base
+stops import before operation 3. Either no batch finished or a prior batch stored operation 2.
+In both cases `HubAdapter::store_ops` returns success before checking the announced IDs.
+Both objects must arrive and stay stored through every subsequent call.
+
+- A node unaware that the hub went back can expect a head the hub lacks, represented by ID 4
+  outside the graph. The handler must return `Rejected` without a closure check.
+- A peer expecting head 1 must get `Incomplete` because operation 3 is absent. This matching
+  expectation and the extra operation in the bundle exercise inputs beyond a normal upload.
+
+Both replies must report the unchanged head and sequence. A competing client may then push
+2 successfully. A complete retry of 3 expecting 1 must lose to that writer or succeed if it
+has no competitor. A replay must leave the winner at the initial sequence plus one. Four
+cover goals require a retained prefix with each first reply and both outcomes of the race.
+These are serialized calls without other storage errors. The finite adapter abstracts batch
+boundaries, delta decoding and the old history.
+
 ## Mutation evidence and cost
+
+The measurements below apply to earlier versions of `push_storage_retries`, before the
+starting sequence became symbolic. They do not cover `delta_retry_after_competing_push`.
 
 On 2026-11-02, Kani 0.68.0 with CBMC 6.11.0 found no assertion failures in the unmodified
 harness, with all five cover properties satisfied. Each of the following changes, applied on
@@ -125,8 +149,9 @@ root:
 
 ```sh
 just kani --harness push_storage_retries
+just kani --harness delta_retry_after_competing_push
 just kani
 ```
 
 Run `just kani` for changes to these proofs or the code they cover. The nightly job runs
-it too. Keep unwinding assertions enabled and check that all five cover properties hold.
+it too. Keep unwinding assertions enabled and check that both sets of cover properties hold.

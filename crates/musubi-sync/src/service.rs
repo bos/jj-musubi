@@ -511,6 +511,7 @@ mod proofs {
     fn a_download_ends_where_the_blob_does() {
         let (total, offset, len): (u64, u64, usize) = kani::any();
         let span = span(total, offset, len);
+        assert_eq!(span.start, offset.min(total));
         assert!(span.start <= span.end && span.end <= total);
         let got = usize::try_from(span.end - span.start).unwrap();
         assert_eq!(got as u64, (len as u64).min(total.saturating_sub(offset)));

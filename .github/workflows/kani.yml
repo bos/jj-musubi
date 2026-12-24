@@ -28,3 +28,4 @@ jobs:
         run: |
           just kani 2>&1 | tee "$RUNNER_TEMP/kani.log"
           grep -F '5 of 5 cover properties satisfied' "$RUNNER_TEMP/kani.log"
+          grep -F '4 of 4 cover properties satisfied' "$RUNNER_TEMP/kani.log"

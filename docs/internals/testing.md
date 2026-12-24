@@ -871,15 +871,17 @@ adapter also makes bounded retries tractable:
   empty envelopes with postcard and substitutes the chunk's encoded length and raw bytes.
   `a_full_chunk_fits` checks this calculation against both encodings at the minimum payload
   and where the length prefix grows.
-- `service::proofs`: a download reads as many bytes as the request and remaining data allow,
-  and the end check is exact even when the requested range would overflow.
+- `service::proofs`: a download starts at the requested offset clamped to EOF, takes as many
+  bytes as the request and remaining data allow, and detects EOF even on overflowing requests.
 - `remote::proofs`: each window of chunks an upload or download sends starts at its offset,
   goes up a chunk at a time without overflowing, and either reaches the end or is a full
   window, of any size up to eight.
-- `musubi-core::storage_proofs`: the production push handler over a three-operation graph,
-  with two independently faulty pushes, retained import subsets, a complete honest retry
-  and a replay. It checks closed monotone heads, exact reply kinds and a bound on closure
-  checks. See [bounds, adapter assumptions and mutation evidence](bounded-verification.md).
+- `musubi-core::storage_proofs` checks the production push handler on graphs of three and
+  four operations. One harness covers two independently faulty pushes, retained import
+  subsets, a complete retry and a replay. The other checks stale and matching expectations
+  after a missing delta base, with or without a competing writer before the retry. Both
+  check closed monotone heads, exact reply kinds and a bound on closure checks. See the
+  [bounds and adapter assumptions](bounded-verification.md).
 
 It is slow on code that handles strings or long buffers: a proof that `fit_error` cuts a
 message to fit, which takes more than 1 KiB of message to reach the cut, ran for 15 minutes

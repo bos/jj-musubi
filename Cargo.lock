@@ -2816,6 +2816,7 @@ dependencies = [
  "etcetera",
  "futures 0.3.34",
  "gix",
+ "hegeltest",
  "insta",
  "interprocess",
  "jj-cli",

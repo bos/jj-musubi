@@ -460,7 +460,10 @@ Each `authorization` request starts fresh. Its `kind` selects one of three trace
 **Enrollment** (`enroll`). [`enrollment_conforms`](../../crates/musubi/src/tls/conformance.rs)
 runs all six orders of two sign/commit pairs, with withdrawal absent or in each of the five
 gaps, for single-use and reusable invitations. Two more traces expire a signed request.
-Three hub handles share real files. At each boundary the test compares pending signatures,
+Hegel's `generated_enrollment_conforms` starts with three pending requests. It can add up
+to five more, finish requests out of order, expire them or withdraw the invitation while
+signatures are pending. Each request has its own id, even on the same hub handle.
+Three hub handles share real files. At each boundary both tests compare pending signatures,
 returned certificate fingerprints against the complete client list, winners in commit order
 and the remaining invitation. The separate threaded races exercise actual lock contention.
 
@@ -480,6 +483,14 @@ the actual watch receiver after each action. It moves final admission across rem
 reload, coalesces notifications and revokes a different client while this one is connected.
 The listener loads the file before each handshake. The stale-admission trace starts with
 that reload already done. A fresh connection accepted after removal has to reload first.
+
+`generated_revocation_conforms` starts with an open stream. Hegel varies the order of
+unrelated removals, reloads, receiver turns and reconnects. Each unrelated removal uses a
+different enrolled certificate. A reload that observes only an unrelated change maps to
+`notify`. A reload that observes removal of the tracked certificate maps to `publish`, even
+if another certificate was removed too. The trace ends by reloading again before servicing
+the receiver and trying admission again. The unchanged reload must preserve the pending wake,
+the receiver must close the stream and the last admission must fail.
 
 `watch_client` subscribes before the last authorization read. That read is the admission
 point. An earlier notification still pending at admission can cause an extra harmless

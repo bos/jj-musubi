@@ -65,6 +65,7 @@ crossterm_winapi.workspace = true
 widestring.workspace = true
 
 [dev-dependencies]
+hegeltest.workspace = true
 insta.workspace = true
 musubi-testutil.workspace = true
 postcard.workspace = true

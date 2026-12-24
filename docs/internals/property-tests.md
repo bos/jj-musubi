@@ -14,6 +14,16 @@ pool of commit symbols makes equalities and conflicts common.
 [Presence](../../crates/musubi-jj/tests/it/presence.rs) separates a generated history,
 `computed` by the implementation, from `modelled` by the oracle.
 
+## TLS authorization histories
+
+[TLS conformance](../../crates/musubi/src/tls/conformance.rs) replays fixed schedules and
+histories Hegel can shrink. Each request gets a fresh key. Hegel chooses the order in which
+requests reach the locked checks, including where an administrator withdraws an invitation.
+For a session it varies when the listener reloads the file and when the session checks for a
+change. The same trace drives the Rust implementation and the
+[Lean oracle](conformance.md#hub-authorization). Comparing after each step catches a lost
+notification even if a later change wakes the session again.
+
 ## Protocol histories
 
 [The protocol machine](../../crates/musubi-core/tests/protocol.rs) chooses actions; its

@@ -247,6 +247,110 @@ fn synced_copies(unpublished: bool) -> (TestEnv, NodeRepo) {
     (env, receiver)
 }
 
+/// Fixed schedules for the ordinary suite. With the locking command finished, the
+/// abandon can run inside the move without a preload shim. Capture the heads it leaves.
+fn receive_with_abandon(
+    env: &TestEnv,
+    receiver: &mut NodeRepo,
+    target: OperationId,
+) -> (Result<(), NodeError>, Vec<String>) {
+    let alpha = env.repo_handle("alpha");
+    alpha.jj(&["describe", "-m", RECEIVE_MARKER]);
+    let mut sender = NodeRepo::open(&alpha.repo_path(), &alpha.settings()).unwrap();
+    let incoming = single_canonical_head(&mut sender);
+
+    let raced = env.repo_handle("beta");
+    let (tx, rx) = std::sync::mpsc::channel();
+    receiver.race_head_move(move || {
+        abandon(&raced, &target);
+        tx.send(read_heads(&raced)).unwrap();
+    });
+    let result = try_sync(&sender, receiver, &incoming);
+    (
+        result,
+        rx.try_recv().expect("receipt never reached the move"),
+    )
+}
+
+#[test]
+fn receipt_stops_moving_heads_if_the_node_loses_shared_history() {
+    let (env, mut receiver) = synced_copies(false);
+    let [base] = receiver.local_heads().unwrap().try_into().unwrap();
+    let op = receiver
+        .loader()
+        .op_store()
+        .read_operation(&base.0)
+        .block_on()
+        .unwrap();
+    let [history] = op.parents.try_into().unwrap();
+    let (result, landed) = receive_with_abandon(&env, &mut receiver, history);
+
+    // The receipt read the heads before history was lost. The next check must notice.
+    assert!(matches!(
+        result,
+        Ok(()) | Err(NodeError::UnreachableHistory | NodeError::RewrittenRealization)
+    ));
+    let beta = env.repo_handle("beta");
+    assert_eq!(read_heads(&beta), landed);
+    let check = receiver.settle().and_then(|_| receiver.canonical_heads());
+    assert!(matches!(
+        check,
+        Err(NodeError::UnreachableHistory | NodeError::RewrittenRealization)
+    ));
+    assert_eq!(read_heads(&beta), landed);
+}
+
+#[test]
+fn receipt_does_not_restore_an_operation_abandoned_during_the_move() {
+    let (env, mut receiver) = synced_copies(true);
+    let beta = env.repo_handle("beta");
+    let [abandoned] = receiver.local_heads().unwrap().try_into().unwrap();
+    beta.jj(&[
+        "--ignore-working-copy",
+        "describe",
+        "-r",
+        "@",
+        "-m",
+        FIRST_MARKER,
+    ]);
+    receive_with_abandon(&env, &mut receiver, abandoned.0.clone())
+        .0
+        .unwrap();
+
+    // Look before any jj command can merge the heads and hide an extra one.
+    let heads = receiver.local_heads().unwrap();
+    assert!(!heads.is_empty());
+    let reachable = reached_from(
+        &**receiver.loader().op_store(),
+        heads.into_iter().map(|head| head.0).collect(),
+    );
+    assert!(!reachable.contains(&abandoned.0));
+    let descriptions = beta.jj(&[
+        "--ignore-working-copy",
+        "log",
+        "--no-graph",
+        "-r",
+        "all()",
+        "-T",
+        "description",
+    ]);
+    for marker in [FIRST_MARKER, RECEIVE_MARKER] {
+        assert!(descriptions.contains(marker), "{marker}");
+    }
+}
+
+/// `from` and the operations below them.
+fn reached_from(store: &dyn OpStore, from: Vec<OperationId>) -> HashSet<OperationId> {
+    let mut seen = HashSet::new();
+    let mut pending = from;
+    while let Some(id) = pending.pop() {
+        if seen.insert(id.clone()) {
+            pending.extend(store.read_operation(&id).block_on().unwrap().parents);
+        }
+    }
+    seen
+}
+
 struct Fixture<'a> {
     gate: &'a Gate,
     directory: PathBuf,
@@ -672,19 +776,7 @@ impl World<'_> {
             .iter()
             .map(|head| OperationId::try_from_hex(head).unwrap())
             .collect();
-        self.reached_from(heads)
-    }
-
-    /// `from` and the operations below them.
-    fn reached_from(&self, from: Vec<OperationId>) -> HashSet<OperationId> {
-        let mut seen = HashSet::new();
-        let mut pending = from;
-        while let Some(id) = pending.pop() {
-            if seen.insert(id.clone()) {
-                pending.extend(self.store.read_operation(&id).block_on().unwrap().parents);
-            }
-        }
-        seen
+        reached_from(&*self.store, heads)
     }
 
     /// The op heads that no other reaches. jj drops the others when it loads the repository:
@@ -696,7 +788,7 @@ impl World<'_> {
             let id = OperationId::try_from_hex(head).unwrap();
             self.store.read_operation(&id).block_on().unwrap().parents
         });
-        let below = self.reached_from(parents.collect());
+        let below = reached_from(&*self.store, parents.collect());
         heads
             .into_iter()
             .filter(|head| !below.contains(&OperationId::try_from_hex(head).unwrap()))

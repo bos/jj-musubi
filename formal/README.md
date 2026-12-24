@@ -146,6 +146,7 @@ adapters meet those conditions.
 | `Musubi/PublicationDelta.lean` | What pending commits add: each one's versions new against its parents, their merge and its earlier versions, the safety of charging only those, and how that compares with the definition it replaced. |
 | `Musubi/Publication.lean` | Pending commits, priors and intentional versions from jj's operation facts, exact approval, selected operation cleanup, checks before installation and workspace updates after it. |
 | `Musubi/OpHeads.lean` | What musubi decides about op heads it moves, as a pure function for the oracle and the code: `same` (`plan::same`); and what it reads of operations. |
+| `Musubi/OpHeadsMove.lean` | The calls made in a move and what survives an interrupted move with lockless additions and removals. |
 | `Musubi/OpHeadsJson.lean` | The oracle's `opHeads` request. |
 | `Musubi/OpHeadsRace.lean` | A small model of the op heads among jj commands, `jj op abandon`, `jj op integrate` and musubi's moves, and its theorems. |
 | `Musubi/Realize.lean` | Realization against jj: the operation store, op heads and lock, jj's merge of op heads as laws (`Jj`), your commands, musubi's publication and crashes, the six promises, and `settledE`, what the oracle answers. |
@@ -668,9 +669,18 @@ which code each step is and how it is checked.
 - `Trace.landing_before_the_lock`: a landing between musubi's read and its lock makes the check
   fail, and musubi moves nothing. `Trace.landing_during_the_move`: one between musubi's two
   writes stays among the op heads.
+- `events_sound` in `OpHeadsMove.lean` shows that the oracle's expected store calls follow the
+  race model from a planned move with its operations available and no intervening writer.
+- `move_retains` covers every prefix of the writes after the check, including crashes. In a
+  fixed graph, if each head musubi takes out has a descendant among its replacements, each
+  operation reachable at the start stays reachable unless a lockless writer targets a head
+  reaching it. The premise can fail for cleanup. `landing_retained` needs no such premise. A
+  lockless addition absent from the earlier read stays a head unless a lockless writer targets
+  it. Both allow arbitrary interleavings of individual additions and removals, even between a
+  lockless writer's two calls. The earlier `check_no_event` still treats each landing as atomic.
 
-The model assumes of jj what `heads_laws.rs` pins, and of musubi nothing but what the conformance
-test checks of `same` and the order of steps `heads.rs` reads as. It says nothing of what is in a
+The model assumes the jj laws that `heads_laws.rs` pins and the order of checking and writing
+tested against real moves. It says nothing of what is in a
 view, whether musubi's rewrite of an operation is the right one, or the hub. The theorems leave
 out how the local moves refine the protocol model's steps, which are on canonical operations: a
 command's publish and merge have the shape of `EnvStep.userOp` and `EnvStep.merge` on the heads,

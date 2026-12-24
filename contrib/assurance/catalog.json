@@ -2145,7 +2145,9 @@
       "FirstSync"
     ],
     "opHeads": [
-      "OpHeads"
+      "OpHeads",
+      "OpHeadsRace",
+      "OpHeadsMove"
     ],
     "expected": [
       "Expected"

@@ -11,7 +11,7 @@ results and state with the oracle. This document owns that correspondence and it
 | The sync protocol ([protocol.md](protocol.md)) | `crates/musubi-core` | `conformance`, through the oracle | [The claim](#the-claim) to [Wire format](#wire-format) |
 | `Presence.lean`: which copies a hive shows | `Presence` | `presence::conformance`, through the oracle | [Presence](#presence) |
 | `Refs.lean`: per-machine refs | jj's import and export, and musubi's realization | `ref_laws` (the laws the model assumes), and `refs` and `view::tests`, through the oracle | [Per-machine refs](#per-machine-refs) |
-| `OpHeads.lean` and `OpHeadsRace.lean`: moving op heads | `node/heads.rs` | `same_conformance` through the oracle, and `heads_laws` against jj | [Moving op heads](#moving-op-heads) |
+| `OpHeads.lean`, `OpHeadsRace.lean` and `OpHeadsMove.lean`: moving op heads | `node/heads.rs` | `same_conformance` and `replace_heads_follows_the_race_model` through the oracle, and `heads_laws` against jj | [Moving op heads](#moving-op-heads) |
 | `Realize.lean`: realization among jj commands and crashes | `node/realize/advance.rs` | `concurrent_tests` against jj's own merge, through the oracle, and `realize_laws` against jj | [Realization](#realization) |
 | `Expected.lean`: conflicted-ref history | `node/git.rs::expected` | `expected_history_conforms_to_model`, through the oracle | [Expected values from history](#expected-values-from-history) |
 | `Chunks.lean`: chunked blobs | `BlobStore::receive`, and `RemoteHub`'s `upload` and `download` | `receive_follows_the_prefix_model` and `transfers_follow_the_attempt_model`, through the oracle | [Chunked blobs](#chunked-blobs) |
@@ -1004,7 +1004,7 @@ starts it early, as the longest test after the protocol's conformance test.
 
 [design.md, "Moving op heads"](design.md#moving-op-heads) says how musubi replaces the op heads it
 read earlier, under jj's op-heads lock and only while they are still those it read, so that no
-operation a jj command wrote is lost. Two Lean files model it
+operation a jj command wrote is lost. Three Lean files model it
 ([formal/README.md](../../formal/README.md#moving-op-heads-opheadslean-opheadsracelean)):
 
 - `OpHeads.lean` has what musubi decides, as a function of the op heads: `same` (the check before
@@ -1012,6 +1012,7 @@ operation a jj command wrote is lost. Two Lean files model it
   `crates/musubi-jj/src/node/heads/plan.rs` has the same function in Rust, with no jj and no
   files.
 - `OpHeadsRace.lean` has the op heads among the actors that change them, and its theorems.
+- `OpHeadsMove.lean` gives the calls for a single move and proves what survives its writes.
 
 **What is checked.** `same_conformance` in `heads_conformance.rs` runs `plan.rs` and the model on
 two random lists of operations and compares what they answer.
@@ -1034,11 +1035,17 @@ not a state of the model.
 | `lock`, `check` | `lock_heads`, then `same(local_heads, read)`: otherwise it moves nothing |
 | `write`, `written`, `release` | The `update_op_heads` calls: each new head in, then the old ones out; then the lock goes |
 
-What the model takes from `heads.rs`, and the conformance test checks, is `same`. The rest, that
-the code does these steps in this order, holding the lock as it says, is the reading of
-`heads.rs`, and the tests of [races.md](races.md) and the schedule search of
-[testing.md](testing.md#search-and-replay-operation-head-schedules) run it: `replace_heads` takes
-the lock, checks, and writes the new heads before it removes the old.
+`replace_heads_follows_the_race_model` wraps jj's real op-heads store. For stale plans, a move
+adding several heads, a move under the caller's lock and one leaving old heads in place, it
+compares the lock, read, writes and release, the return value and the raw heads left on disk
+with the oracle's `move` reply. Each
+successful `update_op_heads` contributes an addition followed by its removals. That order inside
+jj is an assumption checked by `heads_laws.rs`. The oracle uses `Plan.todo` and `Act.apply`,
+the same writes and effects as the race model (`events_sound`).
+
+A separate case makes a lockless update to the underlying store between two writes, after
+the check, and verifies that its new head remains alongside both additions. This samples
+`landing_retained`. The fixed `jj op abandon` races run before the check.
 
 **What is proved.** The theorems are listed in
 [formal/README.md](../../formal/README.md#moving-op-heads-opheadslean-opheadsracelean): the lock
@@ -1072,8 +1079,12 @@ lock.
 
 **What it doesn't cover.**
 
-- A move is a reading of `heads.rs`, not a check of it: a move's writes in the wrong order, or
-  without the lock, are not caught by the conformance test, but by the schedule search.
+- These traces start at a planned nonempty move, with no store errors or intervening writer.
+  `move_retains` and `landing_retained` allow lockless writes split into individual file
+  operations after the check. They don't establish that callers build plans meeting the
+  descendant premise of `move_retains`. The
+  [scheduler](testing.md#search-and-replay-operation-head-schedules)
+  exercises real races.
 - The model gives musubi's moves one lock of their own. Moves that run inside a lock the caller
   holds already (publication cleanup, an advance) take no lock again; the model has them hold it
   the whole way, which is no weaker.

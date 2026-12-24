@@ -31,6 +31,7 @@ import Musubi.Names
 import Musubi.Identity
 import Musubi.OpHeads
 import Musubi.OpHeadsRace
+import Musubi.OpHeadsMove
 import Musubi.Realize
 import Musubi.RealizeJson
 import Musubi.Axioms

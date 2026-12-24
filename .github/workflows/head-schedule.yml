@@ -1,0 +1,49 @@
+name: Operation-head schedules
+
+on:
+  schedule:
+    - cron: "37 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: head-schedule-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  search:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 3
+      RUST_BACKTRACE: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The gate needs dynamic linking. The static Linux release won't load it.
+      - name: Build the pinned jj with the system C library
+        id: build
+        run: |
+          cargo build --locked -p jj-cli --bin jj
+          echo "$PWD/target/debug" >> "$GITHUB_PATH"
+      - timeout-minutes: 15
+        run: >-
+          python3 contrib/head_schedule.py search --jobs 2 --unpublished --receive --abandon
+          --out target/head-schedule-abandon.json
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 70
+        run: >-
+          python3 contrib/head_schedule.py search --jobs 2 --concurrent --receive --lost-history
+          --out target/head-schedule-lost-history.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: head-schedules
+          path: target/head-schedule-*.json
+          if-no-files-found: warn

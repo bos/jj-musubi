@@ -908,6 +908,12 @@ translation cache. Other flags add `jj op abandon`, which takes no lock.
 
 ### Search and replay operation-head schedules
 
+The [nightly workflow](../../.github/workflows/head-schedule.yml) runs
+`--unpublished --receive --abandon` and `--concurrent --receive --lost-history` with two jobs,
+saving any failure schedules the search writes. The ordinary Linux suite runs fixed
+receipts with a native `jj op abandon` before the lock and stale-head check, once for
+unpublished work and once for shared history.
+
 Use the pinned jj built with dynamic Linux libraries and a C compiler named `cc`. A static jj
 binary cannot load the test shim, which gates creating a new head file through the `open` family
 and removing the old one through `unlink` and `unlinkat`. Run the search with `just head-schedule

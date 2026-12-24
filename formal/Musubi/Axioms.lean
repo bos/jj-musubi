@@ -26,6 +26,7 @@ import Musubi.Names
 import Musubi.Identity
 import Musubi.Contract
 import Musubi.OpHeadsRace
+import Musubi.OpHeadsMove
 import Musubi.Realize
 import Musubi.Publication
 import Musubi.PublicationDelta
@@ -336,6 +337,9 @@ open Musubi
 #assert_axioms Musubi.Exec.Json.encodeNet_compress_eq_reference
 
 -- Moving op heads that musubi read earlier (`OpHeads.lean`, `OpHeadsRace.lean`).
+#assert_axioms OpHeads.Race.events_sound
+#assert_axioms OpHeads.Race.move_retains
+#assert_axioms OpHeads.Race.landing_retained
 #assert_axioms OpHeads.Race.Inv.step
 #assert_axioms OpHeads.Race.Reachable.inv
 #assert_axioms OpHeads.Race.Inv.init

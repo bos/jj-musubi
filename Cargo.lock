@@ -2810,6 +2810,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "clap_complete_nushell",
+ "crossterm_winapi",
  "ctrlc",
  "dunce",
  "etcetera",

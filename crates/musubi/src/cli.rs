@@ -463,11 +463,12 @@ pub struct HubArgs {
     pub dir: Option<PathBuf>,
     /// The ssh host name, or musubi://host:port TLS address, other machines use
     /// [default: this machine's host name, with the listener port for TLS].
-    /// Once given, the hub keeps it in hub.toml.
+    /// The hub saves the ssh name and TLS address separately in hub.toml.
     #[arg(long)]
     pub advertise: Option<String>,
     /// Also listen for authenticated TLS connections on this IP address and port.
-    /// With no value, uses 0.0.0.0:49655. Kept in hub.toml for subsequent starts and services.
+    /// With no value, uses 0.0.0.0:49655. The hub saves this address in hub.toml.
+    /// On later starts it retries an unavailable address while serving locally and over ssh.
     /// Use --advertise musubi://host:port for the address other machines can reach.
     #[arg(long, value_name = "IP:PORT", num_args = 0..=1,
           default_missing_value = "0.0.0.0:49655")]

@@ -58,9 +58,10 @@ whoami.workspace = true
 x509-parser.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix.workspace = true
+rustix = { workspace = true, features = ["termios"] }
 
 [target.'cfg(windows)'.dependencies]
+crossterm_winapi.workspace = true
 widestring.workspace = true
 
 [dev-dependencies]

@@ -6,4 +6,6 @@ On the hub's machine, run `musubi hub --listen IP:PORT --advertise musubi://host
 
 In your repo on the other machine, run `musubi create --hub musubi://host:port`, or `musubi join --hub musubi://host:port` for an existing hive. Paste the invitation when asked. Run `musubi hub clients` on the hub's machine to check that the new machine appears.
 
+The hub keeps your ssh alias when you enable TLS. On restart, local and ssh connections keep working while the hub retries an unavailable TLS listener. If you tried an earlier TLS build, start the hub with this version to move a `musubi://` address from `advertise` to `tls_advertise` in `hub.toml`. After March 23, 2027, the old field will only set the ssh name. If the earlier build erased your ssh alias, give `--advertise your-alias` without `--listen` on the next start.
+
 [All changes since 0.48.0](https://github.com/bos/jj-musubi/compare/v0.48.0...main)

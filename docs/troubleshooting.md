@@ -78,7 +78,7 @@ If ssh fails or waits for input, fix that first. The daemon never prompts and us
 own key with your `~/.ssh/config`; a successful interactive login alone doesn't establish
 that it can connect. If its key is refused for the default hub, run `musubi join --hub
 devbox` interactively in the affected copy to authorize it again. For a hub started with
-`--dir`, restore the [ssh key command](reference/configuration.md#ssh) it prints first.
+`--dir`, restore the [ssh key command](reference/configuration.md#ssh) for that directory.
 Automatic authorization connects to the default hub.
 
 If ssh can't find `musubi`, add its directory to `PATH` in `~/.zshenv` or `~/.bashrc`
@@ -92,8 +92,12 @@ For a hub that stops at logout or reboot, see
 
 For a `musubi://host:port` TLS hub, check the TCP address and firewall, not ssh. The address must
 reach the TLS listener directly; an HTTP-only forwarding URL cannot relay this connection.
-On the hub's machine, check its log for listener errors. Its `--listen` bind address and
-`--advertise` address are kept in `hub.toml`; see [TLS setup](guides/setup.md#connect-over-tls).
+Check the hub's log for warnings about its listener, identity, authorization file or connection
+limits. If a saved listener cannot start, local and ssh access continue. Check that the
+`listen` address in `hub.toml` is available and that the hub can read its original
+`tls/identity.json`. The hub retries automatically. For handshake failures and refused
+invitations, run the hub with `--log info,musubi::tls=debug`.
+See [TLS setup](guides/setup.md#connect-over-tls).
 
 If enrollment refuses the invitation, ask the hub's owner for a fresh one: it may have been
 revoked or consumed by a single-use enrollment. If the hub's identity does not match, verify the

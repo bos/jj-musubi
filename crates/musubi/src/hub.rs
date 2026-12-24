@@ -61,35 +61,49 @@ const OLD_DEFAULT_DIR: &str = "musubi-hub";
 /// (see [`musubi_sync::remote`]).
 const MAX_PAYLOAD: usize = 1 << 20;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct HubSettings {
-    /// Only an explicit override. Derive the default from the current host and port.
+    /// The ssh alias also identifies this machine when resolving a local hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     advertise: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     listen: Option<std::net::SocketAddr>,
+    /// Only an explicit override. Derive the default from the current host and port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tls_advertise: Option<String>,
 }
 
 impl HubSettings {
     fn configure(&mut self, args: &ServeArgs) -> anyhow::Result<()> {
+        // Compatibility until 2027-03-23: migrate the TLS address out of the ssh field.
+        if self.advertise.as_deref().is_some_and(tls::is_tls) {
+            self.tls_advertise = self.advertise.take();
+        }
         if let Some(listen) = args.listen {
             self.listen = Some(listen);
-            if !self.advertise.as_deref().is_some_and(tls::is_tls) {
-                self.advertise = None;
-            }
         }
         if let Some(advertise) = &args.advertise {
-            self.advertise = Some(advertise.clone());
+            if tls::is_tls(advertise) {
+                self.tls_advertise = Some(advertise.clone());
+            } else {
+                anyhow::ensure!(
+                    args.listen.is_none(),
+                    "--listen needs a musubi://host:port advertisement"
+                );
+                self.advertise = Some(advertise.clone());
+            }
         }
         if let Some(listen) = self.listen {
             anyhow::ensure!(
                 listen.port() != 0,
                 "the TLS listener needs a fixed, nonzero port"
             );
-            self.tls_address(listen)?;
+            if args.listen.is_some() || args.advertise.as_deref().is_some_and(tls::is_tls) {
+                self.tls_address(listen)?;
+            }
         } else {
             anyhow::ensure!(
-                !self.advertise.as_deref().is_some_and(tls::is_tls),
+                self.tls_advertise.is_none(),
                 "a TLS hub address needs --listen IP:PORT"
             );
         }
@@ -97,7 +111,7 @@ impl HubSettings {
     }
 
     fn tls_address(&self, listen: std::net::SocketAddr) -> anyhow::Result<String> {
-        let address = match &self.advertise {
+        let address = match &self.tls_advertise {
             Some(address) => address.clone(),
             None => {
                 let host = whoami::hostname().context("finding this machine's host name")?;
@@ -189,8 +203,19 @@ fn instructions(
                     && fs::canonicalize(&hub)
                         .is_ok_and(|hub| fs::canonicalize(dir).is_ok_and(|dir| dir == hub)))
         });
-    let mut text = if let Some(listen) = settings.listen {
-        let public = crate::ui::shell_word(&settings.tls_address(listen)?);
+    // A renamed host may no longer have a usable default TLS name. The listener can
+    // still serve clients that already know its address.
+    let address = settings
+        .listen
+        .and_then(|listen| match settings.tls_address(listen) {
+            Ok(address) => Some(address),
+            Err(err) => {
+                tracing::warn!("cannot advertise TLS ({err}). Set --advertise musubi://host:port");
+                None
+            }
+        });
+    let mut text = if let Some(address) = address {
+        let public = crate::ui::shell_word(&address);
         let invite = if crate::ui::can_quote(&local) {
             format!(
                 "`musubi hub invite --single-use --dir {}`",
@@ -244,16 +269,35 @@ fn instructions(
     Ok(text)
 }
 
-async fn keep_serving_after_tls_stops(result: anyhow::Result<()>) {
-    match result {
-        Ok(()) => {
-            tracing::warn!("TLS service stopped; keeping other hub transports running");
-        }
-        Err(err) => {
-            tracing::warn!("TLS service stopped; keeping other hub transports running: {err:#}");
-        }
+/// A saved address may belong to an interface that comes up after login. Keep the local
+/// socket (including ssh relays) available while waiting for that address or a repaired key.
+async fn serve_tls(
+    dir: &Path,
+    listen: std::net::SocketAddr,
+    mut bound: anyhow::Result<tls::Listener>,
+    transport: Arc<dyn Transport>,
+) {
+    let mut backoff = crate::backoff::Backoff::new(Duration::from_secs(1), Duration::from_secs(30));
+    loop {
+        let error = match bound {
+            Ok(listener) => {
+                tracing::info!("listening for TLS on {listen}");
+                match listener.serve(transport.clone()).await {
+                    Ok(()) => anyhow::anyhow!("TLS service stopped"),
+                    Err(err) => err,
+                }
+            }
+            Err(err) => err,
+        };
+        let pause = backoff.next();
+        tracing::warn!("TLS unavailable on {listen}; retrying in {pause:?}: {error:#}");
+        tokio::time::sleep(pause).await;
+        let dir = dir.to_owned();
+        bound = tokio::task::spawn_blocking(move || tls::Listener::bind(&dir, listen))
+            .await
+            .context("TLS listener setup task stopped")
+            .and_then(|result| result);
     }
-    std::future::pending::<()>().await;
 }
 
 pub fn serve(ui: &Ui, args: ServeArgs) -> anyhow::Result<()> {
@@ -302,23 +346,17 @@ pub fn serve(ui: &Ui, args: ServeArgs) -> anyhow::Result<()> {
     } else {
         HubSettings::load(&dir)?
     };
-    let old_advertise = settings.advertise.clone();
-    let old_listen = settings.listen;
+    let old = settings.clone();
     settings.configure(&args)?;
-    let settings_changed =
-        created || settings.advertise != old_advertise || settings.listen != old_listen;
-    let tls_hub = settings
+    let settings_changed = created || settings != old;
+    let bound = settings
         .listen
-        .map(|_| tls::Hub::open_for_serving(&dir).map(Arc::new))
-        .transpose()?;
-    // Bind before announcing success; a service must not appear ready with TLS unavailable.
-    let tls_listener = settings
-        .listen
-        .map(std::net::TcpListener::bind)
-        .transpose()
-        .context("binding the TLS hub listener")?;
-    if let Some(listener) = &tls_listener {
-        listener.set_nonblocking(true)?;
+        .map(|listen| tls::Listener::bind(&dir, listen));
+    // An explicit request must succeed before saving settings or reporting readiness.
+    if args.listen.is_some()
+        && let Some(Err(err)) = bound
+    {
+        return Err(err);
     }
     let socket = socket_for(&dir)?;
     if settings_changed {
@@ -333,7 +371,12 @@ pub fn serve(ui: &Ui, args: ServeArgs) -> anyhow::Result<()> {
     // Whoever reads stdout may have stopped already; the hub serves all the same.
     writeln!(ui.stdout(), "{greeting}").ok();
     config::UserState::save_default_hub(&dir.display().to_string())?;
-    let instructions = instructions(&settings, &dir, default)?;
+    // Don't direct new clients to an unavailable endpoint.
+    let mut advertised = settings.clone();
+    if bound.as_ref().is_some_and(Result::is_err) {
+        advertised.listen = None;
+    }
+    let instructions = instructions(&advertised, &dir, default)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -346,17 +389,10 @@ pub fn serve(ui: &Ui, args: ServeArgs) -> anyhow::Result<()> {
         let (answering, answers) = oneshot::channel();
         let accepting = accept(listener, Arc::new(network.connect()), answers);
         let tls_accepting = async {
-            match (tls_hub, tls_listener) {
-                (Some(hub), Some(listener)) => {
-                    let result = async {
-                        let listener = tokio::net::TcpListener::from_std(listener)?;
-                        hub.serve(listener, Arc::new(network.connect())).await
-                    }
-                    .await;
-                    keep_serving_after_tls_stops(result).await;
-                }
-                _ => std::future::pending().await,
+            if let (Some(listen), Some(bound)) = (settings.listen, bound) {
+                serve_tls(&dir, listen, bound, Arc::new(network.connect())).await;
             }
+            std::future::pending::<()>().await;
         };
         let ready = || {
             answering.send(()).ok();
@@ -381,24 +417,29 @@ pub fn serve(ui: &Ui, args: ServeArgs) -> anyhow::Result<()> {
     result
 }
 
-fn preflight_listener(
+async fn preflight_listener(
     listen: std::net::SocketAddr,
-    previous: Option<std::net::SocketAddr>,
+    previous: Option<&Path>,
 ) -> anyhow::Result<()> {
-    match std::net::TcpListener::bind(listen) {
-        Ok(_) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::AddrInUse && previous == Some(listen) => Ok(()),
-        Err(err)
-            if err.kind() == io::ErrorKind::AddrInUse
-                && previous.is_some_and(|old| old.port() == listen.port()) =>
-        {
-            Err(crate::ui::with_hint(
-                anyhow::anyhow!("TLS listener address {listen} is in use"),
-                "Choose another port or stop the installed hub with `musubi hub uninstall` first.",
-            ))
+    let Err(err) = std::net::TcpListener::bind(listen) else {
+        return Ok(());
+    };
+    if err.kind() == io::ErrorKind::AddrInUse
+        && let Some(dir) = previous
+        && let Some(old) = HubSettings::load(dir).ok().and_then(|old| old.listen)
+        && old.port() == listen.port()
+    {
+        // A running hub may itself be retrying an occupied address. Check whose
+        // listener it is before stopping the service, even for an unchanged address.
+        if old == listen && tls::check_listener(dir, listen).await.is_ok() {
+            return Ok(());
         }
-        Err(err) => Err(err).context("binding the TLS hub listener"),
+        return Err(crate::ui::with_hint(
+            anyhow::anyhow!("TLS listener address {listen} is in use"),
+            "Choose another port or check what is listening before reinstalling the hub.",
+        ));
     }
+    Err(err).context("binding the TLS hub listener")
 }
 
 /// `musubi hub install`: has the service manager run `musubi hub` in the directory it would
@@ -419,7 +460,7 @@ pub fn install(ui: &Ui, args: ServeArgs, at_boot: bool) -> anyhow::Result<()> {
     };
     settings.configure(&args)?;
     if settings.listen.is_some() {
-        tls::Hub::open(&dir)?;
+        Arc::new(tls::Hub::open(&dir)?).acceptor()?;
     }
     let state = config::create_state_dir()?;
     // Before stopping the hub an earlier install runs, which may serve another directory:
@@ -443,19 +484,19 @@ pub fn install(ui: &Ui, args: ServeArgs, at_boot: bool) -> anyhow::Result<()> {
             serving.trim()
         );
     }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
     // Discover an unavailable address before taking a working service down. Its own
     // listener can occupy the same address. For a different one, especially a wildcard,
     // another program may still hold the port after uninstall.
     if let Some(listen) = settings.listen {
         let previous = if installed && try_lock(&state.join("hub.lock"))?.is_none() {
-            default_dir()
-                .ok()
-                .and_then(|path| HubSettings::load(&path).ok())
-                .and_then(|old| old.listen)
+            default_dir().ok()
         } else {
             None
         };
-        preflight_listener(listen, previous)?;
+        runtime.block_on(preflight_listener(listen, previous.as_deref()))?;
     }
     let stopping = login::uninstall(Service::Hub)?;
     // The service manager may return before the hub it stops has let go of its lock.
@@ -485,9 +526,6 @@ pub fn install(ui: &Ui, args: ServeArgs, at_boot: bool) -> anyhow::Result<()> {
     // Made a hub's now, the directory is what `musubi hub` serves when run in it.
     settings.save(&dir)?;
     let described = login::install_hub(&dir, at_boot)?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
     runtime
         .block_on(async {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -508,6 +546,18 @@ pub fn install(ui: &Ui, args: ServeArgs, at_boot: bool) -> anyhow::Result<()> {
                 login::log_hint(Service::Hub)
             )
         })?;
+    // Local readiness no longer implies TLS readiness. Another process can have taken
+    // the old listener's address, even after a successful preflight.
+    if let Some(listen) = settings.listen {
+        runtime
+            .block_on(tls::check_listener(&dir, listen))
+            .with_context(|| {
+                format!(
+                    "the hub started but TLS on {listen} is unavailable. See {}",
+                    login::log_hint(Service::Hub)
+                )
+            })?;
+    }
     let mut out = ui.stdout();
     let when = if at_boot { "at boot" } else { login::STARTS };
     writeln!(
@@ -824,22 +874,52 @@ pub async fn prepare_tls(ui: &Ui, hub: &str) -> anyhow::Result<()> {
 
 pub async fn enroll(ui: &Ui, hub: &str) -> anyhow::Result<()> {
     tls::validate_endpoint(hub)?;
-    if io::stdin().is_terminal() {
+    let terminal = io::stdin().is_terminal();
+    if terminal {
         let mut out = ui.stderr();
         writeln!(out, "Please enter the invitation (paste the whole block):")?;
         out.flush()?;
     }
-    let invitation = read_invitation(io::stdin().lock())?;
+    let invitation = read_invitation(io::stdin().lock(), terminal);
+    // Even a read error (including invalid UTF-8) can leave the rest of a multiline
+    // paste queued for the shell. Leave a pipe alone for the next reader.
+    if terminal {
+        discard_terminal_input().context("discarding the rest of the invitation paste")?;
+    }
+    let invitation = invitation?;
     let settings = ui.settings()?;
     tls::prepare(hub, invitation.trim(), settings.operation_hostname()).await
 }
 
-fn read_invitation(input: impl io::BufRead) -> anyhow::Result<String> {
+#[cfg(unix)]
+fn discard_terminal_input() -> io::Result<()> {
+    use rustix::termios::{QueueSelector, tcflush};
+    tcflush(io::stdin(), QueueSelector::IFlush)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn discard_terminal_input() -> io::Result<()> {
+    use crossterm_winapi::{Console, Handle};
+    // Drain raw input records. A filtered key event needn't mean the queue is empty.
+    let console = Console::from(Handle::input_handle()?);
+    while !console.read_console_input()?.is_empty() {}
+    Ok(())
+}
+
+fn read_invitation(input: impl io::BufRead, terminal: bool) -> anyhow::Result<String> {
     let mut input = input.take(8193);
     let mut key = String::new();
     loop {
         let before = key.len();
-        if input.read_line(&mut key)? == 0 || key[before..].trim().is_empty() {
+        if input.read_line(&mut key)? == 0 {
+            break;
+        }
+        if key[before..].trim().is_empty() {
+            if terminal && before == 0 {
+                key.clear();
+                continue;
+            }
             break;
         }
         let words = key.split_ascii_whitespace().count();
@@ -1042,30 +1122,40 @@ pub fn relay(dir: Option<PathBuf>) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    #[tokio::test(start_paused = true)]
-    async fn a_tls_runtime_failure_does_not_stop_other_transports() {
-        let serving = keep_serving_after_tls_stops(Err(anyhow::anyhow!("watcher stopped")));
-        assert!(
-            tokio::time::timeout(Duration::from_secs(1), serving)
-                .await
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn tls_install_checks_the_port_before_stopping_a_service() -> anyhow::Result<()> {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    #[tokio::test]
+    async fn tls_install_checks_the_port_before_stopping_a_service() -> anyhow::Result<()> {
+        let dir = musubi_testutil::tempdir();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
-        assert!(preflight_listener(address, None).is_err());
-        preflight_listener(address, Some(address))?;
+        HubSettings {
+            listen: Some(address),
+            ..HubSettings::default()
+        }
+        .save(dir.path())?;
+        let previous = Some(dir.path());
+        assert!(preflight_listener(address, None).await.is_err());
         let wildcard = std::net::SocketAddr::from(([0, 0, 0, 0], address.port()));
-        assert!(preflight_listener(wildcard, Some(address)).is_err());
+        assert!(preflight_listener(wildcard, previous).await.is_err());
+        let expected = Arc::new(tls::Hub::open(dir.path())?).acceptor()?;
+        let other = musubi_testutil::tempdir();
+        let unrelated = Arc::new(tls::Hub::open(other.path())?).acceptor()?;
+        for (acceptor, owned) in [(unrelated, false), (expected, true)] {
+            let answer = async {
+                let (stream, _) = listener.accept().await.unwrap();
+                let _handshake = acceptor.accept(stream).await;
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(6), async {
+                tokio::join!(preflight_listener(address, previous), answer)
+            })
+            .await?;
+            assert_eq!(result.is_ok(), owned);
+        }
         Ok(())
     }
 
     #[test]
     fn tls_settings_survive_restart_without_changing_ssh_hubs() {
-        let mut settings = HubSettings::default();
+        let mut settings: HubSettings = toml::from_str("advertise = 'devbox'").unwrap();
         let args = ServeArgs {
             dir: None,
             advertise: Some("musubi://100.114.177.64:49655".to_owned()),
@@ -1082,11 +1172,32 @@ mod tests {
             })
             .unwrap();
         assert_eq!(restored.listen, args.listen);
-        assert_eq!(restored.advertise, args.advertise);
+        assert_eq!(restored.tls_advertise, args.advertise);
+        assert!(names_this_machine(
+            "devbox",
+            None,
+            restored.advertise.as_deref()
+        ));
+        let dir = musubi_testutil::tempdir();
+        fs::write(
+            dir.path().join(HUB_FILE),
+            "listen = '127.0.0.1:49655'\nadvertise = 'musubi://old:49655'",
+        )
+        .unwrap();
+        let mut legacy = HubSettings::load(dir.path()).unwrap();
+        legacy
+            .configure(&ServeArgs {
+                dir: None,
+                advertise: None,
+                listen: None,
+            })
+            .unwrap();
+        assert_eq!(legacy.tls_advertise.as_deref(), Some("musubi://old:49655"));
+        assert!(legacy.advertise.is_none());
         let address = args.advertise.as_deref().unwrap();
         assert!(!names_this_machine(address, None, Some(address)));
         assert_eq!(argument(address), format!("--hub={address}"));
-        let mut generated = HubSettings::default();
+        let mut generated: HubSettings = toml::from_str("advertise = 'alias'").unwrap();
         for port in [49655, 49656] {
             let listen = std::net::SocketAddr::from(([127, 0, 0, 1], port));
             let args = ServeArgs {
@@ -1095,6 +1206,7 @@ mod tests {
                 listen: Some(listen),
             };
             generated.configure(&args).unwrap();
+            assert_eq!(generated.advertise.as_deref(), Some("alias"));
             assert!(
                 generated
                     .tls_address(listen)
@@ -1119,26 +1231,30 @@ mod tests {
         let phrase = format!("{group} {group}");
         let block = format!("{}\n", tls::key_block(&phrase));
         let mut input = io::Cursor::new(format!("{block}not part of the invitation\n"));
-        assert_eq!(read_invitation(&mut input)?, block);
+        assert_eq!(read_invitation(&mut input, false)?, block);
         assert_eq!(input.position(), block.len() as u64);
+        assert_eq!(
+            read_invitation(io::Cursor::new(format!("\n{block}")), true)?,
+            block
+        );
         let short = format!("{group} {group}");
         for text in [
             format!("{}\n", tls::key_block(&short)),
             format!("{short}\n"),
         ] {
             let mut input = io::Cursor::new(format!("{text}not part of the invitation\n"));
-            assert_eq!(read_invitation(&mut input)?, text);
+            assert_eq!(read_invitation(&mut input, false)?, text);
             assert_eq!(input.position(), text.len() as u64);
         }
         for malformed in ["not-a-word\n", "waytoolong\n"] {
             let mut input = io::Cursor::new(format!("{malformed}{phrase}\n"));
-            assert_eq!(read_invitation(&mut input)?, malformed);
+            assert_eq!(read_invitation(&mut input, false)?, malformed);
             assert_eq!(input.position(), malformed.len() as u64);
         }
-        assert!(read_invitation(io::Cursor::new("")).is_err());
-        assert!(read_invitation(io::Cursor::new("a".repeat(8193))).is_err());
+        assert!(read_invitation(io::Cursor::new(""), false).is_err());
+        assert!(read_invitation(io::Cursor::new("a".repeat(8193)), false).is_err());
         assert_eq!(
-            read_invitation(io::Cursor::new("abandon\n\nanother line\n"))?,
+            read_invitation(io::Cursor::new("abandon\n\nanother line\n"), false)?,
             "abandon\n\n"
         );
         Ok(())

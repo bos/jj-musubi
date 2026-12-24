@@ -215,10 +215,77 @@ struct Authorization {
     clients: BTreeMap<String, String>,
 }
 
+// Session diagnostics use fixed descriptions. A parser error, transport error or task
+// panic can contain arbitrary peer input, including the secret being exchanged.
+enum SessionFailure {
+    Peer(&'static str),
+    Hub(&'static str),
+    Capacity(&'static str),
+}
+
+#[derive(Default)]
+struct SessionLog {
+    last_capacity_warning: Option<tokio::time::Instant>,
+}
+
+impl SessionLog {
+    fn full(&mut self, stage: &'static str) {
+        // A full listener can reject thousands of sockets per second before any handshake.
+        let now = tokio::time::Instant::now();
+        if self
+            .last_capacity_warning
+            .is_none_or(|last| now - last >= Duration::from_secs(30))
+        {
+            self.last_capacity_warning = Some(now);
+            tracing::warn!("TLS {stage} capacity full, refusing connections");
+        } else {
+            tracing::debug!("TLS {stage} capacity full, refusing connection");
+        }
+    }
+
+    fn finished(&mut self, result: Result<Result<(), SessionFailure>, tokio::task::JoinError>) {
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(SessionFailure::Peer(reason))) => tracing::debug!("TLS session ended: {reason}"),
+            Ok(Err(SessionFailure::Hub(reason))) => tracing::warn!("TLS session failed: {reason}"),
+            Ok(Err(SessionFailure::Capacity(stage))) => self.full(stage),
+            Err(err) if err.is_panic() => tracing::warn!("TLS session task panicked"),
+            // The listener cancels all sessions when it loses authorization state.
+            Err(_) => tracing::debug!("TLS session cancelled"),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Refusal(&'static str);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+fn enrollment_reply(result: anyhow::Result<Vec<u8>>) -> EnrollmentReply {
+    let certificate = result
+        .map_err(|err| {
+            if let Some(reason) = err.downcast_ref::<Refusal>() {
+                tracing::debug!("TLS enrollment refused: {reason}");
+            } else if let Some(io) = err.downcast_ref::<io::Error>() {
+                tracing::warn!(kind = ?io.kind(), "TLS enrollment failed accessing hub state");
+            } else {
+                tracing::warn!(
+                    "TLS enrollment failed; check hub authorization and signing identity"
+                );
+            }
+        })
+        .ok();
+    EnrollmentReply { certificate }
+}
+
 fn enrollment_in_time(deadline: Option<tokio::time::Instant>) -> anyhow::Result<()> {
     ensure!(
         deadline.is_none_or(|deadline| tokio::time::Instant::now() < deadline),
-        "TLS enrollment timed out"
+        Refusal("TLS enrollment timed out")
     );
     Ok(())
 }
@@ -231,16 +298,10 @@ fn valid_invitation<'a>(
     let invite = state
         .invitations
         .get(id)
-        .context("TLS enrollment was refused")
-        .map_err(|err| {
-            crate::ui::with_hint(
-                err,
-                "Run `musubi hub invite` on the hub's machine for a new invitation.",
-            )
-        })?;
+        .context(Refusal("unknown or consumed invitation"))?;
     ensure!(
         verify_secret(secret, &invite.secret_hash),
-        "enrollment refused"
+        Refusal("enrollment refused")
     );
     Ok(invite)
 }
@@ -272,11 +333,12 @@ impl Identity {
 
     fn issue(&self, csr: &[u8]) -> anyhow::Result<(Vec<u8>, String)> {
         // Verify the CSR's signature explicitly, before taking or consuming any invitation.
-        let label = csr_label(csr)?;
+        let label = csr_label(csr).context(Refusal("invalid certificate request"))?;
         let key = KeyPair::from_pem(&self.ca_key_pem)?;
         let ca = CertificateParams::from_ca_cert_pem(&self.ca_cert_pem)?.self_signed(&key)?;
         let mut request =
-            CertificateSigningRequestParams::from_der(&CertificateSigningRequestDer::from(csr))?;
+            CertificateSigningRequestParams::from_der(&CertificateSigningRequestDer::from(csr))
+                .context(Refusal("invalid certificate request"))?;
         // The peer chooses its public key and display label, never certificate permissions
         // or authorization identity. Only the certificate fingerprint authorizes a client.
         request.params = CertificateParams::new(Vec::<String>::new())?;
@@ -299,6 +361,68 @@ struct SignedEnrollment {
     deadline: Option<tokio::time::Instant>,
 }
 
+/// Check the installed service against this hub's identity on the local bind address.
+pub async fn check_listener(dir: &Path, mut listen: std::net::SocketAddr) -> anyhow::Result<()> {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    if listen.ip().is_unspecified() {
+        listen.set_ip(if listen.is_ipv4() {
+            Ipv4Addr::LOCALHOST.into()
+        } else {
+            Ipv6Addr::LOCALHOST.into()
+        });
+    }
+    let bytes = fs::read(dir.join("tls/identity.json"))?;
+    let identity: Identity =
+        serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("invalid TLS hub identity"))?;
+    let config = client_config(hash(&identity.server_cert), None)?;
+    let address = format!("musubi://{listen}");
+    ensure!(
+        matches!(
+            timeout(Duration::from_secs(5), dial(&address, config)).await,
+            Ok(Ok(_))
+        ),
+        "the listener did not complete the expected TLS handshake"
+    );
+    Ok(())
+}
+
+pub struct Listener {
+    socket: std::net::TcpListener,
+    hub: Arc<Hub>,
+    acceptor: TlsAcceptor,
+}
+
+impl Listener {
+    pub fn bind(dir: &Path, listen: std::net::SocketAddr) -> anyhow::Result<Self> {
+        let dir = dir.join("tls");
+        let lock =
+            crate::lock::try_lock(&dir.join("state.lock"))?.context("TLS hub state is busy")?;
+        let hub = Arc::new(Hub::open_locked(dir, lock)?);
+        let acceptor = hub.acceptor()?;
+        let socket = std::net::TcpListener::bind(listen).context("binding the TLS hub listener")?;
+        socket.set_nonblocking(true)?;
+        Ok(Self {
+            socket,
+            hub,
+            acceptor,
+        })
+    }
+
+    pub async fn serve(
+        self,
+        transport: Arc<dyn musubi_transport::Transport>,
+    ) -> anyhow::Result<()> {
+        self.hub
+            .serve_with_limits(
+                TcpListener::from_std(self.socket)?,
+                self.acceptor,
+                transport,
+                SessionLimits::default(),
+            )
+            .await
+    }
+}
+
 pub struct Hub {
     dir: PathBuf,
     identity: Identity,
@@ -309,20 +433,20 @@ pub struct Hub {
 
 impl Hub {
     pub fn open(dir: &Path) -> anyhow::Result<Self> {
-        let hub = Self::open_for_serving(dir)?;
+        let dir = dir.join("tls");
+        let lock = crate::lock::lock(&dir.join("state.lock"))?;
+        let hub = Self::open_locked(dir, lock)?;
         hub.refresh()?;
         Ok(hub)
     }
 
     /// The listener checks authorization before admission. A bad authorization file
     /// mustn't prevent the local socket and ssh service starting after a restart.
-    pub fn open_for_serving(dir: &Path) -> anyhow::Result<Self> {
-        let dir = dir.join("tls");
-        crate::socket::create_private_dir(&dir)?;
-        let _lock = crate::lock::lock(&dir.join("state.lock"))?;
+    fn open_locked(dir: PathBuf, _lock: crate::lock::Lock) -> anyhow::Result<Self> {
         let identity_path = dir.join("identity.json");
         let identity = match fs::read(&identity_path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).context("invalid TLS hub identity")?,
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|_| anyhow::anyhow!("invalid TLS hub identity in {identity_path:?}"))?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let identity = Identity::generate()?;
                 crate::config::write_private(&identity_path, &serde_json::to_vec(&identity)?)?;
@@ -592,26 +716,28 @@ impl Hub {
         Ok(config)
     }
 
-    pub async fn serve(
-        self: Arc<Self>,
-        listener: TcpListener,
-        transport: Arc<dyn musubi_transport::Transport>,
-    ) -> anyhow::Result<()> {
-        self.serve_with_limits(listener, transport, SessionLimits::default())
-            .await
+    pub fn acceptor(self: &Arc<Self>) -> anyhow::Result<TlsAcceptor> {
+        let config = self.server_config().map_err(|_| {
+            anyhow::anyhow!(
+                "invalid TLS hub identity in {:?}",
+                self.dir.join("identity.json")
+            )
+        })?;
+        Ok(TlsAcceptor::from(Arc::new(config)))
     }
 
     async fn serve_with_limits(
         self: Arc<Self>,
         listener: TcpListener,
+        acceptor: TlsAcceptor,
         transport: Arc<dyn musubi_transport::Transport>,
         limits: SessionLimits,
     ) -> anyhow::Result<()> {
-        let acceptor = TlsAcceptor::from(Arc::new(self.server_config()?));
         let handshakes = Arc::new(Semaphore::new(limits.handshakes));
         let unauthenticated = Arc::new(Semaphore::new(limits.unauthenticated));
         let authenticated = Arc::new(Semaphore::new(limits.authenticated));
         let mut sessions = JoinSet::new();
+        let mut log = SessionLog::default();
         // A notification normally ends revoked sessions immediately. Poll as well while
         // sessions are open, since events can be lost or watching can be unavailable.
         let mut poll = tokio::time::interval(POLL);
@@ -632,10 +758,13 @@ impl Hub {
             let incoming = tokio::select! {
                 Some(()) = changed.recv() => None,
                 _ = poll.tick(), if !authorization_available || !sessions.is_empty() => None,
-                Some(_) = sessions.join_next(), if !sessions.is_empty() => continue,
+                Some(result) = sessions.join_next(), if !sessions.is_empty() => {
+                    log.finished(result);
+                    continue;
+                }
                 (socket, _) = accept_with_retry(|| listener.accept()), if authorization_available => {
                     let Ok(handshake) = handshakes.clone().try_acquire_owned() else {
-                        tracing::debug!("refusing a TLS connection while handshake capacity is full");
+                        log.full("handshake");
                         continue;
                     };
                     Some((socket, handshake))
@@ -651,7 +780,7 @@ impl Hub {
                 .and_then(|r| r)
             {
                 if authorization_available {
-                    tracing::warn!("TLS authorization is unavailable: {err:#}");
+                    tracing::warn!("TLS authorization is unavailable: {err}");
                 }
                 sessions.abort_all();
                 authorization_available = false;
@@ -681,16 +810,20 @@ impl Hub {
         acceptor: TlsAcceptor,
         transport: Arc<dyn musubi_transport::Transport>,
         admission: ConnectionAdmission,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), SessionFailure> {
+        use SessionFailure::{Capacity, Hub, Peer};
         let ConnectionAdmission {
             handshake,
             unauthenticated,
             authenticated,
             deadline,
         } = admission;
-        configure_socket(&socket)?;
+        configure_socket(&socket).map_err(|_| Hub("configuring TCP socket"))?;
         let admitted = timeout_at(deadline, async {
-            let mut stream = acceptor.accept(socket).await?;
+            let mut stream = acceptor
+                .accept(socket)
+                .await
+                .map_err(|_| Peer("handshake failed"))?;
             let id = stream
                 .get_ref()
                 .1
@@ -698,52 +831,54 @@ impl Hub {
                 .and_then(|certs| certs.first())
                 .map(|cert| hash(cert.as_ref()));
             let mut mode = [0; 8];
-            stream.read_exact(&mut mode).await?;
+            stream
+                .read_exact(&mut mode)
+                .await
+                .map_err(|_| Peer("reading stream mode"))?;
             if &mode == ENROLL && id.is_none() {
                 let permit = unauthenticated
                     .try_acquire_owned()
-                    .context("too many unauthenticated TLS connections")?;
+                    .map_err(|_| Capacity("enrollment"))?;
                 drop(handshake);
-                let bytes = read_exchange(&mut stream).await?;
-                let certificate = match decode_enrollment(&bytes) {
+                let bytes = read_exchange(&mut stream)
+                    .await
+                    .map_err(|_| Peer("reading enrollment"))?;
+                let response = match decode_enrollment(&bytes) {
                     Ok(request) => {
                         let hub = self.clone();
                         tokio::task::spawn_blocking(move || {
                             let _permit = permit;
-                            hub.enroll_before(request, deadline)
+                            enrollment_reply(hub.enroll_before(request, deadline))
                         })
                         .await
-                        .context("TLS enrollment task stopped")?
+                        .map_err(|_| Hub("enrollment task stopped"))?
                     }
-                    Err(err) => {
-                        drop(permit);
-                        Err(err)
-                    }
+                    Err(err) => enrollment_reply(Err(err.context(Refusal("invalid request")))),
                 };
-                let response = match certificate {
-                    Ok(certificate) => EnrollmentReply {
-                        certificate: Some(certificate),
-                    },
-                    Err(_) => EnrollmentReply { certificate: None },
-                };
-                write_exchange(&mut stream, &serde_json::to_vec(&response)?).await?;
-                stream.shutdown().await?;
-                return Ok::<_, anyhow::Error>(None);
+                let reply =
+                    serde_json::to_vec(&response).map_err(|_| Hub("encoding enrollment reply"))?;
+                write_exchange(&mut stream, &reply)
+                    .await
+                    .map_err(|_| Peer("writing enrollment reply"))?;
+                stream
+                    .shutdown()
+                    .await
+                    .map_err(|_| Peer("closing enrollment stream"))?;
+                return Ok(None);
             }
-            ensure!(
-                &mode == SYNC,
-                "TLS connection is not an authenticated sync stream"
-            );
-            let id = id.context("TLS sync needs an enrolled client certificate")?;
-            let changed = self.watch_client(&id)?;
+            if &mode != SYNC {
+                return Err(Peer("invalid stream mode"));
+            }
+            let id = id.ok_or(Peer("sync requires a client certificate"))?;
+            let changed = self.watch_client(&id).map_err(|_| Peer("client revoked"))?;
             let permit = authenticated
                 .try_acquire_owned()
-                .context("too many authenticated TLS connections")?;
+                .map_err(|_| Capacity("sync"))?;
             drop(handshake);
             Ok(Some((stream, id, changed, permit)))
         })
         .await
-        .context("TLS authentication timed out")??;
+        .map_err(|_| Peer("authentication timed out"))??;
         let Some((stream, id, mut changed, _permit)) = admitted else {
             return Ok(());
         };
@@ -752,16 +887,16 @@ impl Hub {
         tokio::pin!(serve);
         loop {
             tokio::select! {
-                result = &mut serve => return result.map_err(Into::into),
-                result = self.recheck_client(&id, &mut changed) => result?,
+                result = &mut serve => return result.map_err(|_| Peer("sync stream failed")),
+                result = self.recheck_client(&id, &mut changed) => result.map_err(|_| Peer("client revoked"))?,
             }
         }
     }
 }
 
 fn read_authorization(path: &Path) -> anyhow::Result<Authorization> {
-    let state: Authorization =
-        serde_json::from_slice(&fs::read(path)?).context("invalid TLS hub authorization state")?;
+    let state: Authorization = serde_json::from_slice(&fs::read(path)?)
+        .map_err(|_| anyhow::anyhow!("invalid TLS hub authorization state"))?;
     for (id, invite) in &state.invitations {
         ensure!(
             codec::valid_token(id) && codec::valid_token(&invite.secret_hash),
@@ -1246,6 +1381,7 @@ mod tests {
             let network = MemoryNetwork::new(1, 1024 * 1024).connect();
             let task = tokio::spawn(hub.clone().serve_with_limits(
                 listener,
+                hub.acceptor()?,
                 Arc::new(network.clone()),
                 limits,
             ));
@@ -1455,6 +1591,60 @@ mod tests {
         tokio::time::advance(Duration::from_millis(1)).await;
         assert_eq!(accepting.await.unwrap(), "accepted");
         assert_eq!(attempts.load(Ordering::Relaxed), 3);
+    }
+
+    #[tokio::test]
+    async fn installed_listener_must_answer_as_this_hub() -> anyhow::Result<()> {
+        let server = Server::start().await?;
+        let mut listen: std::net::SocketAddr =
+            server.address.trim_start_matches("musubi://").parse()?;
+        listen.set_ip(std::net::Ipv4Addr::UNSPECIFIED.into());
+        check_listener(server.dir.path(), listen).await?;
+        let dir = musubi_testutil::tempdir();
+        Hub::open(dir.path())?;
+        assert!(check_listener(dir.path(), listen).await.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn session_diagnostics_keep_error_payloads_private() -> anyhow::Result<()> {
+        let kept = crate::tests::Kept::default();
+        let writer = kept.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let refused = anyhow::anyhow!("private request").context(Refusal("invalid request"));
+            let storage = io::Error::new(io::ErrorKind::PermissionDenied, "private file");
+            let peer = enrollment_reply(Err(refused));
+            let hub = enrollment_reply(Err(storage.into()));
+            assert!(peer.certificate.is_none());
+            assert!(hub.certificate.is_none());
+            let mut log = SessionLog::default();
+            log.finished(Ok(Err(SessionFailure::Peer("handshake failed"))));
+            log.finished(Ok(Err(SessionFailure::Hub("enrollment task stopped"))));
+            log.finished(Ok(Err(SessionFailure::Capacity("sync"))));
+            log.full("handshake");
+        });
+        let log = String::from_utf8(kept.0.lock().unwrap().clone())?;
+        assert!(!log.contains("private"), "{log}");
+        for (level, message) in [
+            ("DEBUG", "TLS enrollment refused: invalid request"),
+            ("WARN", "TLS enrollment failed accessing hub state"),
+            ("DEBUG", "TLS session ended: handshake failed"),
+            ("WARN", "TLS session failed: enrollment task stopped"),
+            ("WARN", "TLS sync capacity full"),
+            ("DEBUG", "TLS handshake capacity full"),
+        ] {
+            assert!(
+                log.lines()
+                    .any(|line| line.contains(level) && line.contains(message)),
+                "{log}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

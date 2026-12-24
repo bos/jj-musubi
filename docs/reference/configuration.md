@@ -110,9 +110,11 @@ path in its `~/.ssh/authorized_keys` entry:
 
 A new machine automatically sets up its key for the default hub. To use a hub started with
 `--dir`, put the machine's `hub_key.pub` in `~/.ssh/authorized_keys` on the hub's machine
-with `restrict,` and the complete `command="…"` option the hub prints, before sharing a
-repo. Keep only one entry for that key. It selects the hub for all the machine's repos
-using that account. For a new machine that needs both hubs, see
+before sharing a repo. Start the line with
+`restrict,command="musubi hub connect --dir /home/you/second-hub"`, then a space and the
+public key. Replace the example path with the hub's absolute path. Use a simple path without
+spaces or shell metacharacters. Keep only one entry for that key. It selects the hub for
+all the machine's repos using that account. For a new machine that needs both hubs, see
 [Start the hub](../guides/setup.md#start-the-hub) for setup with two accounts.
 
 If `hub_key.pub` is missing or empty, jj-musubi recreates it from the private key with
@@ -130,9 +132,12 @@ stdin, not in command-line arguments. Each address has separate private credenti
 and do not replicate. A running daemon reads replaced credentials when it next connects; it
 does not need restarting.
 
-The hub saves `--listen` and any explicit `--advertise` in `hub.toml` for later starts and
-`hub install`. By default it advertises this machine's host name and the current listener
-port. The hub stores its identity and signing key in `tls/identity.json`.
+The hub saves `--listen` as `listen` in `hub.toml` for later starts and `hub install`.
+It saves `--advertise musubi://host:port` as `tls_advertise` and `--advertise host` as
+`advertise` for ssh. To change the ssh name, omit `--listen`. The saved listener stays active.
+Without `tls_advertise`, the TLS address uses this machine's host name and the listener port.
+
+The hub stores its identity and signing key in `tls/identity.json`.
 It uses `tls/authorization.json` for invitation secret tags and authorized
 client certificate fingerprints. Invitation secrets are not stored, and `musubi status` never
 shows them. Each machine keeps the hub pin, client certificate and private key in
@@ -243,7 +248,7 @@ release notes will announce the change. To keep serving it there, set `musubi.hu
 
 | Path | Holds |
 | --- | --- |
-| `hub.toml` | The hub's settings: the address `--advertise` gave it and, if enabled, the TLS listener from `--listen`. |
+| `hub.toml` | The hub's ssh name, TLS address and TLS listener, if set. |
 | `<hive id>/` | One directory per hive: its name, in `hive.toml`, and its operations and objects. |
 | `removed/` | Hives removed by `musubi hub remove`, emptied after about a day or at once with `--immediately`. The empty directories prevent recreation. Also holds corrupt stores for about a day after the hub replaces them. |
 | `run/hub.sock` | The socket the hub listens on, which only you can reach. |

@@ -181,7 +181,7 @@ the command, and the repo goes on syncing.
 
 | Command | Use it to |
 | --- | --- |
-| `hub` | Run a hub in the foreground. `--advertise` sets the host name in the commands it prints. With `--dir` alone, it prints the [ssh key command](configuration.md#ssh) for that directory instead. With `--listen [IP:PORT]`, it prints the TLS address and invitation command. |
+| `hub` | Run a hub in the foreground. `--advertise` sets the ssh name or TLS address. When a new or saved TLS listener starts, the hub prints the TLS address and invitation command. Otherwise it prints ssh instructions, including the [ssh key command](configuration.md#ssh) if you gave `--dir`. Use `--listen [IP:PORT]` to enable TLS. |
 | `hub invite` | Create and print a secret 48-word English invitation. Reusable by default; `--single-use` allows one successful enrollment, which consumes and removes the invitation. The hub consumes it when it issues the certificate, even if the reply is lost. Run locally on the hub's machine, and run it again to make another single-use invitation. |
 | `hub invitations` | List invitation ids and whether they are reusable or single-use, without secrets. |
 | `hub revoke-invite <id>` | Prevent new enrollments with this invitation, keeping existing clients authorized. |

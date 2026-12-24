@@ -144,12 +144,16 @@ address is `100.114.177.64`, run this and leave the terminal open.
 musubi hub --listen 100.114.177.64:49655 --advertise musubi://100.114.177.64:49655
 ```
 
-For an installed hub, repeat your original `musubi hub install` command, including any
-`--dir` and `--at-boot` flags, and add the two TLS flags. This restarts the service.
+For an installed hub, run `musubi hub install` with the two TLS flags above. Keep any
+`--dir` and `--at-boot` flags from the original command. If you used `--advertise` for ssh,
+replace it with the TLS option for this command. This restarts the service.
 `--listen` without an address listens on **all IPv4 interfaces** at port 49655. The hub saves
-both settings for subsequent starts. Local and ssh access keep working. If switching
-interfaces on the same port would conflict with the installed listener, choose another
-port or run `musubi hub uninstall` first. That stops the hub until you reinstall it.
+both settings for subsequent starts and keeps any ssh alias you set with `--advertise`.
+If switching interfaces on the same port would conflict with the installed listener, choose
+another port or run `musubi hub uninstall` first. That stops the hub until you reinstall it.
+
+When you give `--listen`, the address must be available. On later starts the hub retries a
+saved address if the network is still coming up. Local and ssh access continue while it waits.
 
 In another terminal on the hub's machine, run the invitation command the hub printed.
 For the default hub, you can use
@@ -202,8 +206,9 @@ which ids belong to it, revoke all the possible matches and enroll trusted machi
    supplied at enrollment. Names can repeat. Use `musubi hub revoke-client <id>` for each of
    that machine's certificates to close its connections and prevent it reconnecting.
 
-To stop serving TLS, stop the hub, remove `listen` and the TLS `advertise` address from
-`hub.toml`, and restart the hub. This keeps the invitations and certificates for later use.
+To stop serving TLS, stop the hub, remove `listen` and `tls_advertise` (if present) from
+`hub.toml`, and restart the hub. Keep `advertise` if it names your ssh host. The hub keeps
+its invitations and certificates for later use.
 
 ## Share a repo
 

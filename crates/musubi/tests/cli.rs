@@ -416,6 +416,120 @@ impl Drop for Hub {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn tls_rejected_paste_leaves_no_input_for_the_shell() {
+    let env = TestEnv::with_real_op_times();
+    let repo = env.init_repo("paste");
+    let command = repo.program(musubi());
+    // The shell only reads a line after musubi exits. Never execute the pasted text.
+    let script = r#"
+        "$1" enroll --hub musubi://127.0.0.1:49655 && exit 2
+        echo ready-for-next-line
+        IFS= read -r next
+        test "$next" = sentinel
+    "#;
+    let mut terminal = termlens::Terminal::builder()
+        .size(90, 30)
+        .timeout(DEADLINE)
+        .env_clear()
+        .envs(command.get_envs().filter_map(|(k, v)| v.map(|v| (k, v))))
+        .current_dir(repo.path())
+        .args(["-c", script, "sh", musubi().to_str().unwrap()])
+        .spawn("sh")
+        .unwrap();
+    terminal
+        .wait_until(|s| s.contains("paste the whole block"))
+        .unwrap();
+    terminal
+        .send_str(&format!(
+            "\n{}",
+            "> word word word word word word\n".repeat(8)
+        ))
+        .unwrap();
+    terminal
+        .wait_until(|s| s.contains("ready-for-next-line"))
+        .unwrap();
+    terminal.send_str("sentinel\n").unwrap();
+    assert!(terminal.wait_exit().unwrap().success());
+}
+
+#[test]
+fn saved_tls_listener_recovers_without_stopping_local_service() {
+    let env = TestEnv::with_real_op_times();
+    let mut logs = Logs::default();
+    let repo = env.init_repo("local");
+    let dir = env.root().join("hub");
+    let path = dir.to_str().unwrap();
+    let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = busy.local_addr().unwrap();
+    let endpoint = format!("musubi://{addr}");
+    let command = || {
+        let mut cmd = repo.program(musubi());
+        cmd.args(["hub", "--dir", path]);
+        cmd
+    };
+    let mut explicit = command();
+    explicit.args(["--listen", &addr.to_string()]);
+    assert!(
+        try_run(&logs, &env, explicit)
+            .2
+            .contains("binding the TLS hub listener")
+    );
+    let settings = dir.join("hub.toml");
+    fs::write(
+        &settings,
+        format!("listen = '{addr}'\nadvertise = '{endpoint}'\n"),
+    )
+    .unwrap();
+    let mut hub = Hub::spawn(&env, &mut logs, "busy", command(), dir.clone());
+    let check_local = |logs: &Logs| {
+        let top = musubi_in(&env, logs, &repo, &["top", "--once", "--hub", path]);
+        assert!(top.contains("No issues."), "{top}");
+    };
+    check_local(&logs);
+    wait_for(&logs, "a warning about the busy port", || {
+        logs.dump().contains("binding the TLS hub listener")
+    });
+    assert!(
+        fs::read_to_string(&settings)
+            .unwrap()
+            .contains("tls_advertise")
+    );
+    drop(busy);
+    wait_for(&logs, "the saved listener to retry", || {
+        std::net::TcpStream::connect(addr).is_ok()
+    });
+    hub.kill();
+
+    let identity_path = dir.join("tls/identity.json");
+    let identity = fs::read(&identity_path).unwrap();
+    fs::write(&identity_path, b"{").unwrap();
+    let _hub = Hub::spawn(&env, &mut logs, "bad-identity", command(), dir.clone());
+    check_local(&logs);
+    wait_for(&logs, "a warning about the invalid identity", || {
+        logs.dump().contains("invalid TLS hub identity")
+    });
+    fs::write(identity_path, identity).unwrap();
+    wait_for(&logs, "the repaired identity to load", || {
+        std::net::TcpStream::connect(addr).is_ok()
+    });
+    let invitation = musubi_in(
+        &env,
+        &logs,
+        &repo,
+        &["hub", "invite", "--single-use", "--dir", path],
+    );
+    let input = env.root().join("invitation");
+    fs::write(&input, invitation).unwrap();
+    let mut enroll = repo.program(musubi());
+    enroll
+        .args(["enroll", "--hub", &endpoint])
+        .stdin(fs::File::open(input).unwrap());
+    run(&env, &logs, enroll);
+    check_local(&logs);
+}
+
 #[test]
 fn tls_setup_enrolls_once_and_reconnects_without_the_invitation() {
     use std::io::Write as _;
@@ -591,6 +705,21 @@ fn tls_setup_enrolls_once_and_reconnects_without_the_invitation() {
     assert!(!ok);
     assert!(out.is_empty());
     assert!(err.contains("TLS enrollment refused"), "{err}");
+    let log = logs.dump();
+    assert!(log.contains("TLS enrollment refused"), "{log}");
+    for phrase in [&canonical_key, &canonical_next_key] {
+        use base64::Engine as _;
+        // The hub sees the encoded secret, not the human-readable invitation.
+        let words = phrase
+            .split_whitespace()
+            .skip(24)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let secret =
+            bip39::Mnemonic::parse_in_normalized(bip39::Language::English, &words).unwrap();
+        let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(secret.to_entropy());
+        assert!(!log.contains(&token));
+    }
     assert!(!transcript.contains(&canonical_key));
     assert!(!transcript.contains(&canonical_next_key));
     let consumed_invitations = musubi_in(

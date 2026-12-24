@@ -1,39 +1,61 @@
 # Lean model of the musubi sync protocol
 
-This directory holds machine-checked Lean 4 models of the following. Hive, node, hub and the
-other terms are those of [design.md, "Vocabulary"](../docs/internals/design.md#vocabulary).
+The [design vocabulary](../docs/internals/design.md#vocabulary) defines hive, node and hub.
 
-- [TLS enrollment and authorization of TLS and ssh streams](#hub-authorization).
-- The sync protocol of [protocol.md](../docs/internals/protocol.md), with its safety and
-  liveness properties, and what still holds when the hub goes back to an earlier head.
-- Contracting operations out of a history, as `musubi sync --prune` does (`Musubi/Contract.lean`,
-  used by `Musubi/Publication.lean`).
-- Chunked blob transfer (`Musubi/Chunks.lean`), from the same document.
-- The per-machine state of a replicated view, for one git ref (`Musubi/Refs.lean`; [design.md,
-  "Per-machine state in a replicated
-  view"](../docs/internals/design.md#per-machine-state-in-a-replicated-view)).
-- Which copies a hive shows, one copy being one machine's repository (`Musubi/Presence.lean`;
-  [design.md, "Copies that go away"](../docs/internals/design.md#copies-that-go-away)).
-- Which repository on a machine is the copy of a key, which is a duplicate, and how a
-  checkout recovers from an interrupted leave, join or fresh join
-  (`Musubi/Copies.lean`; [copies.md](../docs/internals/copies.md)).
-- When a joining copy can stop its first sync (`Musubi/FirstSync.lean`;
-  [design.md, "Local integration"](../docs/internals/design.md#local-integration)).
-- The names copies record for themselves, and the names a machine shows other machines'
-  workspaces under, among the copies present at an operation (`Musubi/Identity.lean`,
-  `Musubi/Names.lean`; [design.md, "Which workspaces are this machine's
-  own"](../docs/internals/design.md#which-workspaces-are-this-machines-own)).
-- How musubi moves the jj operation heads it read earlier while jj commands and the lockless
-  `jj op abandon` race it (`Musubi/OpHeads.lean`, `Musubi/OpHeadsRace.lean`; [design.md, "Moving
-  op heads"](../docs/internals/design.md#moving-op-heads)).
-- Realization: musubi writing other machines' work into this machine's jj repository while jj
-  commands run and musubi crashes, with jj's operation store, op heads, lock and merge as they
-  are, and the promises users are made of it (`Musubi/Realize.lean`; [design.md,
-  "Translation"](../docs/internals/design.md#translation)).
-- [Snapshot publication budgets](#snapshot-publication-budgets), exact approval and cleanup of
-  selected unpublished operations (`Musubi/PublicationDelta.lean`, `Musubi/Publication.lean`;
-  [design.md, "Snapshot publication
-  budgets"](../docs/internals/design.md#snapshot-publication-budgets)).
+## Which guarantee to review
+
+Start with the question, then read the theorem and its premises in the linked section.
+The [conformance guide](../docs/internals/conformance.md) traces each model to Rust.
+The [axiom audit](Musubi/Axioms.lean) includes supporting lemmas and counterexamples too.
+It checks which axioms a proof uses. Reviewers must still judge the statement and premises.
+
+- **Can a push lose accepted work?** [Closure and retention](#safety-safetylean) use
+  `hubClosed` and `acceptedStays`. They assume serialized hub updates.
+  [Storage faults](../docs/internals/conformance.md#storage-errors) test retention after errors.
+  [Rollback](#a-hub-that-goes-back-regresslean) preserves closure but can lose accepted heads.
+- **Can two machines merge the same parents?** [Merge ownership](#safety-safetylean) gives
+  `noDuplicateMerge` while history grows. The `duplicateMerge` trace and
+  `regress_scenario_conformance` show why the qualification matters.
+- **Will sync finish?** [Asynchronous progress](#asynchronous-progress-and-work) separates
+  `Run.head_changes` under driver discipline from `Run.converges` under additional service
+  assumptions. [Recovery checks](../docs/internals/conformance.md#liveness) sample the core.
+- **Can publication lose a local command?** [Realization](#realization-realizelean) proves
+  `nothing_lost` and `crash_harmless` under locking and publication rules. Lockless commands
+  have a [separate model](#moving-op-heads-opheadslean-opheadsracelean). Compare the
+  [native schedules](../docs/internals/testing.md#search-and-replay-operation-head-schedules).
+- **Will jj show the right merge?** `publish_shows_merge` uses jj's load laws and the supplied
+  realization. [Native comparisons](../docs/internals/conformance.md#realization) use jj as
+  the judge. Translation must supply the right parents and view.
+- **Can Git import undo a bookmark move?** [Per-machine refs](#per-machine-refs-refslean)
+  give `noSpuriousRevert` for one local ref without a Git move in the modeled runs.
+  [Ref tests](../docs/internals/conformance.md#per-machine-refs) check jj's laws. Conflicted
+  remote refs also depend on [ordered history](#expected-values-from-history-expectedlean).
+- **What does approval cover?** [Snapshot budgets](#snapshot-publication-budgets) give
+  `approved_coverage` under `Native` and exact charges. When an over-budget plan can be sent,
+  its approval covers retained file versions outside free history and merge results. The
+  [fixtures](../docs/internals/conformance.md#snapshot-publication) share parts of the intent
+  classifier with production. Rust binds the approval token to a plan.
+- **What survives pruning?** [Contraction](#contracting-operations-contractlean) preserves
+  ancestry between survivors. Distinguish `cleanup_keeps_unselected` on the plan from
+  `installed_keeps_intentional` on the result. `ModelCleanup::assert_applied` checks the
+  native images against the plan.
+- **Can two workspaces get the same label?** [Naming](#workspace-names-identitylean-nameslean)
+  gives `localName_injective` under the slash restrictions. `names_conform` compares labels.
+- **Which copy can sync?** [Copy detection](../docs/internals/conformance.md#copies) checks
+  `duplicates_refused` against path and config-id observations. The registered path must
+  still hold its copy. See also [presence](#presence-presencelean) for `unseen_work_survives`
+  when another copy forgets it concurrently.
+- **Can cancellation undo a first sync?** [The gate](#stopping-a-first-sync-firstsynclean)
+  gives `apply_blocks_stop` for serialized events. `first_sync_conforms` checks transitions.
+- **When does revocation take effect?** [Authorization](#hub-authorization) gives
+  `eventually_closed` for TLS given refresh, service and no later grant.
+  `ssh_survives` shows the limit for open ssh streams.
+  [Admission tests](../docs/internals/conformance.md#hub-authorization)
+  race removal against connecting.
+- **Can a transfer finish with different bytes?** [Chunks](#chunked-blobs-chunkslean) give
+  `prefix_stored_identical` assuming equal hashes identify equal content.
+  [Transfer tests](../docs/internals/conformance.md#chunked-blobs) exercise the receiver and
+  senders. Completion under deadlines needs separate timing and renewal assumptions.
 
 The models of authorization, chunked transfers, per-machine refs, presence, copies, first syncs,
 workspace names, snapshot publication, moving op heads and realization are separate from the

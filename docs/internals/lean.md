@@ -5,6 +5,21 @@
 [testing philosophy](testing-philosophy.md) and [working agreement](../../AGENTS.md) cover
 validation and review.
 
+## Review the statement first
+
+For any new or changed guarantee in a model,
+read the [statement](../../formal/README.md#which-guarantee-to-review) before the tactics.
+Explain the user-visible result, which facts follow
+from other proofs, which require native checks and what the environment must supply. Name the
+test that would detect drift and say what it cannot see. Keep the state, steps and property
+readable together, moving long proof arguments into separate modules when that helps.
+
+Try to satisfy the premises with real work in flight. Could broken code still satisfy the
+statement? Try a concrete defect against the implementation check. Where a tempting stronger
+claim fails, keep the shortest useful counterexample alongside the result. Distinguish a
+property of a plan from one of an installed result and a possible execution from eventual
+progress on every fair execution.
+
 ## Check source assumptions before building on them
 
 Embedding a policy step into an asynchronous safety model does not prove that an asynchronous

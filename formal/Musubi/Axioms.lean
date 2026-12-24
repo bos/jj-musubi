@@ -75,6 +75,7 @@ open Musubi
 #assert_axioms Publication.survivor_parent_survives
 #assert_axioms Publication.survivor_ancestry
 #assert_axioms Publication.installed_keeps_intentional
+#assert_axioms Publication.installed_keeps_unselected
 #assert_axioms Publication.charged_coverage
 #assert_axioms Publication.approved_coverage
 #assert_axioms Publication.protected_not_pending

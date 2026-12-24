@@ -37,8 +37,8 @@ It checks which axioms a proof uses. Reviewers must still judge the statement an
   classifier with production. Rust binds the approval token to a plan.
 - **What survives pruning?** [Contraction](#contracting-operations-contractlean) preserves
   ancestry between survivors. Distinguish `cleanup_keeps_unselected` on the plan from
-  `installed_keeps_intentional` on the result. `ModelCleanup::assert_applied` checks the
-  native images against the plan.
+  `installed_keeps_unselected` on the result. `ModelCleanup::assert_applied` maps native
+  images to source labels and checks their reachability, parents, intent and required commits.
 - **Can two workspaces get the same label?** [Naming](#workspace-names-identitylean-nameslean)
   gives `localName_injective` under the slash restrictions. `names_conform` compares labels.
 - **Which copy can sync?** [Copy detection](../docs/internals/conformance.md#copies) checks
@@ -991,6 +991,11 @@ jj's operation facts, and decides whether a plan may be sent (`maySend`).
 - `applyCleanup` installs a prepared result only if its checks pass: `stale_cleanup_refused`
   (the expected heads differ), `uncertain_cleanup_refused` (`intentKnown` is false), and
   `installed_keeps_view_context`, `installed_keeps_intentional` for what it installs.
+  `installed_keeps_unselected` requires a reachable image of every unselected operation,
+  with the contracted parents in order, the same intent and at least its required commits.
+  `imagesMatch` checks for duplicate labels and assumes the caller numbers parents first.
+  This models the single checkpoint fixtures. The oracle checks these conditions on
+  the result. It does not prove that native cleanup always produces such a graph.
 - After installation, `finishRecords` models a prefix of workspace metadata saves, each of
   which may fail. `finish_keeps_bases` shows that every workspace still records the same
   working-copy commit, given the check of commit identity under the locks. The recorded

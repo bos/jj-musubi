@@ -1681,7 +1681,13 @@ path counts, byte counts, budget decisions, approval and stale-source decisions.
 operation holds, which the native code reads as what the hub has. Selected-cleanup fixtures
 compare the preview and the *applied native state*, including ordered contracted parents and
 checkpoint frontier with distinct shared-boundary labels, plus the partial README commit with
-current AGENTS content and removed accidental files. Other fixtures pin duplicate content, new
+current AGENTS content and removed accidental files. For a single checkpoint the test maps
+each survivor's physical ID back to its source label. It sends the actual heads, parents,
+frozen intent and required commit closures to `applyCleanup`. Disconnecting survivors while
+keeping their records and charges must fail. This check depends on the native image map and
+doesn't cover extra checkpoints for context or retained copy-name operations.
+
+Other fixtures pin duplicate content, new
 paths reusing intentional bytes, a move costing a path and no bytes, content put back by hand,
 what jj merges in a merge working copy, ten large transient files, symlinks, automatic operation
 merges, initial joins, explicit revision selections, conservative Git imports, untracking

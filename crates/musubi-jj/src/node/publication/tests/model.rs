@@ -67,14 +67,41 @@ impl ModelCleanup {
         );
         let heads = node.canonical_heads().unwrap();
         let current = node.canonical.read_operation_view(&heads[0]).unwrap();
+        // Decode physical native images back to distinct source labels; shared boundary
+        // parents retain their own labels, rather than all collapsing to root 0.
+        let mut labels = self.labels.canonical.clone();
+        for (source, targets) in images {
+            let label = self.labels.local[source];
+            if !self.selected.contains(&label) {
+                let [target] = targets.as_slice() else {
+                    panic!("survivor has no unique image")
+                };
+                let id = node.canonical_of(target).unwrap();
+                labels.insert(id.0.clone(), label);
+            }
+        }
+        let ((fresh, frontier), expected) = self.parents.split_last().unwrap();
+        let fresh = *fresh;
+        let installed = node.canonical_of(checkpoint).unwrap();
+        assert_eq!(heads, std::slice::from_ref(&installed));
+        labels.insert(installed.0.clone(), fresh);
+        let parents = |id: &CanonicalOp| {
+            node.canonical
+                .read_operation(id)
+                .unwrap()
+                .parents
+                .iter()
+                .map(|parent| labels[parent])
+                .collect::<Vec<_>>()
+        };
         let mut operations = vec![];
-        for (i, id) in ops.iter().enumerate() {
+        for id in &ops {
             let (source, view, required) = record(node, id);
             let (op, view) = (source.store_operation(), view.store_view());
             let frozen = Intent::new(node).intentional(id, op, view).unwrap();
             let required = node.publication_commit_closure(required).unwrap();
             operations.push(json!({
-                "id": i + 1, "parents": [], "snapshot": op.metadata.is_snapshot,
+                "id": labels[&id.0], "parents": parents(id), "snapshot": op.metadata.is_snapshot,
                 "frozen": self.labels.ids(&frozen), "selections": [],
                 "writes": writes_json(op, view, false, &self.labels),
                 "required": self.labels.ids(&required),
@@ -82,7 +109,7 @@ impl ModelCleanup {
         }
         let mut request = self.request;
         request["actual"] = json!({
-            "heads": [1], "view": self.labels.ids(&view_roots(&current)),
+            "heads": [labels[&heads[0].0]], "view": self.labels.ids(&view_roots(&current)),
             "context": context(node, &heads[0]), "operations": operations,
         });
         assert_eq!(
@@ -97,44 +124,38 @@ impl ModelCleanup {
         let mut changed_context = request.clone();
         changed_context["actual"]["context"] = json!([999]);
         assert_eq!(Oracle::query(&changed_context)["applies"], false);
+        // Leave every body, charge and intentional version alone but detach the
+        // survivors from the checkpoint. Only the installed graph reveals the loss.
+        if !expected.is_empty() {
+            let mut disconnected = request.clone();
+            let rows = disconnected["actual"]["operations"].as_array_mut().unwrap();
+            let row = rows.iter_mut().find(|row| row["id"] == fresh).unwrap();
+            row["parents"] = json!([]);
+            assert_eq!(Oracle::query(&disconnected)["applies"], false);
+        }
+        // Change only the charge by requiring a new commit with a unique file version.
+        // An empty graph would already fail the survivor and checkpoint checks.
         let mut changed_content = request;
-        changed_content["actual"]["operations"] = json!([]);
+        let object = changed_content["sizes"].as_array().unwrap().len();
+        changed_content["sizes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(1));
+        let commits = changed_content["commits"].as_array_mut().unwrap();
+        let extra = commits.len();
+        commits.push(json!({
+            "tree": [{"path": 0, "object": object}], "base": [], "parents": [],
+            "ancestors": [extra], "known": [],
+        }));
+        let rows = changed_content["actual"]["operations"]
+            .as_array_mut()
+            .unwrap();
+        let row = rows.iter_mut().find(|row| row["id"] == fresh).unwrap();
+        row["required"].as_array_mut().unwrap().push(json!(extra));
         assert_eq!(Oracle::query(&changed_content)["applies"], false);
 
-        // Decode physical native images back to distinct source labels; shared boundary
-        // parents retain their own labels, rather than all collapsing to root 0.
-        let mut labels = self.labels.canonical;
-        let mut survivors = vec![];
-        for (source, targets) in images {
-            let label = self.labels.local[source];
-            if !self.selected.contains(&label) {
-                let [target] = targets.as_slice() else {
-                    panic!("survivor has no unique image")
-                };
-                let id = node.canonical_of(target).unwrap();
-                labels.insert(id.0.clone(), label);
-                survivors.push((label, id));
-            }
-        }
-        let parents = |id: &CanonicalOp| {
-            node.canonical
-                .read_operation(id)
-                .unwrap()
-                .parents
-                .iter()
-                .map(|parent| labels[parent])
-                .collect::<Vec<_>>()
-        };
-        let ((_, frontier), expected) = self.parents.split_last().unwrap();
-        let expected: HashMap<_, _> = expected
-            .iter()
-            .map(|(id, parents)| (*id, parents))
-            .collect();
-        for (label, id) in survivors {
-            assert_eq!(&parents(&id), expected[&label]);
-        }
         assert_eq!(
-            &parents(&node.canonical_of(checkpoint).unwrap()),
+            &parents(&installed),
             frontier,
             "checkpoint frontier must match Contract.exp"
         );

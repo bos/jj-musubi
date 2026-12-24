@@ -315,8 +315,19 @@ theorem survivor_ancestry (s : State) (selected : List Nat)
 private def sameMembers [BEq α] (xs ys : List α) : Bool :=
   xs.all ys.contains && ys.all xs.contains
 
-/-- Native preparation is read back through canonicalization. This executable check runs
-before op heads move, and compares content sets, not only their aggregate sizes. -/
+/-- Source labels identify physical images after renaming. A survivor must still occur
+under the installed head with the contracted parents in order. Extra references can
+come from sealing intent. -/
+def imagesMatch (s actual : State) (selected : List Nat) (fresh : Nat) : Bool :=
+  actual.heads == [fresh] && actual.operations.any (·.id == fresh) &&
+  decide (actual.operations.map Operation.id).Nodup &&
+  s.operations.all fun op => selected.contains op.id ||
+    (isAncestor (parents actual) op.id fresh && actual.operations.any fun image =>
+      image.id == op.id && image.parents == (survivor s selected op).parents &&
+      sameMembers (intentional image) (intentional op) &&
+      op.required.all image.required.contains)
+
+/-- Read back the prepared view, context, protected history and charge. -/
 def preparedMatches (cs : Commits) (known : List Nat)
     (source preview actual : State) : Bool :=
   let kept := protectedRoots actual.operations
@@ -325,13 +336,41 @@ def preparedMatches (cs : Commits) (known : List Nat)
   sameMembers kept (protectedRoots source.operations) &&
   sameMembers (charged cs known actual.operations) (charged cs known preview.operations)
 
-/-- The source-head check and prepared-effect check both precede installation. The caller
-also verifies unselected native bodies' saved views and frozen intent. -/
+/-- The gate specifies the combined obligations of preparation, readback and installation.
+The native tests also check the image relation on the reopened repository. -/
 def applyCleanup (cs : Commits) (known expected : List Nat) (s : State)
     (selected : List Nat) (fresh : Nat) (actual : State) : Option State :=
   if expected == s.heads && s.intentKnown
       && preparedMatches cs known s (cleanup s selected fresh) actual
+      && imagesMatch s actual selected fresh
     then some actual else none
+
+/-- Every unselected source operation has a reachable image with its original intent,
+required commits and the ordered parents prescribed by contraction. -/
+def Survives (source installed : State) (selected : List Nat) (op : Operation) : Prop :=
+  (∃ h ∈ installed.heads, Anc (parents installed) op.id h) ∧
+  ∃ image ∈ installed.operations, image.id = op.id ∧
+    image.parents = (survivor source selected op).parents ∧
+    (∀ c, c ∈ intentional image ↔ c ∈ intentional op) ∧
+    ∀ c ∈ op.required, c ∈ image.required
+
+theorem installed_keeps_unselected {cs : Commits} {known expected : List Nat}
+    {s actual installed : State} {selected : List Nat} {fresh : Nat}
+    (h : applyCleanup cs known expected s selected fresh actual = some installed)
+    (op : Operation) (mem : op ∈ s.operations) (keep : op.id ∉ selected) :
+    Survives s installed selected op := by
+  unfold applyCleanup at h
+  split at h
+  · rename_i checks
+    cases h
+    simp only [Bool.and_eq_true, imagesMatch, List.all_eq_true, List.any_eq_true,
+      Bool.or_eq_true, List.contains_iff_mem, beq_iff_eq, sameMembers] at checks
+    obtain ⟨_, ⟨⟨heads, _⟩, _⟩, all⟩ := checks
+    obtain ⟨anc, image, present, ⟨⟨label, ps⟩, fwd, back⟩, required⟩ :=
+      (all op mem).resolve_left keep
+    exact ⟨⟨fresh, by simp [heads], isAncestor_sound anc⟩, image, present, label, ps,
+      fun c => ⟨fwd c, back c⟩, required⟩
+  · contradiction
 
 theorem stale_cleanup_refused (cs : Commits) (known : List Nat)
     (s actual : State) (expected selected : List Nat) (fresh : Nat)
@@ -355,7 +394,7 @@ private theorem installed_effect {cs : Commits} {known expected : List Nat}
     cases h
     simp only [preparedMatches, sameMembers, Bool.and_eq_true, beq_iff_eq,
       List.all_eq_true, List.contains_iff_mem] at condition
-    obtain ⟨_, ⟨⟨⟨unchanged, referenced⟩, _, retained⟩, _⟩⟩ := condition
+    obtain ⟨⟨_, ⟨⟨⟨unchanged, referenced⟩, _, retained⟩, _⟩⟩, _⟩ := condition
     exact ⟨unchanged, fun c hc => referenced c (retained c hc)⟩
   · contradiction
 

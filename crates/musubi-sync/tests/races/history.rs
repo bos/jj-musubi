@@ -906,6 +906,10 @@ fn abandoning_the_join_during_first_sync_does_not_spin() {
 /// Compatibility until 2027-02-21: remove with `NodeRepo::refuse_legacy_drops`.
 #[test]
 fn drops_recorded_before_upgrading_stop_that_copy() {
+    use musubi_jj::node::NodeRepo;
+    use musubi_jj::objects::Backend;
+    use musubi_sync::hive::Hive;
+
     for case in ["pending", "custody", "realign"] {
         let mut hive = Fixture::new(&["alpha", "beta"]);
         hive.commit(0, "a", "first");
@@ -936,6 +940,17 @@ fn drops_recorded_before_upgrading_stop_that_copy() {
         assert_eq!(hive.hive.hub_head(), head, "{case}");
         hive.commit(1, "c", "beta's");
         hive.hive.sync(1).unwrap();
+
+        // After leaving by force, alpha starts another hive with --fresh. The old
+        // hive's unpublished drops mustn't stop the first sync with the new one.
+        drop(hive.hive);
+        let alpha = &hive.repos[0];
+        NodeRepo::discard_shared_history(&alpha.repo_path(), |_| {}).unwrap();
+        let mut node = NodeRepo::open(&alpha.repo_path(), &alpha.settings()).unwrap();
+        node.create_join_operation("musubi: alpha joins").unwrap();
+        let mut fresh = Hive::new(&hive.env.root().join("fresh"), Backend::GIT).unwrap();
+        add_node(&mut fresh, &hive.env, node);
+        fresh.sync(0).unwrap();
     }
 }
 

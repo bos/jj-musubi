@@ -148,16 +148,24 @@ forgotten.
 
 ### Rejoin, or stop using jj-musubi
 
-After leaving, run `musubi join` in the same repo to join again. It comes back as the same
-machine, under the name it had, and sends the work you did while it was out; your files and jj
-history stay in the checkout. To rename the machine, change its setting rather than leaving and
-joining again: see [Naming machines](setup.md#naming-machines).
+After leaving, run `musubi join --hub devbox --hive app` in the same repo, replacing
+`devbox` and `app` with the original hub and hive. Without `--hub`, musubi looks for a
+matching hive on this machine's default hub, which may be different. Use `--ssh-hub devbox`
+for ssh if a local hub has the same name.
+
+The repo returns as the same machine and sends the work you did while it was out. Your files
+and jj history stay in the checkout. To rename the machine, see
+[Naming machines](setup.md#naming-machines).
 
 If you join a different hive, or start one with `musubi create`, the operation history you
 already shared goes with you, with everything it holds, even work you have deleted since. The
 command warns, with the number of operations. To leave that history out, pass `--fresh`, as
 in `musubi create --fresh`: the repo sends its commits and bookmarks as they are now, as a
 repo that was never part of a hive does, and keeps its own operation log.
+
+Before contacting the hub, `--fresh` discards this copy's old identity and its records of
+what it shared. If the hub refuses the request, you still lose that identity. If you
+interrupt the discard, the next join finishes it even without `--fresh`.
 
 If `musubi create` already sent the history, follow its commands to leave, remove the new
 hive and create it again with `--fresh`. Keep `--hub` or `--ssh-hub` in both commands so

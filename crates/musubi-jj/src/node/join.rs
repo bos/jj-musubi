@@ -265,9 +265,16 @@ impl NodeRepo {
         };
         let present: Vec<PathBuf> = SHARED_HISTORY
             .iter()
+            // Compatibility until 2027-02-21: remove with legacy::remove_records.
+            // An unfinished abandon belongs only to the history we're discarding.
+            .chain(super::legacy::FILES.iter())
             .map(|name| dir.join(name))
-            .filter(|path| path.symlink_metadata().is_ok())
-            .collect();
+            .filter_map(|path| match path.symlink_metadata() {
+                Ok(_) => Some(Ok(path)),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+                Err(err) => Some(Err(io(&path)(err))),
+            })
+            .collect::<Result<_, _>>()?;
         if present.is_empty() && !mark.exists() {
             return Ok(());
         }

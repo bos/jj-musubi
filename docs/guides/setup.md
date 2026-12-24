@@ -167,6 +167,9 @@ write **every hive on this hub**. Make a new invitation for each machine. Withou
 `--single-use`, an invitation works until you revoke it. Even a single-use invitation
 has no time limit. Revoke it if you decide against using it.
 
+If this repo belonged to another hive, [choose what history to
+share](#sharing-complete-operation-history) before running `create` or `join`.
+
 In a repo on another machine, use the TLS address in place of the ssh name:
 
 ```sh
@@ -220,6 +223,10 @@ its invitations and certificates for later use.
 
 ## Share a repo
 
+If this repo belonged to another hive, `create` and `join` send the history it shared there,
+including work you've since deleted. To keep that history local, use `--fresh` when
+[starting or joining a different hive](manage.md#rejoin-or-stop-using-jj-musubi).
+
 In your repo on one machine, create a jj-musubi hive from it:
 
 ```sh
@@ -230,13 +237,14 @@ The hive is named after the repo's `origin` remote (`app` for `github.com/you/ap
 directory if it has no remotes. If you'd prefer a different name, just provide that: `musubi
 create work-app`.
 
-When you add a repo to a hive, by default it does not contain undo history from before that
-point. To share earlier undo history too, see [Bring the operation
-history](#sharing-complete-operation-history).
+The first time you share a repo, earlier undo history stays local by default.
+You can [share the complete operation history](#sharing-complete-operation-history) instead.
 
-`create` starts the daemon if it isn't running, and returns once the repo has synced.
-Interrupting `create`, `join` or `clone` before then [takes the repo back out of the
-hive](../reference/commands.md#run-the-daemon).
+`create`, `join` and `clone` start the daemon if needed and wait for the first sync.
+For a new copy, press Ctrl-C before musubi starts applying the hive's history to
+[cancel the sync](../reference/commands.md#run-the-daemon) and take the repo out of the hive.
+Once musubi starts applying that history, the sync continues even if you press Ctrl-C.
+Interrupting `join` in a repo that already belongs to a hive only ends the command.
 
 ## Add other machines
 
@@ -470,10 +478,11 @@ machine's, such as `laptop/default`.
 
 ## Sharing complete operation history
 
-By default, creating or joining doesn't share undo history from before that time. (If you speak
-the jargon, each machine's `jj op log`, as shared to other machines, starts from the time it
-joined). This keeps snapshots and commits that are unlikely to be helpful from cluttering the
-hive.
+The first time a repo joins a hive, it shares its current commits and bookmarks by default.
+To include its earlier `jj op log` too, use `musubi create --full-history --hub devbox` or
+pass `--full-history` to `join`. This can share deleted files from earlier snapshots.
 
-If you want to share the whole operation history, use `musubi create --full-history --hub
-devbox`, or pass `--full-history` to `join`.
+After a repo leaves a hive, it carries the history it shared into the next hive by default.
+Use `--fresh` to leave that history out when creating or joining a different hive. To
+[rejoin the same hive](manage.md#rejoin-or-stop-using-jj-musubi), specify the original hub
+and hive and omit `--fresh`.

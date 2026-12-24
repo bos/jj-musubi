@@ -1,9 +1,7 @@
 //! What earlier releases kept in a copy's `musubi` directory to replicate `jj op abandon`.
 //!
-//! musubi no longer passes an abandon on, so nothing reads these files, and a copy that holds
-//! them removes them when it opens the repository. They record how a copy renamed the hive's
-//! history when it took the hub's records, which no machine takes now: the hub's names for
-//! operations are the names that are left, and the hive's heads already carry them.
+//! A copy keeps these files only while an unfinished abandon prevents it syncing.
+//! Starting over with `--fresh` discards them with the history they describe.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -13,7 +11,7 @@ use super::NodeError;
 
 /// What the earlier releases called the files they kept the hive's records, this copy's
 /// renamings of its history, the hub's renamings and the originals' fingerprints in.
-const FILES: [&str; 4] = ["records.json", "superseded", "hub-renamings", "originals"];
+pub(super) const FILES: [&str; 4] = ["records.json", "superseded", "hub-renamings", "originals"];
 
 /// Removes the files earlier releases kept to replicate `jj op abandon`, unless they record
 /// drops this copy hadn't published. Returns whether they do, in which case they stay, so that

@@ -20,6 +20,10 @@ To try out jj-musubi, you'll need two machines (or VMs, or containers) and a jj 
 least one commit and complete history (shallow and partial clones are not supported). You can
 use a disposable clone of a project for experimenting.
 
+If a copy belonged to another hive, it shares that history by default, even work you've
+since deleted. [Choose what to share](guides/setup.md#sharing-complete-operation-history)
+before running `create` or `join`.
+
 Choose one machine as the hub. If it can't run an ssh server,
 [connect over TLS](guides/setup.md#connect-over-tls). For ssh, check from the other machine
 that ssh can find `musubi` on the hub's `$PATH`:

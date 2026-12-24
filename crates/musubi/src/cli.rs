@@ -106,9 +106,11 @@ pub enum Command {
     /// remotes' URLs. It refuses a repository that matches no hive or several, and a fork,
     /// which shares history but not a remote: choose a hive yourself with `--hive`, or start
     /// a new one with `musubi create`. It starts the daemon if it isn't running, and returns
-    /// once the repository has synced. Interrupted before then, it stops the sync, and the
-    /// repository leaves the hive, unless the hive's history is already going into it. Git
-    /// remotes and jj config stay local.
+    /// once the repository has synced. For a new copy, press Ctrl-C before musubi starts
+    /// applying the hive's history to cancel the sync and take the repository out of the
+    /// hive. If the repository already belongs to the hive or musubi has started applying
+    /// its history, Ctrl-C only ends the command.
+    /// Git remotes and jj config stay local.
     /// A newer descendant of `main` can come from either copy. If remote bookmarks remain
     /// conflicted, it tries fetching their remotes once and syncs the result. An unavailable
     /// remote leaves a warning; local bookmark differences still merge as jj merges them.
@@ -413,11 +415,11 @@ pub struct Member {
     /// Replicate the whole operation history, not just the current state.
     #[arg(long)]
     pub full_history: bool,
-    /// Leave out the operation history this repository shared with a hive before, which it
-    /// otherwise brings with it after `musubi leave` or `musubi hub remove`. It sends its
-    /// commits and bookmarks as they are now, as a repository that was never part of a hive
-    /// does, and keeps its own operation log. Not for joining the hive it left again: where
-    /// its commits changed since, you would have divergent changes to resolve.
+    /// Leave out the operation history this repository would otherwise share again after
+    /// `musubi leave` or `musubi hub remove`. Share current commits and bookmarks and keep
+    /// the operation log local. Before contacting the hub, musubi discards this copy's old
+    /// identity even if the request later fails. Omit `--fresh` to rejoin the original
+    /// hive as the same machine.
     #[arg(long, conflicts_with = "full_history")]
     pub fresh: bool,
     /// Forget this copy after this long without a local operation, such as `6h`.

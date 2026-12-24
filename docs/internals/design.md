@@ -809,8 +809,10 @@ operations the copy holds: a bound on what it sends, cheap to count.
 that never joined: the machine key, whose work that history holds, the canonical store, join
 records, translations, and the accepted and pushed markers and publication offers that name
 canonical operations, all of which go together, so the accepted base goes with them, and the
-hub takes a new key, other than the old one. It keeps the local operation log. A repository
-whose hive was removed first leaves as `musubi leave` would. The discard is marked before
+hub takes a new key, other than the old one. It keeps the local operation log. Until
+2027-02-21, the discard includes the files older releases kept to replicate `jj op abandon`,
+even for unpublished drops. A repository whose hive was removed first leaves as
+`musubi leave` would. The discard is marked before
 anything is removed and unmarked after, the key going first, so that the key is never left with
 part of the history, and any join that finds the mark finishes it, since a join over part of
 the history would carry a history with holes (`Copies.Detach`,

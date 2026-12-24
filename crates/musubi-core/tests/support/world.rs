@@ -1108,3 +1108,52 @@ fn canonical_state(mut state: Value) -> Value {
     net.dedup();
     state
 }
+
+// Negative controls for the harness itself. The mutations below are deliberate
+// disagreements with a healthy oracle, outside the generated storage contract.
+fn expect_state_mismatch(check: impl FnOnce()) {
+    // Only the observation after the mutation may fail. Don't catch setup failures.
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check))
+        .expect_err("oracle comparison missed the injected disagreement");
+    if !failure
+        .downcast_ref::<String>()
+        .is_some_and(|message| message.contains("state differs from the Lean model"))
+    {
+        std::panic::resume_unwind(failure);
+    }
+}
+
+#[test]
+fn a_call_with_no_model_actions_cannot_move_the_sequence() {
+    let mut world = World::new(1, Some(Oracle::spawn()));
+    world.user_op(0, ROOT, 1);
+    world.exchange(0, 0);
+    assert_eq!(world.hub.seq, 1);
+    world.hub.seq += 1;
+    expect_state_mismatch(|| world.act_all([]));
+}
+
+#[test]
+fn a_lost_staged_object_cannot_hide_behind_a_successful_poll() {
+    let mut world = World::new(2, Some(Oracle::spawn()));
+    world.user_op(0, ROOT, 1);
+    world.exchange(0, 0);
+    world.poll_now(1);
+    assert_eq!(world.repos[1].sobj.len(), 1);
+    world.repos[1].sobj.clear();
+    // Another ordinary step, no second poll that could repair the mismatch.
+    expect_state_mismatch(|| world.poll(0));
+}
+
+#[test]
+#[should_panic(expected = "unexpected decision for 0: None")]
+fn the_first_decision_cannot_skip_a_pending_push() {
+    let mut world = World::new(1, Some(Oracle::spawn()));
+    world.user_op(0, ROOT, 1);
+    let poll = world.net_len();
+    world.poll_now(0);
+    // Make the core see only the hub's root. Idle emits no action or message,
+    // so the oracle's first-decision check is the only check on this step.
+    world.repos[0].heads = BTreeSet::from([ROOT]);
+    world.first_step(0, poll);
+}

@@ -48,6 +48,13 @@ The chain has three links:
 A legal trace can still stall. We also check uploads, progress and work during
 [recovery](#liveness).
 
+Three negative controls in `crates/musubi-core/tests/support/world.rs` deliberately disagree
+with the oracle. They change only Rust's hub sequence before a call with no model actions,
+lose a staged object before the next action, or hide a pending push from the core so it
+reports idle. Each requires the corresponding comparison to fail. The last decision sends
+no message and takes no model step, so matching every action would miss it. These controls
+exercise selected fields and paths. They cannot establish that every observation is complete.
+
 ## The abstraction
 
 The conformance test runs the real Rust core (the hub's `hub::handle` and `NodeCore`) against

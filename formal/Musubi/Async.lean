@@ -8,7 +8,7 @@ import Musubi.ExecSound
 
 namespace Musubi.Async
 
-variable {N : Nat} {s t : State}
+/-! ## Assumptions for the head-change bound (`Run`) and convergence (also `Fair`) -/
 
 /-- Which asynchronous steps the driver takes once old calls have drained. The safety
 model also admits arbitrary clients, unfiltered replies and repeated realizations. -/
@@ -20,6 +20,45 @@ structure Discipline (N : Nat) (s t : State) : Prop where
     Consistent s n ∧ Anc s.U.par x (s.node n).known.head
   push : t.hub.seq ≠ s.hub.seq → ∃ n, n < N ∧ Consistent t n ∧
     ∀ y, (s.node n).heads y ↔ y = t.hub.head
+
+/-- A run may start after any finite prefix, including remaking the hive. -/
+structure Run (N : Nat) (r : Nat → State) : Prop where
+  start : RReachable N (r 0)
+  step : ∀ i, Step N (r i) (r (i + 1))
+  follows : ∀ i, Discipline N (r i) (r (i + 1))
+
+/-- The first decision after a successful poll. A node may ask for missing data, and
+a push may lose a race or be incomplete. `u` is the state at the hub when it processes
+the push, possibly long after the decision at `s`. Local decisions take one step. -/
+inductive Turn (n : Nat) (s : State) : State → State → Prop where
+  | idle (single : ∀ y, (s.node n).heads y ↔ y = (s.node n).known.head) (u v) : Turn n s u v
+  | merge (L O) (v) : Turn n s (s.mergeOp n L O) v
+  | realize (x) (missing : ¬ (s.node n).lops x) (v) : Turn n s (s.realize n x) v
+  | advance (need : ¬ ∃ h, (s.node n).heads h ∧ Anc s.U.par (s.node n).known.head h)
+      (v) : Turn n s (s.advance n) v
+  | fetch (x) (below : Anc s.U.par x (s.node n).known.head) (missing : ¬ (s.node n).lops x)
+      (gap : ¬ ((s.node n).sops x ∧ ∀ o ∈ s.U.objs x, (s.node n).lobj o ∨ (s.node n).sobj o))
+      (u v) : Turn n s u v
+  | push (d) (new : d ≠ (s.node n).known.head) (extendsHead : Anc s.U.par (s.node n).known.head d)
+      (u v : State)
+      (answer : u.hub.head ≠ (s.node n).known.head ∨
+        ¬ ClosedAt (u.hubStore (s.upOps n d) (s.upObjs n d)) d ∨ v.hub.head = d) :
+      Turn n s u v
+
+/-- Each node has arbitrarily late observations of a hub sample, a decision, its
+execution and the result. A permanently converged run can satisfy this by idling
+without sending a message. `Serviced` in `Driver.lean` requires actual polls. -/
+def Fair (N : Nat) (r : Nat → State) : Prop :=
+  ∀ n, n < N → ∀ k, ∃ i j l b H, k ≤ i ∧ i ≤ j ∧ j ≤ l ∧
+    ((r j).node n).known = ⟨(r i).hub.seq, (r i).hub.head⟩ ∧
+    ((r i).node n).lops b ∧ (∀ o, H o → ((r j).node n).lobj o) ∧
+    (∀ x, (r i).sinceOps b x → ((r j).node n).lops x ∨ ((r j).node n).sops x) ∧
+    (∀ o, (r i).sinceObjs b H o → ((r j).node n).lobj o ∨ ((r j).node n).sobj o) ∧
+    Turn n (r j) (r l) (r (l + 1))
+
+/-! ## Proofs and executable checks -/
+
+variable {N : Nat} {s t : State} {r : Nat → State}
 
 /-- Ignore traffic, staging and unaccepted uploads. -/
 structure Still (s t : State) : Prop where
@@ -110,14 +149,6 @@ private theorem falls (hI : InvR N s) (hs : Step N s t) (d : Discipline N s t) :
       rw [rmeasure_agree realize_agree]
       exact measureR_realize hI hn hc hx hl
   | _ => exact ⟨.inr ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩, Nat.le_refl _⟩
-
-/-- A run may start after any finite prefix, including remaking the hive. -/
-structure Run (N : Nat) (r : Nat → State) : Prop where
-  start : RReachable N (r 0)
-  step : ∀ i, Step N (r i) (r (i + 1))
-  follows : ∀ i, Discipline N (r i) (r (i + 1))
-
-variable {r : Nat → State}
 
 open Exec in
 /-- Check the suffix contract on the same transitions as the conformance oracle. -/
@@ -210,35 +241,6 @@ theorem Run.stable (h : Run N r) :
     exact ⟨a.graph.trans ih.graph, a.seq.trans ih.seq, a.head.trans ih.head, fun n =>
       ⟨(a.nodes n).1.trans (ih.nodes n).1, (a.nodes n).2.1.trans (ih.nodes n).2.1,
         (a.nodes n).2.2.trans (ih.nodes n).2.2⟩⟩
-
-/-- The first decision after a successful poll. A node may ask for missing data, and
-a push may lose a race or be incomplete. `u` is the state at the hub when it processes
-the push, possibly long after the decision at `s`. Local decisions take one step. -/
-inductive Turn (n : Nat) (s : State) : State → State → Prop where
-  | idle (single : ∀ y, (s.node n).heads y ↔ y = (s.node n).known.head) (u v) : Turn n s u v
-  | merge (L O) (v) : Turn n s (s.mergeOp n L O) v
-  | realize (x) (missing : ¬ (s.node n).lops x) (v) : Turn n s (s.realize n x) v
-  | advance (need : ¬ ∃ h, (s.node n).heads h ∧ Anc s.U.par (s.node n).known.head h)
-      (v) : Turn n s (s.advance n) v
-  | fetch (x) (below : Anc s.U.par x (s.node n).known.head) (missing : ¬ (s.node n).lops x)
-      (gap : ¬ ((s.node n).sops x ∧ ∀ o ∈ s.U.objs x, (s.node n).lobj o ∨ (s.node n).sobj o))
-      (u v) : Turn n s u v
-  | push (d) (new : d ≠ (s.node n).known.head) (extendsHead : Anc s.U.par (s.node n).known.head d)
-      (u v : State)
-      (answer : u.hub.head ≠ (s.node n).known.head ∨
-        ¬ ClosedAt (u.hubStore (s.upOps n d) (s.upObjs n d)) d ∨ v.hub.head = d) :
-      Turn n s u v
-
-/-- Every node gets arbitrarily late polls answered and handled, a first decision, and
-service of any push it sends then. The indices are the hub sample, decision, execution
-and result. Even the first decision needn't finish a sync. -/
-def Fair (N : Nat) (r : Nat → State) : Prop :=
-  ∀ n, n < N → ∀ k, ∃ i j l b H, k ≤ i ∧ i ≤ j ∧ j ≤ l ∧
-    ((r j).node n).known = ⟨(r i).hub.seq, (r i).hub.head⟩ ∧
-    ((r i).node n).lops b ∧ (∀ o, H o → ((r j).node n).lobj o) ∧
-    (∀ x, (r i).sinceOps b x → ((r j).node n).lops x ∨ ((r j).node n).sops x) ∧
-    (∀ o, (r i).sinceObjs b H o → ((r j).node n).lobj o ∨ ((r j).node n).sobj o) ∧
-    Turn n (r j) (r l) (r (l + 1))
 
 /-- Once the observation stops changing, the only possible serviced decision is idle. -/
 theorem Run.converges (h : Run N r) (fair : Fair N r) :

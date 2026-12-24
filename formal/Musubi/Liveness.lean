@@ -605,6 +605,24 @@ theorem mem_headsList {s : State} (hI : Inv N s) {n x : Nat} :
     x ∈ headsList s n ↔ (s.node n).heads x :=
   mem_headsList_of (fun _ h => hI.headsLt h)
 
+/-- A missing known head has a missing ancestor whose parents are all local.
+Both policies use this once their respective learning guards are satisfied. -/
+theorem ready_ancestor {par : Nat → List Nat} (lt : ParLt par) {nd : Node}
+    (missing : ¬ nd.lops nd.known.head) :
+    ∃ x, Anc par x nd.known.head ∧ ¬ nd.lops x ∧ ∀ p ∈ par x, nd.lops p := by
+  obtain ⟨x, ⟨below, absent⟩, least⟩ := exists_min
+    (fun x => Anc par x nd.known.head ∧ ¬ nd.lops x)
+    (a := nd.known.head) ⟨Anc.refl, missing⟩
+  refine ⟨x, below, absent, fun p hp => Classical.byContradiction fun h => ?_⟩
+  exact least p (lt x p hp) ⟨(Anc.parent hp).trans below, h⟩
+
+theorem only_head {heads : OSet} {g : Nat}
+    (single : ¬ ∃ a b, heads a ∧ heads b ∧ a ≠ b) (hg : heads g) :
+    ∀ y, heads y ↔ y = g := by
+  intro y
+  exact ⟨fun hy => Classical.byContradiction fun ne => single ⟨y, g, hy, hg, ne⟩,
+    fun e => e.symm ▸ hg⟩
+
 /-- **Progress**: in every reachable state that is not converged, some policy step is
 enabled. -/
 theorem progress {s : State} (h : Reachable N s) (hc : ¬ Converged N s) :
@@ -625,13 +643,8 @@ theorem progress {s : State} (h : Reachable N s) (hc : ¬ Converged N s) :
     rw [← (hI.known n).2, hk1, hI.histHead]
   -- 3. fetch and realize
   by_cases hnloc : ¬ (s.node n).lops (s.node n).known.head
-  · have hloc := hnloc
-    obtain ⟨x, ⟨hxa, hxl⟩, hmin⟩ := exists_min
-      (fun x => Anc s.U.par x (s.node n).known.head ∧ ¬ (s.node n).lops x)
-      (a := (s.node n).known.head) ⟨Anc.refl, hloc⟩
-    refine ⟨_, PStep.realize s n x hn hxa hxl (fun p hp => ?_)⟩
-    refine Classical.byContradiction fun hpl => ?_
-    exact hmin p (hI.parLt x p hp) ⟨(Anc.parent hp).trans hxa, hpl⟩
+  · obtain ⟨x, below, absent, ready⟩ := ready_ancestor hI.parLt hnloc
+    exact ⟨_, PStep.realize s n x hn below absent ready⟩
   have hloc := Classical.not_not.1 hnloc
   -- 4. advance
   by_cases hnadv : ¬ ∃ g, (s.node n).heads g ∧ Anc s.U.par (s.node n).known.head g
@@ -639,13 +652,7 @@ theorem progress {s : State} (h : Reachable N s) (hc : ¬ Converged N s) :
   have hadv := Classical.not_not.1 hnadv
   -- 5. push
   obtain ⟨g, hg, hkg⟩ := hadv
-  have hsingle : ∀ y, (s.node n).heads y ↔ y = g := by
-    intro y
-    constructor
-    · intro hy
-      refine Classical.byContradiction fun hne => ?_
-      exact hmulti ⟨y, g, hy, hg, hne⟩
-    · rintro rfl; exact hg
+  have hsingle := only_head hmulti hg
   have hne : g ≠ (s.node n).known.head := by
     intro e
     apply hc

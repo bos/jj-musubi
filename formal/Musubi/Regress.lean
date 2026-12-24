@@ -1073,13 +1073,8 @@ theorem progressR {s : State} (hI : InvR N s) (hc : ¬ Converged N s) :
     unfold Consistent; rw [hk]; exact ⟨Nat.le_refl _, hI.histHead⟩
   -- 3. fetch and realize
   by_cases hnloc : ¬ (s.node n).lops (s.node n).known.head
-  · have hloc := hnloc
-    obtain ⟨x, ⟨hxa, hxl⟩, hmin⟩ := exists_min
-      (fun x => Anc s.U.par x (s.node n).known.head ∧ ¬ (s.node n).lops x)
-      (a := (s.node n).known.head) ⟨Anc.refl, hloc⟩
-    refine ⟨_, PStepR.realize s n x hn hcons hxa hxl (fun p hp => ?_)⟩
-    refine Classical.byContradiction fun hpl => ?_
-    exact hmin p (hI.parLt x p hp) ⟨(Anc.parent hp).trans hxa, hpl⟩
+  · obtain ⟨x, below, absent, ready⟩ := ready_ancestor hI.parLt hnloc
+    exact ⟨_, PStepR.realize s n x hn hcons below absent ready⟩
   have hloc := Classical.not_not.1 hnloc
   -- 4. advance
   by_cases hnadv : ¬ ∃ g, (s.node n).heads g ∧ Anc s.U.par (s.node n).known.head g
@@ -1087,13 +1082,7 @@ theorem progressR {s : State} (hI : InvR N s) (hc : ¬ Converged N s) :
   have hadv := Classical.not_not.1 hnadv
   -- 5. push
   obtain ⟨g, hg, hkg⟩ := hadv
-  have hsingle : ∀ y, (s.node n).heads y ↔ y = g := by
-    intro y
-    constructor
-    · intro hy
-      refine Classical.byContradiction fun hne => ?_
-      exact hmulti ⟨y, g, hy, hg, hne⟩
-    · rintro rfl; exact hg
+  have hsingle := only_head hmulti hg
   have hne : g ≠ (s.node n).known.head := by
     intro e
     apply hc

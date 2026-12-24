@@ -1127,15 +1127,20 @@ mod tests {
         let dir = musubi_testutil::tempdir();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
-        HubSettings {
-            listen: Some(address),
-            ..HubSettings::default()
-        }
-        .save(dir.path())?;
-        let previous = Some(dir.path());
         assert!(preflight_listener(address, None).await.is_err());
+        // Probe the occupied loopback address. Some systems let a wildcard listener
+        // bind the same port, so use the wildcard as the previous setting instead.
         let wildcard = std::net::SocketAddr::from(([0, 0, 0, 0], address.port()));
-        assert!(preflight_listener(wildcard, previous).await.is_err());
+        let mut settings = HubSettings {
+            listen: Some(wildcard),
+            ..HubSettings::default()
+        };
+        settings.save(dir.path())?;
+        let previous = Some(dir.path());
+        assert!(preflight_listener(address, previous).await.is_err());
+
+        settings.listen = Some(address);
+        settings.save(dir.path())?;
         let expected = Arc::new(tls::Hub::open(dir.path())?).acceptor()?;
         let other = musubi_testutil::tempdir();
         let unrelated = Arc::new(tls::Hub::open(other.path())?).acceptor()?;

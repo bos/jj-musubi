@@ -20,7 +20,7 @@ pub(super) fn read_private(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     match private_fs::verify(&file) {
         Ok(()) => {}
         Err(private_fs::Error::InsecureAcl) => {
-            private_fs::harden(&file).map_err(io::Error::other)?
+            private_fs::harden(&file).map_err(io::Error::other)?;
         }
         Err(err) => return Err(io::Error::other(err)),
     }

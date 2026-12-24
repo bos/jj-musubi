@@ -27,6 +27,13 @@ platform = 'cfg(target_os = "windows")'
 filter = "test(=canonical::tests::imports_store_only_what_reads_back_as_its_id) | test(=node::view::tests::merges_conform_to_refs_model) | test(=format_guard_props::guard_accepts_jj_operations_and_rejects_unknown_fields)"
 slow-timeout = { period = "60s", terminate-after = 10 }
 
+# On Windows the fixed histories took 4 to 7 seconds each (CI run 51499437341).
+# Allow all 32 generated histories to run and leave time to shrink a failure.
+[[profile.ci.overrides]]
+platform = 'cfg(target_os = "windows")'
+filter = "test(=translation::history::generated_translation_conforms)"
+slow-timeout = { period = "60s", terminate-after = 10 }
+
 # The walk `e2e_smoke` makes after a longer start takes 2.2 to 2.6 times as long when it passes
 # (CI runs 45050230462, 45059291285 and 45213173479 on Windows: 99, 96 and 82 seconds against
 # 40, 37 and 32; macOS in 45013461647 and 45059291285: 11 and 12 against 5). Windows costs

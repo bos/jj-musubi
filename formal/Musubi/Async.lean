@@ -301,4 +301,20 @@ theorem Run.converges (h : Run N r) (fair : Fair N r) :
       exact Anc.refl
     · exact new (accepted.symm.trans (lv.head.trans current))
 
+/-- Eventually every copy holds every operation and its objects. In particular,
+agreement on a head cannot mask the disappearance of an earlier operation. -/
+theorem Run.replicates (h : Run N r) (fair : Fair N r) :
+    ∃ k, ∀ i, k ≤ i → ∀ n, n < N →
+      ((r i).node n).known = ⟨(r i).hub.seq, (r i).hub.head⟩ ∧
+      ∀ x, x < (r i).U.next →
+        ((r i).node n).lops x ∧ ∀ o, o ∈ (r i).U.objs x → ((r i).node n).lobj o := by
+  obtain ⟨k, agreed⟩ := h.converges fair
+  refine ⟨k, fun i hi n hn => ?_⟩
+  have inv := h.inv i
+  obtain ⟨heads, known⟩ := agreed i hi n hn
+  refine ⟨known, fun x hx => ?_⟩
+  have head := inv.headsLocal n _ ((heads _).2 rfl)
+  have stored := inv.lopsAnc head (converged_all_acceptedR inv (agreed i hi) hx)
+  exact ⟨stored, fun o => inv.lObjs n x o stored⟩
+
 end Musubi.Async

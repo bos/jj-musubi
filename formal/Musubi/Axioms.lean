@@ -143,6 +143,7 @@ open Musubi
 #assert_axioms Async.Run.head_changes
 #assert_axioms Exec.Test.fair_push
 #assert_axioms Async.Run.converges
+#assert_axioms Async.Run.replicates
 #assert_axioms envCreatesOne
 #assert_axioms converged_quiescent
 -- Liveness

@@ -18,7 +18,8 @@ It checks which axioms a proof uses. Reviewers must still judge the statement an
   `regress_scenario_conformance` show why the qualification matters.
 - **Will sync finish?** [Asynchronous progress](#asynchronous-progress-and-work) separates
   `Run.head_changes` under driver discipline from `Run.converges` under additional service
-  assumptions. `Serviced.fair` connects poll and push actions to those assumptions.
+  assumptions. `Run.replicates` shows what each copy then holds. `Serviced.fair` connects
+  poll and push actions to those assumptions.
   [Recovery checks](../docs/internals/conformance.md#liveness) sample the core.
 - **Can publication lose a local command?** [Realization](#realization-realizelean) proves
   `nothing_lost` and `crash_harmless` under locking and publication rules. Lockless commands
@@ -346,9 +347,16 @@ effects of delivery, so already available data needs no new receipt event.
 `Run.converges` rules out each non-idle decision on the stable suffix. For example, a fetch
 would require a gap the poll already filled. A push cannot be incomplete because the upload
 fills the delta from the unchanged head. So each node has the hub's head and knows its
-sequence, forever after some point. `Exec.Test.fair_push` constructs an infinite executable
-run satisfying both conditions. It applies `Worker.serviced` to alternating triggers and
-successful syncs. The first sync includes an acceptance and a later acknowledgement.
+sequence, forever after some point. `Run.replicates` uses that result and repository closure
+to show that each copy then holds every operation in the model and all its objects. This also
+checks that convergence still supplies lasting agreement under those same premises. The
+[native tests](../docs/internals/conformance.md#the-abstraction) separately check how
+logical operations map to native stores.
+
+`Run.converges` and `Run.replicates` share their assumptions. `Exec.Test.fair_push`
+constructs an infinite executable run satisfying them. It applies `Worker.serviced` to
+alternating triggers and successful syncs. The first sync includes an acceptance and a
+later acknowledgement.
 A counterexample next to it gives one node two acceptances after its last edit by letting
 an old push arrive late. The first acceptance fails `Async.follows`, the executable check
 proved sufficient for `Discipline`. No theorem establishes fairness of a daemon or transport.

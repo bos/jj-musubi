@@ -544,6 +544,31 @@ fn push_after_forgotten_upload_reuploads() {
     world.check_invariants();
 }
 
+/// Both nodes complete a poll and send their first push before either one reaches
+/// the hub. The second wins. Neither receives its answer before the next poll.
+#[test]
+fn serviced_push_can_lose_to_another_polling_node() {
+    let mut world = World::new(2, Some(Oracle::spawn()));
+    world.user_op(0, 0, 1);
+    world.user_op(1, 0, 1);
+    let mut send = |node| {
+        let poll = world.net_len();
+        world.poll_now(node);
+        let push = world.net_len();
+        assert!(world.first_step(node, poll));
+        push
+    };
+    let first = send(0);
+    let second = send(1);
+    world.deliver(second);
+    world.deliver(first);
+    assert_eq!((world.hub_seq(), world.hub_head()), (1, 2));
+    assert_eq!(world.known(0), (0, 0));
+    assert_eq!(world.known(1), (0, 0));
+    world.quiesce();
+    world.check_invariants();
+}
+
 /// Acceptance makes progress before the acknowledgement, and an honest delayed fetch
 /// still makes progress after another push moved the hub. These are the two split-exchange
 /// boundaries, not a claim that every asynchronous event lowers the rank.

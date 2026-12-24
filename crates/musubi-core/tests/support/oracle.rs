@@ -135,6 +135,20 @@ impl Oracle {
         }
     }
 
+    /// Check the complete receipt and the first decision before applying it.
+    pub fn first(&mut self, node: usize, base: u64, action: Option<&Value>) {
+        let reply =
+            self.call(&json!({"op": "first", "node": node, "base": base, "action": action}));
+        assert_eq!(
+            reply["received"], true,
+            "incomplete poll for {node}: {reply}"
+        );
+        assert_eq!(
+            reply["allowed"], true,
+            "unexpected decision for {node}: {action:?}"
+        );
+    }
+
     /// The model state's liveness measures and whether it has converged
     /// (docs/internals/conformance.md, "Liveness").
     pub fn measure(&mut self) -> Measure {

@@ -9,6 +9,7 @@ import Musubi.Safety
 import Musubi.Liveness
 import Musubi.Merged
 import Musubi.Async
+import Musubi.Driver
 import Musubi.Regress
 import Musubi.Chunks
 import Musubi.Scenario

@@ -358,6 +358,25 @@ theorem abs_mergeOp {n : Nat} (L O : List Nat) :
   simp [setP]
   rfl
 
+theorem abs_realize (n x : Nat) :
+    abs (es.setNode n { es.nodeOf n with
+      lops := union (es.nodeOf n).lops [x]
+      lobj := union (es.nodeOf n).lobj (es.objsF x) }) = (abs es).realize n x := by
+  rw [abs_setNode]; unfold State.realize; congr 1
+  apply node_eq <;> intros <;> simp [ENode.abs, setP, abs]
+
+theorem abs_advance (hlt : ParLt es.parF) (n : Nat) :
+    abs (es.setNode n { es.nodeOf n with
+      heads := maxL es.parF ((es.nodeOf n).heads ++ [(es.nodeOf n).known.head]) }) =
+    (abs es).advance n := by
+  rw [abs_setNode]; unfold State.advance; congr 1
+  simp only [ENode.abs]
+  rw [setP_maxL hlt]
+  congr 2
+  funext y
+  simp [setP]
+  rfl
+
 theorem abs_hubStoreOps (S : List Nat) :
     abs (es.hubStoreOps S) = (abs es).hubStoreOps (setP S) := by
   refine state_ext rfl ?_ rfl rfl
@@ -471,12 +490,7 @@ theorem execCore_sound {N : Nat} {es es' : EState} {a : Action} (hlt : ParLt es.
       (inNet_net nb h2) (fun _ hx => List.mem_of_mem_take hx))
   | realize n x =>
     unstep [execCore] h with h1 h2 h3 h4
-    have e : abs (es.setNode n { es.nodeOf n with
-        lops := union (es.nodeOf n).lops [x]
-        lobj := union (es.nodeOf n).lobj (es.objsF x) }) = (abs es).realize n x := by
-      rw [abs_setNode]; unfold State.realize; congr 1
-      apply node_eq <;> intros <;> simp [ENode.abs, setP, abs]
-    rw [e]
+    rw [abs_realize]
     refine Or.inr (SyncStep.realize _ n x (of_decide_eq_true h1)
       (List.contains_iff_mem.1 h2) ?_ ?_)
     · intro p hp
@@ -487,17 +501,7 @@ theorem execCore_sound {N : Nat} {es es' : EState} {a : Action} (hlt : ParLt es.
       exact this
   | advance n =>
     unstep [execCore] h with h1 h2 h3
-    have e : abs (es.setNode n { es.nodeOf n with
-        heads := maxL es.parF ((es.nodeOf n).heads ++ [(es.nodeOf n).known.head]) }) =
-        (abs es).advance n := by
-      rw [abs_setNode]; unfold State.advance; congr 1
-      simp only [ENode.abs]
-      rw [setP_maxL hlt]
-      congr 2
-      funext y
-      simp [setP]
-      rfl
-    rw [e]
+    rw [abs_advance hlt]
     refine Or.inr (SyncStep.advance _ n (of_decide_eq_true h1) (List.contains_iff_mem.1 h2) ?_)
     rintro ⟨g, hg, hA⟩
     simp only [Bool.not_eq_true', List.any_eq_false] at h3

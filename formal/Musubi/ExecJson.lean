@@ -10,6 +10,7 @@ import Init.Data.List.Sort.Lemmas
 import Musubi.Publication
 import Musubi.ParentsBefore
 import Musubi.Async
+import Musubi.Driver
 import Musubi.PresenceExec
 import Musubi.Copies
 import Musubi.FirstSync
@@ -646,6 +647,18 @@ def uploadReply (es : EState) (n new : Nat) : Json :=
   Json.mkObj [("ok", Json.bool true), ("ops", nats (es.upOpsL n new)),
     ("objs", nats (es.upObjsL n new))]
 
+/-- An idle decision has no corresponding model action. -/
+def firstReply (N : Nat) (es : EState) (j : Json) : Except String Json := do
+  let a ← j.getObjVal? "action"
+  let action ← if a == Json.null then pure none else some <$> decodeAction a
+  let n ← getNat j "node"
+  let b ← getNat j "base"
+  unless n < N do throw "first: node out of range"
+  -- The immediate poll harness keeps the hub, graph and local store fixed during receipt.
+  return Json.mkObj [("ok", Json.bool true),
+    ("received", toJson (decide (Async.received es es n b))),
+    ("allowed", toJson (Async.first es n action))]
+
 /-! ## Publication reply and request dispatch -/
 
 /-- Native publication fixtures supply each commit's tree, its parents' merged tree, parents,
@@ -792,6 +805,7 @@ def statelessOps : List (String × (Json → Except String Json)) :=
 and state. Before `reset`, it fails as `bad request: OP before reset`. -/
 def sessionOps : List (String × (Nat × EState → Json → Except String Json)) :=
   [("measure", fun (N, es) _ => pure (measureReply N es)),
+    ("first", fun (N, es) j => firstReply N es j),
     ("upload", fun (_, es) j => return uploadReply es (← getNat j "node") (← getNat j "new"))]
 
 /-- A `step`: the action's refusal by the model is reported as it is, not as a bad request. -/

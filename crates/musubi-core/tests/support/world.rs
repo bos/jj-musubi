@@ -260,13 +260,30 @@ impl World {
     pub fn poll(&mut self, node: usize) {
         let before = self.storage_begin();
         match self.cores[node].poll(&self.repos[node]) {
-            Ok(request) => self.send_request(node, request),
+            Ok(request) => {
+                let action = self.queue_request(node, request);
+                self.act(action);
+            }
             Err(error) => self.storage_failed(Some(node), before, error, vec![]),
         }
     }
 
     /// One policy step. Returns whether anything happened.
     pub fn node_step(&mut self, node: usize, merge_objs: usize) -> bool {
+        self.decide(node, merge_objs, None)
+    }
+
+    /// After a complete immediate poll, also check the decision that sends no message
+    /// and makes no state change. The index identifies the request with the actual base.
+    pub fn first_step(&mut self, node: usize, poll: usize) -> bool {
+        let Payload::Request(from, Request::Fetch { base, .. }) = &self.net[poll].payload else {
+            panic!("expected a poll");
+        };
+        assert_eq!(*from, node);
+        self.decide(node, 0, Some(*base))
+    }
+
+    fn decide(&mut self, node: usize, merge_objs: usize, base: Option<Op>) -> bool {
         let before = self.storage_begin();
         self.repos[node].merge_objs = merge_objs;
         let heads_before: Vec<Op> = self.repos[node].heads.iter().copied().collect();
@@ -277,25 +294,30 @@ impl World {
                 return false;
             }
         };
-        match step {
-            Step::Idle => return false,
+        let action = match step {
+            Step::Idle => None,
             Step::Merged => {
                 let (op, parents, objs) = self.repos[node].last_merge.take().unwrap();
                 assert_eq!(parents, heads_before);
                 self.check_merge_ownership(node, op, &parents);
-                self.act(json!({"kind": "merge", "node": node, "parents": parents, "objs": objs}));
+                Some(json!({"kind": "merge", "node": node, "parents": parents, "objs": objs}))
             }
-            Step::Realized(op) => self.act(json!({"kind": "realize", "node": node, "opId": op})),
-            Step::Advanced(_) => self.act(json!({"kind": "advance", "node": node})),
+            Step::Realized(op) => Some(json!({"kind": "realize", "node": node, "opId": op})),
+            Step::Advanced(_) => Some(json!({"kind": "advance", "node": node})),
             Step::Send(request) => {
                 self.check_upload(node, &request);
-                self.send_request(node, request);
+                Some(self.queue_request(node, request))
             }
+        };
+        if let (Some(oracle), Some(base)) = (&mut self.oracle, base) {
+            oracle.first(node, base, action.as_ref());
         }
+        let Some(action) = action else { return false };
+        self.act(action);
         true
     }
 
-    fn send_request(&mut self, node: usize, request: Req) {
+    fn queue_request(&mut self, node: usize, request: Req) -> Value {
         let univ = self.univ.clone();
         let univ = univ.borrow();
         let (action, model) = match &request {
@@ -336,7 +358,7 @@ impl World {
         };
         drop(univ);
         self.send(vec![model], Payload::Request(node, request));
-        self.act(action);
+        action
     }
 
     /// A policy `Push` uploads exactly the model's `upOps` and `upObjs`. The separate
@@ -376,7 +398,8 @@ impl World {
             expected,
             new,
         };
-        self.send_request(node, request);
+        let action = self.queue_request(node, request);
+        self.act(action);
     }
 
     /// How often `node`'s core has read a staged operation, and asked about objects.
@@ -874,10 +897,16 @@ impl World {
                 self.poll(node);
                 self.round_trip(sent_before);
                 self.check_measure(node, before, &mut measure);
-                for _ in 0..200 {
+                for decision in 0..200 {
                     let before = self.node_view(node);
                     let trace_before = self.trace.len();
-                    self.exchange(node, 0);
+                    if decision == 0 && self.oracle.as_ref().is_some_and(|o| o.steady) {
+                        let start = self.net.len();
+                        self.first_step(node, sent_before);
+                        self.round_trip(start);
+                    } else {
+                        self.exchange(node, 0);
+                    }
                     if self.trace.len() == trace_before {
                         break;
                     }

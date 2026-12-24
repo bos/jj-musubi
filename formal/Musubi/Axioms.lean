@@ -8,6 +8,7 @@ import Musubi.Safety
 import Musubi.Liveness
 import Musubi.Merged
 import Musubi.Async
+import Musubi.Driver
 import Musubi.Regress
 import Musubi.Chunks
 import Musubi.Scenario
@@ -132,6 +133,8 @@ open Musubi
 -- No feedback
 #assert_axioms noFeedback
 #assert_axioms Async.of_exec
+#assert_axioms Async.Serviced.fair
+#assert_axioms Async.no_service_without_polls
 #assert_axioms Async.Run.acceptances
 #assert_axioms Async.Run.head_changes
 #assert_axioms Exec.Test.fair_push

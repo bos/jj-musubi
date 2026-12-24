@@ -18,7 +18,8 @@ It checks which axioms a proof uses. Reviewers must still judge the statement an
   `regress_scenario_conformance` show why the qualification matters.
 - **Will sync finish?** [Asynchronous progress](#asynchronous-progress-and-work) separates
   `Run.head_changes` under driver discipline from `Run.converges` under additional service
-  assumptions. [Recovery checks](../docs/internals/conformance.md#liveness) sample the core.
+  assumptions. `Serviced.fair` connects poll and push actions to those assumptions.
+  [Recovery checks](../docs/internals/conformance.md#liveness) sample the core.
 - **Can publication lose a local command?** [Realization](#realization-realizelean) proves
   `nothing_lost` and `crash_harmless` under locking and publication rules. Lockless commands
   have a [separate model](#moving-op-heads-opheadslean-opheadsracelean). Compare the
@@ -122,6 +123,7 @@ adapters meet those conditions.
 | `Musubi/PreserveSync.lean` | `Base` and `Core` are preserved by replacing one node (`Base.setNode`, `Core.setNode`); `Inv` is preserved by every sync, hub and crash step; `inv_reachable`. |
 | `Musubi/Safety.lean` | The safety properties and no feedback. |
 | `Musubi/Liveness.lean` | The policy model `PStep`, its simulation in the asynchronous model, the measure, progress, termination and convergence. |
+| `Musubi/Driver.lean` | Poll service on executable actions and its link to asynchronous progress. |
 | `Musubi/Async.lean` | Stabilization, a bound on hub advances, and conditional convergence for asynchronous runs. |
 | `Musubi/Merged.lean` | The merged `Push` and `Fetch` exchanges reach states that agree with policy steps on everything the measure and convergence read, with a hub that may have gone back too. |
 | `Musubi/Regress.lean` | A hub that goes back to an earlier accepted head, as after a power cut or a remade hive: the extended system `RStep`, the invariant that survives (`InvR`: `Core` with `InvC`, what every step keeps, history chain or not), and convergence once the hub stops going back. |
@@ -304,12 +306,23 @@ idempotent pushes, bytes, retries and elapsed time have no such bound. Whenever 
 hub head or sequence, local heads, knowledge or local operation sets change, `rmeasure`
 strictly decreases. Thus these observations eventually stop changing (`Run.stable`).
 
-`Fair` requires arbitrarily late successful poll observations and a serviced decision on
-each node. The sample, decision and push handling can be separated by other actions. The
-poll uses a local base and truthful object haves. Its data must be local or staged by the
-decision. A push can lose a race or lack dependencies. If neither applies, service must
-install its head. These are conditions on observed states, with no request ids or scheduler
-in the model. Polling alone would let a node ignore its received data forever.
+`Fair` describes states sufficient for progress. A permanently converged run can satisfy it by
+choosing idle observations, even if no node sends another message. Use `Serviced` in
+[Driver.lean](Musubi/Driver.lean) to reason about what the driver actually does.
+
+* For each node, arbitrarily late polls are sent and handled at the hub. At decision time
+  the node knows the sampled head and sequence and has the delta from its local base,
+  including objects it advertised. Local or staged data both count.
+* At some later observation with those effects, either the known head is the sole local
+  head or the node merges, realizes a missing operation, advances or pushes the delta to a
+  strict descendant. A push gets a matching hub action, possibly after other work. It can
+  lose a race, be incomplete or have its acknowledgement lost. The theorem permits
+  intervening choices. The Rust harness checks the very first decision, including idle.
+
+`Serviced.fair` derives `Fair` for such an executable run, using stabilization to rule out
+a graph change between a push and its handling in the eventual suffix. A trace without polls
+cannot satisfy `Serviced`. Requests match by contents. The receipt condition checks the
+effects of delivery, so already available data needs no new receipt event.
 
 `Run.converges` rules out each non-idle decision on the stable suffix. For example, a fetch
 would require a gap the poll already filled. A push cannot be incomplete because the upload

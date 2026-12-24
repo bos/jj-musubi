@@ -5,6 +5,7 @@ actions, the hub going back, and a hive made again. `test/smoke.jsonl` replays t
 through the oracle.
 -/
 import Musubi.Async
+import Musubi.Driver
 
 namespace Musubi.Exec.Test
 
@@ -68,37 +69,59 @@ def merged : List Action :=
 #guard errorOf (run 2 initE (merged ++ [.hubPushFailed 0 [1] [10, 11] root 1 1 1])) ==
   "hubPushFailed: push(0, 1) from node 0 not in net"
 
-/-- A fair execution with real work. One node sends a push, waits for the hub to
-accept it, learns the result, then polls. Repeating a poll stutters in the set network. -/
+/-- A fair execution with real work. One node polls, pushes, learns the result,
+then keeps polling. Repeating a poll stutters in the set network. -/
 private def sends : List Action :=
-  [.userOp 0 root [], .pushAll 0 [1] [] root 1, .hubPushAccept 0 [1] [] root 1,
+  [.userOp 0 root [], .fetchAll 0 root [], .hubFetch 0 root [],
+   .pushAll 0 [1] [] root 1, .hubPushAccept 0 [1] [] root 1,
    .learn 0 .accepted 1 1, .fetchAll 0 1 [], .hubFetch 0 1 []]
 
 private def sent (i : Nat) : EState :=
-  (run 1 initE (match i with | _ + 5 => sends | _ => sends.take (i + 1))).toOption.getD initE
+  (run 1 initE (match i with | _ + 7 => sends | _ => sends.take (i + 1))).toOption.getD initE
 
-private def call (i : Nat) : Action := sends[i+1]?.getD (.hubFetch 0 1 [])
+private def call (i : Nat) : Action :=
+  if i < 7 then sends[i+1]?.getD (.hubFetch 0 1 [])
+  else if i % 2 = 0 then .fetchAll 0 1 [] else .hubFetch 0 1 []
+
+-- The safety model allows a push missing an operation. The first policy decision
+-- must instead upload the delta. Idle is impossible here too.
+#guard Async.first (sent 2) 0 (some (.pushAll 0 [1] [] root 1))
+#guard !Async.first (sent 2) 0 (some (.pushAll 0 [] [] root 1))
+#guard !Async.first (sent 2) 0 none
 
 set_option maxRecDepth 4096 in
 theorem fair_push :
     Async.Run 1 (fun i => abs (sent i)) ∧ Async.Fair 1 (fun i => abs (sent i)) ∧
-    (sent 2).hub.seq = (sent 0).hub.seq + 1 := by
+    (sent 4).hub.seq = (sent 0).hub.seq + 1 := by
+  have steps : ∀ i, execStep 1 (sent i) (call i) = .ok (sent (i+1)) := by
+    rintro (_ | _ | _ | _ | _ | _ | _ | i)
+    all_goals try rfl
+    unfold call
+    split
+    · omega
+    split <;> rfl
   have run : Async.Run 1 (fun i => abs (sent i)) := by
-    apply Async.of_exec (act := call)
-    · exact .step (.userOp 0 root []) .init rfl
-    all_goals
-      rintro (_ | _ | _ | _ | _ | i) <;> rfl
-  refine ⟨run, ?_, rfl⟩
-  intro n hn k
-  have done : Converged 1 (abs (sent (k + 5))) := convergedE_iff.mp rfl
-  obtain ⟨heads, known⟩ := done n hn
-  let s := abs (sent (k + 5))
-  have empty : ∀ x, ¬ s.sinceOps s.hub.head x := fun _ h => h.2.1 h.1
-  refine ⟨k+5, k+5, k+5, s.hub.head, fun _ => False, by omega, Nat.le_refl _, Nat.le_refl _,
-    known, (run.inv _).headsLocal n _ ((heads _).2 rfl), fun _ h => h.elim,
-    fun x h => (empty x h).elim, ?_, .idle ?_ _ _⟩
-  · rintro _ ⟨⟨x, hx, _⟩, _⟩; exact (empty x hx).elim
-  · intro y; rw [known]; exact heads y
+    refine Async.of_exec (.step (.userOp 0 root []) .init rfl) steps ?_ ?_
+    · rintro (_ | _ | _ | _ | _ | _ | _ | i)
+      all_goals try rfl
+      unfold call
+      split
+      · omega
+      split <;> rfl
+    · rintro (_ | _ | _ | _ | _ | _ | _ | i) <;> rfl
+  have service : Async.Serviced 1 sent call := by
+    intro n hn k
+    have : n = 0 := by omega
+    subst n
+    by_cases start : k = 0
+    · -- Match the actual push and its acceptance on the first poll.
+      exact ⟨0, 1, 2, root, [], by omega, by decide, by decide, rfl, rfl,
+        of_decide_eq_true rfl, .inr ⟨rfl, 3, by decide, Or.inr (Or.inl rfl)⟩⟩
+    -- Later polls find the node caught up.
+    refine ⟨2*k+8, 2*k+9, 2*k+10, 1, [], by omega, by omega, by omega,
+      ?_, ?_, of_decide_eq_true rfl, .inl rfl⟩
+    all_goals unfold call; split <;> first | omega | (split <;> first | rfl | omega)
+  exact ⟨run, service.fair run steps, rfl⟩
 
 -- One node, two acceptances after edits stop. The first push is still in flight
 -- when the user moves on. Counting nodes is only sound after those calls drain.

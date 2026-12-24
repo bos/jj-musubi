@@ -311,6 +311,15 @@ During recovery, except on turns with a pending crash, the harness also asks for
 are tested separately. The check excludes a rollback during the turn. It makes no
 assertion about future service.
 
+On these turns the harness also checks `Async.received` and `Async.first` after the poll and
+before applying the first decision. The hub, operation graph and local operation store stay
+fixed across this immediate reply, so the oracle can use its current state for the sample too.
+Even idle goes through this check. Other decisions must also pass the ordinary step guards.
+`serviced_push_can_lose_to_another_polling_node` interleaves two such decisions, delivers
+their pushes in reverse order and withholds both answers before recovery.
+`Serviced.fair` connects repeated service to the state observations in `Run.converges`.
+Neither a finite test nor that implication establishes eventual polling or delivery.
+
 The proof in [Async.lean](../../formal/README.md#asynchronous-progress-and-work) also
 bounds hub advances. After each exchange, `World::check_measure` requires the hub sequence
 number plus the first component of `rmeasure` to stay level or fall. A falling measure
@@ -602,13 +611,16 @@ checks the reply length before the test compares corresponding entries.
 {"op": "reset", "nodes": 3}
 {"op": "step", "action": <action>, "steady": true}
 {"op": "measure"}
+{"op": "first", "node": 0, "base": 2, "action": null}
 {"op": "upload", "node": 0, "new": 4}
 ```
 
 The optional `steady` flag defaults to false. If true, an action outside the
 [recovery contract](#liveness) is refused and the session keeps its old state.
 
-`measure` and `upload` read the session's state and leave it as it was
+`first` takes a poll base and an action (`null` for idle). It returns `received` for the
+immediate reply and `allowed` for the extra policy guards. `first`, `measure` and `upload`
+read the session's state and leave it as it was
 ([Liveness](#liveness)). The oracle also answers presence requests ([Presence](#presence)).
 
 ### Actions

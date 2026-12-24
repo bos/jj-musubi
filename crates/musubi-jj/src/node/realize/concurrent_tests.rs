@@ -58,11 +58,14 @@ use crate::op_id::CanonicalOp;
 use crate::op_id::LocalOp;
 use crate::oracle::Oracle;
 
+mod view_faults;
+
 type Hook = Box<dyn FnOnce() + Send>;
 type Update = Box<dyn Fn(&OperationId) + Send + Sync>;
 
 #[derive(Default)]
 struct Hooks {
+    view_fault: Option<view_faults::Fault>,
     /// Runs before the next operation is written.
     write: Option<Hook>,
     /// Runs before the `n`th read of the op heads from now, `1` being the next.
@@ -110,10 +113,12 @@ impl OpStore for Interpose {
     }
 
     async fn read_view(&self, id: &ViewId) -> OpStoreResult<View> {
+        let _restore = self.interrupt_view(None);
         self.ops.read_view(id).await
     }
 
     async fn write_view(&self, view: &View) -> OpStoreResult<ViewId> {
+        let _restore = self.interrupt_view(Some(view));
         self.ops.write_view(view).await
     }
 

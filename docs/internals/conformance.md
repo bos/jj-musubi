@@ -256,10 +256,19 @@ failed fallback and non-colocated cleanup failure, with every old operation and 
 realization still reachable. Reopening and retrying must converge. A rebased bookmark must
 also be exported, so a later jj git import neither creates an operation nor reverts it.
 
-This Unix regression skips with a reason when mode bits cannot deny a write. It does not
-inject view-write or read failures. The oracle's
-two-step proof does not cover these intermediate store effects. A working-copy repair that
-creates an operation is another operation-creating action.
+This Unix regression skips with a reason when mode bits cannot deny a write.
+`concurrent_tests::view_faults::export_and_repair_failures_survive_reopening` separately
+hides the native views directory on Unix during one write recording an export, the first
+read after publication or a write repairing a hidden working copy. The last fault also
+runs with a Git ref locked. The test checks the operation head, bookmark, recorded Git
+ref, physical ref and working copy both before and after reopening. Git can already have
+moved while jj still records the old value. With the lock, both stay old until a later
+export. Retrying the advance or running idle maintenance must repair the hidden child on
+its rewritten parent and keep its change id. The test calls those paths directly.
+Deliberately skipping repair in either `advance` or idle maintenance failed this test.
+
+The two-step proof does not cover these intermediate store effects. A working-copy repair
+that creates an operation is another operation-creating action.
 
 `node::realize::concurrent_tests` runs real `jj` commands inside `advance` and `merge_heads`,
 interposing only at the op stores' edge to run a command at a chosen point, and checks what a

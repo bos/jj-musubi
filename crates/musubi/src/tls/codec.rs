@@ -44,8 +44,8 @@ pub(super) fn encode_key(key: &InvitationKey) -> anyhow::Result<String> {
 }
 
 pub(super) fn decode_key(text: &str) -> anyhow::Result<InvitationKey> {
-    const INVALID: &str = "expected a 48-word invitation; run `musubi hub invite` on the \
-        hub's machine for a new one";
+    const INVALID: &str = "expected a 48-word invitation; run `musubi hub invite --single-use` \
+        on the hub's machine for a new one";
     ensure!(text.len() <= 1024, INVALID);
     let words: Vec<_> = text.split_ascii_whitespace().collect();
     ensure!(words.len() == 48, INVALID);

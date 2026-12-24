@@ -99,6 +99,10 @@ limits. If a saved listener cannot start, local and ssh access continue. Check t
 invitations, run the hub with `--log info,musubi::tls=debug`.
 See [TLS setup](guides/setup.md#connect-over-tls).
 
+If the hub logs `TLS sync buffer capacity full`, queued traffic has filled the shared TLS
+buffers. The affected connection closes and the daemon retries. If it keeps happening,
+check for a stalled machine or stop some simultaneous transfers and retry.
+
 If enrollment refuses the invitation, ask the hub's owner for a fresh one: it may have been
 revoked or consumed by a single-use enrollment. If the hub's identity does not match, verify the
 address with its owner and obtain a new invitation from that hub; do not bypass the identity

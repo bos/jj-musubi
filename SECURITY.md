@@ -25,11 +25,27 @@ invitation when it issues the certificate, even if the reply is lost. Without th
 invitation is reusable. The hub stores only a tag and lookup id for each new secret.
 `musubi status` never displays invitations.
 
-Revoking an invitation prevents new enrollments. Revoking a client certificate ends its
-connections and refuses reconnects. Revoke invitations that machine knows too, or it can
-enroll again.
+Invitations have no time limit. Revoke invitations a lost machine knows before revoking
+its client certificates, or it can enroll again. Check for clients enrolled in the meantime.
+Treat client access as lasting until revoked. The listener reloads authorization on admission,
+on file notifications and periodically while sessions are open. A handshake in progress may
+still succeed before the reload. Sessions close when they process the change, with no fixed
+deadline. Work the hub has accepted may still finish.
+
+TLS and ssh access are independent. Removing an ssh key leaves existing ssh sessions open.
+To cut off access immediately, stop the hub, terminate the machine's ssh sessions and revoke
+both forms of access before restarting.
+
+A power loss or restoring an old backup can bring back revoked clients and spent invitations.
+The hub replaces authorization as a whole without forcing it to disk. Keep the hub offline
+while [checking or replacing TLS state](docs/guides/manage.md#replace-or-move-a-hub).
 
 The listener limits simultaneous handshakes, anonymous enrollments and authenticated sessions
 separately. Authentication and enrollment share one ten-second deadline. If the hub cannot
 read valid authorization, it closes TLS sessions and pauses admission until the file recovers.
 Local socket and ssh service continue. There is no plaintext network mode.
+
+TLS sync connections share a 256 MiB allowance for relay buffers, including queued messages
+and an allowance for metadata. A connection that runs out of space closes. This limit excludes
+other memory such as TLS state and repository operations. One machine can use all the slots
+or buffer space. Restrict network access to the machines that need it.

@@ -790,7 +790,7 @@ fn tls_setup_enrolls_once_and_reconnects_without_the_invitation() {
         let (ok, out, err) = try_run(&logs, &env, enroll);
         assert!(!ok && out.is_empty());
         assert!(err.contains("48-word invitation"), "{err}");
-        assert!(err.contains("musubi hub invite"), "{err}");
+        assert!(err.contains("musubi hub invite --single-use"), "{err}");
         drop(writer);
     }
     musubi_in(
@@ -962,7 +962,7 @@ fn tls_setup_enrolls_once_and_reconnects_without_the_invitation() {
         $ musubi hub invitations --dir $ROOT/hub
         [invitation] single-use
         $ musubi enroll --hub $TLS < /dev/null
-        Error: expected an invitation from `musubi hub invite` on stdin
+        Error: expected an invitation from `musubi hub invite --single-use` on stdin
         $ musubi clone alpha $ROOT/tls-clone --hub $TLS
         Cloned hive alpha into $ROOT/tls-clone
         ");

@@ -139,9 +139,18 @@ Without `tls_advertise`, the TLS address uses this machine's host name and the l
 
 The hub stores its identity and signing key in `tls/identity.json`.
 It uses `tls/authorization.json` for invitation secret tags and authorized
-client certificate fingerprints. Invitation secrets are not stored, and `musubi status` never
-shows them. Each machine keeps the hub pin, client certificate and private key in
-`tls/<endpoint-hash>.json` in its state directory. These files are private to their user.
+client certificate fingerprints. New invitations leave no plaintext secret on disk.
+The first successful read of authorization removes plaintext secrets left there by earlier
+TLS builds. This leaves the invitations valid. If someone could have seen them,
+[revoke them and check for unknown clients](../guides/setup.md#revoke-access).
+`musubi status` never shows invitations. Each machine keeps the hub pin, client certificate
+and private key in `tls/<endpoint-hash>.json` in its state directory.
+
+Keep both directories private. On Windows, use a local drive with access control lists (ACLs).
+musubi restricts TLS files to your Windows account and checks them on each read. If someone
+could have read earlier keys,
+[replace an exposed hub identity](../guides/manage.md#replace-or-move-a-hub) or revoke and
+replace an exposed client certificate.
 No system trust-store changes are needed.
 See [TLS setup and revocation](../guides/setup.md#connect-over-tls).
 
@@ -249,6 +258,7 @@ release notes will announce the change. To keep serving it there, set `musubi.hu
 | Path | Holds |
 | --- | --- |
 | `hub.toml` | The hub's ssh name, TLS address and TLS listener, if set. |
+| `tls/` | The hub identity, private keys, invitations and client access described under [TLS](#tls). |
 | `<hive id>/` | One directory per hive: its name, in `hive.toml`, and its operations and objects. |
 | `removed/` | Hives removed by `musubi hub remove`, emptied after about a day or at once with `--immediately`. The empty directories prevent recreation. Also holds corrupt stores for about a day after the hub replaces them. |
 | `run/hub.sock` | The socket the hub listens on, which only you can reach. |
@@ -258,6 +268,7 @@ Outside it, each machine that reaches the hub over ssh adds a line to
 `~/.ssh/authorized_keys`, ending in `musubi@<host>`, that lets its `hub_key` run only
 `musubi hub connect`. See [SSH configuration](#ssh).
 
-The hub's directory can be rebuilt from surviving repo copies and the work they retained.
+Surviving repo copies can rebuild hives from the work they retained. They cannot rebuild
+the hub's TLS identity or access lists.
 Keep your usual backups of working repos, including any on the hub's machine. See
 [Replace or move a hub](../guides/manage.md#replace-or-move-a-hub).

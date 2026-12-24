@@ -8,4 +8,8 @@ In your repo on the other machine, run `musubi create --hub musubi://host:port`,
 
 The hub keeps your ssh alias when you enable TLS. On restart, local and ssh connections keep working while the hub retries an unavailable TLS listener. If you tried an earlier TLS build, start the hub with this version to move a `musubi://` address from `advertise` to `tls_advertise` in `hub.toml`. After March 23, 2027, the old field will only set the ssh name. If the earlier build erased your ssh alias, give `--advertise your-alias` without `--listen` on the next start.
 
+If you used an earlier TLS build, run `musubi hub invitations` on the hub's machine with its saved listener settings. Add `--dir PATH` for a custom hub directory. This removes plaintext secrets from the authorization file and leaves invitations valid. Revoke any exposed invitations with `musubi hub revoke-invite <id>`, then check `musubi hub clients` and revoke unknown clients with `musubi hub revoke-client <id>`. After March 23, 2027, files still containing those secrets will need an intermediate upgrade.
+
+On Windows, use a local drive with access control lists. If other users could read earlier keys, replace the affected hub identity or revoke the affected client certificates and enroll again.
+
 [All changes since 0.48.0](https://github.com/bos/jj-musubi/compare/v0.48.0...main)

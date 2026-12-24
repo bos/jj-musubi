@@ -443,9 +443,11 @@ that both refuse the connection.
 CSR proof of possession, rejected anonymous sync and unauthorized certificates, invitation and
 client revocation, and single-use races over both network requests and independently opened hub
 handles. Invalid secrets and malformed or forged CSRs do not consume an invitation; successful
-single-use enrollment removes it without a successor. Compatibility coverage reads the earlier
-state form that retained a raw single-use secret, while newly written state stores no invitation
-secret. The tests also cover bounded admission pools, one authentication deadline, accept retries,
+single-use enrollment removes it without a successor. Compatibility coverage checks that the
+first valid read removes old plaintext without consuming the invitation and invalid state stays
+untouched. Windows tests verify owner-only access after creation, replacement and import, and
+refusal of hard links. An unusable credential path leaves a single-use invitation intact.
+The tests also cover bounded admission pools, one authentication deadline, accept retries,
 nonblocking authorization reload, watcher events, TCP keepalives, enrollment without a
 listener restart and reconnect refusal after client revocation. They use in-process TLS peers.
 
@@ -757,8 +759,12 @@ ssh, socket readiness, the daemon supervisor or a repository sync; the transport
 cover reconnection and subscription reuse, and the sync fault tests cover lost calls.
 
 Focused stream examples also reject excess silent subscriptions, unanswered requests and
-duplicate live ids, and check that an answered request frees its id and slot. Client examples
-keep subject sharing available at the subscription limit and refuse excess subjects and calls.
+duplicate live ids, and check that an answered request frees its id and slot. With a small
+shared byte limit, a payload slice held after disconnect still counts against another relay's
+admission. Idle subscriptions and separate queued copies of a message count too. A blocked
+writer that fills the limit releases its buffers and subscription when disconnected, making
+room for a subsequent delivery. Client examples keep subject sharing available at the
+subscription limit and refuse excess subjects and calls.
 The CLI's existing clone scenario refuses both an occupied directory and an existing Git
 directory before either gains jj state or joins the hive. The ssh scenario also fills the
 destination while a clone contacts the hub, which must refuse it on returning. A relay example

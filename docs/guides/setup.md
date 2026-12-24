@@ -164,7 +164,8 @@ musubi hub invite --single-use
 
 Keep all 48 words private. Anyone with the invitation can enroll a machine that can read and
 write **every hive on this hub**. Make a new invitation for each machine. Without
-`--single-use`, an invitation works until you revoke it.
+`--single-use`, an invitation works until you revoke it. Even a single-use invitation
+has no time limit. Revoke it if you decide against using it.
 
 In a repo on another machine, use the TLS address in place of the ssh name:
 
@@ -176,8 +177,9 @@ Or, if the hive already exists, run `musubi join --hub musubi://100.114.177.64:4
 another copy, or `musubi clone <hive> --hub musubi://100.114.177.64:49655` to make a copy.
 When prompted, paste the whole invitation and press Enter after its last line. The machine
 checks the hub's identity before sending the secret and keeps its own key and certificate
-for later connections. If a connection breaks after the hub accepts a single-use invitation,
-you may need a new one.
+for later connections. If the connection breaks or the machine cannot save its key after the
+hub accepts the invitation, [check the client list](#revoke-access) and revoke the unused
+certificate. Make a new single-use invitation before retrying.
 
 Follow [Your first sync](#your-first-sync) to check that recorded work reaches the other copy.
 
@@ -205,6 +207,12 @@ which ids belong to it, revoke all the possible matches and enroll trusted machi
 2. Run `musubi hub clients` to see certificate ids and the jj `operation.hostname` each machine
    supplied at enrollment. Names can repeat. Use `musubi hub revoke-client <id>` for each of
    that machine's certificates to close its connections and prevent it reconnecting.
+
+The listener closes connections when it reloads access and the sessions see the change.
+A connection already starting can get through before the reload. Work already accepted may
+finish. To cut access immediately, stop the hub before revoking access. If the machine also
+uses ssh, [remove its ssh key](manage.md#rejoin-or-stop-using-jj-musubi) and end its
+open ssh sessions separately.
 
 To stop serving TLS, stop the hub, remove `listen` and `tls_advertise` (if present) from
 `hub.toml`, and restart the hub. Keep `advertise` if it names your ssh host. The hub keeps

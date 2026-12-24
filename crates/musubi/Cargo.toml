@@ -62,7 +62,9 @@ rustix = { workspace = true, features = ["termios"] }
 
 [target.'cfg(windows)'.dependencies]
 crossterm_winapi.workspace = true
+private-fs.workspace = true
 widestring.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 hegeltest.workspace = true

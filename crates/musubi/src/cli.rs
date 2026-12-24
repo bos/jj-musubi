@@ -60,8 +60,8 @@ pub enum Command {
     ///
     /// Runs until stopped, logging what it does. The first time, it creates the directory.
     /// If this machine has no default hub yet, it becomes it. Use --listen to accept TLS
-    /// connections and `musubi hub invite` to enroll other machines. For ssh access with --dir,
-    /// set the key's command to `musubi hub connect --dir <directory>`.
+    /// connections and `musubi hub invite --single-use` to enroll each machine. For ssh access
+    /// with --dir, set the key's command to `musubi hub connect --dir <directory>`.
     #[command(args_conflicts_with_subcommands = true)]
     Hub {
         #[command(subcommand)]
@@ -71,8 +71,8 @@ pub enum Command {
     },
     /// Enroll this machine with a TLS hub, or replace its saved TLS credentials.
     ///
-    /// Paste the invitation made by `musubi hub invite` when asked. The invitation pins the
-    /// hub's identity and authorizes enrollment; this machine generates and keeps its own
+    /// Paste the invitation from `musubi hub invite --single-use` when asked. It pins the hub's
+    /// identity and authorizes enrollment. This machine generates and keeps its own
     /// private key. Later connections need no input. For a script, supply the invitation on
     /// stdin.
     Enroll {
@@ -488,8 +488,9 @@ pub enum Debug {
 pub enum HubAction {
     /// Make an invitation for enrolling machines with this TLS hub.
     ///
-    /// Run this on the hub's machine and share its output privately. Invitations are reusable
-    /// by default. Revoking one prevents new enrollment without revoking enrolled machines.
+    /// Run this on the hub's machine with --single-use for each new machine. Share its output
+    /// privately. Invitations have no time limit and are reusable by default. Revoking one
+    /// prevents new enrollment without revoking enrolled machines.
     Invite {
         /// The hub's directory [default: the directory `musubi hub` would serve].
         #[arg(short, long, value_hint = ValueHint::DirPath)]
@@ -517,8 +518,8 @@ pub enum HubAction {
     },
     /// Revoke a TLS client certificate, ending its connections to every hive on this hub.
     ///
-    /// This does not revoke an invitation. To prevent the machine enrolling again with an
-    /// invitation it knows, revoke that invitation too.
+    /// Connections close after the listener reloads access. Accepted work may finish.
+    /// Revoke invitations the machine knows first so it cannot enroll again.
     RevokeClient {
         /// An id from `musubi hub clients`; names are descriptive, not authorization identities.
         id: String,

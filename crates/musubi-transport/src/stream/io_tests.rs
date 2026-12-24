@@ -67,6 +67,165 @@ async fn relay(
     (peer, server, transport)
 }
 
+async fn bounded_peer(
+    relay: &BoundedRelay,
+) -> (
+    tokio::io::DuplexStream,
+    tokio::task::JoinHandle<io::Result<()>>,
+) {
+    let (mut peer, stream) = tokio::io::duplex(1024);
+    let (read, write) = tokio::io::split(stream);
+    let relay = relay.clone();
+    let server = tokio::spawn(async move { relay.serve(read, write).await });
+    let mut greeting = [0; GREETING.len()];
+    peer.read_exact(&mut greeting).await.unwrap();
+    assert_eq!(&greeting, GREETING);
+    assert_eq!(peer.read_u32().await.unwrap(), 32_768);
+    peer.write_all(GREETING).await.unwrap();
+    (peer, server)
+}
+
+async fn expect_capacity_error(server: tokio::task::JoinHandle<io::Result<()>>) {
+    let error = tokio::time::timeout(Duration::from_secs(1), server)
+        .await
+        .expect("relay did not close on overflow")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::OutOfMemory);
+}
+
+#[test]
+fn relays_share_space_until_the_last_consumer_releases_a_payload() {
+    runtime().block_on(async {
+        let network = crate::MemoryNetwork::new(1, 32_768);
+        let local = network.connect();
+        let mut inbox = local.subscribe("work").await.unwrap();
+        let relay = BoundedRelay::new(network.connect(), 24_000);
+        let (mut active, serving) = bounded_peer(&relay).await;
+        let frame = Frame::Pub {
+            subject: "work".into(),
+            payload: Bytes::from(vec![1; 16_000]),
+        }
+        .encode();
+        active.write_all(&frame).await.unwrap();
+        let retained = inbox.next().await.unwrap().payload.slice(1..);
+        drop(active);
+        serving.await.unwrap().unwrap();
+
+        // The worker still holds the allocation. The next connection must refuse the
+        // length alone, before allocating or waiting for the body.
+        let (mut excess, closed) = bounded_peer(&relay).await;
+        excess.write_all(&frame[..4]).await.unwrap();
+        expect_capacity_error(closed).await;
+        local
+            .publish("work", Bytes::from(vec![2; 16_000]))
+            .await
+            .unwrap();
+        assert_eq!(inbox.next().await.unwrap().payload[0], 2);
+        drop(retained);
+
+        let (mut peer, serving) = bounded_peer(&relay).await;
+        peer.write_all(&frame).await.unwrap();
+        assert_eq!(inbox.next().await.unwrap().payload[0], 1);
+        drop(peer);
+        serving.await.unwrap().unwrap();
+    });
+}
+
+#[test]
+fn each_queued_copy_counts_even_when_subscribers_share_the_payload() {
+    runtime().block_on(async {
+        let network = crate::MemoryNetwork::new(1, 32_768);
+        let local = network.connect();
+        let subject = "a".repeat(1024);
+        let mut first = local.subscribe(&subject).await.unwrap();
+        let mut second = local.subscribe(&subject).await.unwrap();
+        let _third = local.subscribe(&subject).await.unwrap();
+        let relay = BoundedRelay::new(network.connect(), 4096);
+        let (mut peer, serving) = bounded_peer(&relay).await;
+        peer.write_all(
+            &Frame::Pub {
+                subject,
+                payload: Bytes::from_static(b"x"),
+            }
+            .encode(),
+        )
+        .await
+        .unwrap();
+        // The frame and two copies of the subject fit. The third copy must be refused.
+        expect_capacity_error(serving).await;
+        for sub in [&mut first, &mut second] {
+            assert_eq!(sub.next().await.unwrap().payload, "x");
+        }
+    });
+}
+
+#[test]
+fn an_idle_subscription_needs_space_for_its_empty_queue() {
+    runtime().block_on(async {
+        let network = crate::MemoryNetwork::new(1, 32_768);
+        let relay = BoundedRelay::new(network.connect(), 2048);
+        let (mut peer, serving) = bounded_peer(&relay).await;
+        peer.write_all(
+            &Frame::Sub {
+                sid: 1,
+                subject: "idle".into(),
+            }
+            .encode(),
+        )
+        .await
+        .unwrap();
+        expect_capacity_error(serving).await;
+    });
+}
+
+#[test]
+fn a_blocked_writer_releases_its_buffers_and_subscriptions_on_overflow() {
+    runtime().block_on(async {
+        let network = crate::MemoryNetwork::new(1, 32_768);
+        let local = network.connect();
+        let mut ready = local.subscribe("ready").await.unwrap();
+        let relay = BoundedRelay::new(network.connect(), 27_000);
+        let (mut peer, serving) = bounded_peer(&relay).await;
+        for frame in [
+            Frame::Sub {
+                sid: 1,
+                subject: "news".into(),
+            },
+            Frame::Pub {
+                subject: "ready".into(),
+                payload: Bytes::new(),
+            },
+        ] {
+            peer.write_all(&frame.encode()).await.unwrap();
+        }
+        ready.next().await.unwrap();
+        let payload = Bytes::from(vec![3; 10_000]);
+        local.publish("news", payload.clone()).await.unwrap();
+        // Leave the first frame stuck in write_all. A second message still fits in
+        // the subscription queue, but its encoded copy would exceed the allowance.
+        assert!(peer.read_u32().await.unwrap() > 10_000);
+        local.publish("news", payload).await.unwrap();
+        expect_capacity_error(serving).await;
+        local.unsubscribed("news").await;
+
+        // This only fits if both the frame and the subscription have been freed.
+        let (mut peer, serving) = bounded_peer(&relay).await;
+        peer.write_all(
+            &Frame::Pub {
+                subject: "ready".into(),
+                payload: Bytes::from(vec![4; 26_000]),
+            }
+            .encode(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ready.next().await.unwrap().payload.len(), 26_000);
+        drop(peer);
+        serving.await.unwrap().unwrap();
+    });
+}
+
 #[test]
 fn a_peer_cannot_accumulate_silent_subscriptions() {
     runtime().block_on(async {

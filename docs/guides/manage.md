@@ -224,9 +224,22 @@ accumulated, at most weekly, skips cleanup on battery power, and leaves Git obje
 ## Replace or move a hub
 
 Rebuild a lost hub directory from work retained in surviving copies. Work held only on a lost
-hub machine needs that machine's backup.
+hub machine needs that machine's backup. Repo copies cannot restore TLS keys or access.
 
-Start a new hub at the address machines used before, as in
+If the hub uses TLS, a power loss or restoring a backup can make a spent invitation or revoked
+certificate work again. Stop the hub and keep it offline while checking access. With the saved
+`listen` setting in place, run `musubi hub invitations` and `musubi hub clients` on the
+hub's machine. [Revoke](setup.md#revoke-access) anything you no longer trust. These commands
+work while the hub is stopped. Include `--dir PATH` if you chose a hub directory. Once the
+hub is running again, re-enroll any trusted machines missing from the client list, even if
+the hub's identity stayed the same.
+
+If you can't verify the lists or the signing key may have been exposed, move the hub's
+`tls` directory to a private location outside the hub directory while the hub is stopped.
+The next start creates a new identity and empty lists. Enroll each trusted machine again
+as below. If you still have the hives, you don't need to rejoin them.
+
+If the hub directory was lost, start a new hub at the previous address, as in
 [Set up a hub and machines](setup.md#start-the-hub). The new hub knows none of the hives, so
 syncs say it has no record of the repo's hive.
 

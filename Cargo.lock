@@ -2830,6 +2830,7 @@ dependencies = [
  "notify",
  "pollster",
  "postcard",
+ "private-fs",
  "process-wrap",
  "ratatui",
  "rcgen",
@@ -2850,6 +2851,7 @@ dependencies = [
  "uuid",
  "whoami",
  "widestring",
+ "windows-sys 0.61.2",
  "x509-parser",
 ]
 
@@ -3784,6 +3786,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
 dependencies = [
  "zerocopy",
+]
+
+[[package]]
+name = "private-fs"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2890d179cb80bd183779e56f5ce691a38756fde919cb1021b4f4b2072bef90fb"
+dependencies = [
+ "getrandom 0.4.3",
+ "libc",
+ "rustix",
+ "thiserror 2.0.21",
+ "windows-link 0.101.0",
 ]
 
 [[package]]

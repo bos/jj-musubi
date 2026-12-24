@@ -15,6 +15,7 @@ use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio::sync::watch;
 
+mod budget;
 mod memory;
 pub mod stream;
 
@@ -58,12 +59,16 @@ impl Message {
 
 /// Messages arriving on a subscription. The stream ends when the transport shuts down.
 pub struct Subscription {
+    registration: Option<memory::Registration>,
     receiver: mpsc::UnboundedReceiver<Message>,
 }
 
 impl Subscription {
     pub(crate) fn new(receiver: mpsc::UnboundedReceiver<Message>) -> Self {
-        Self { receiver }
+        Self {
+            receiver,
+            registration: None,
+        }
     }
 
     pub async fn next(&mut self) -> Option<Message> {

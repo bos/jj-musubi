@@ -275,7 +275,7 @@ async fn serve_tls(
     dir: &Path,
     listen: std::net::SocketAddr,
     mut bound: anyhow::Result<tls::Listener>,
-    transport: Arc<dyn Transport>,
+    transport: musubi_transport::MemoryTransport,
 ) {
     let mut backoff = crate::backoff::Backoff::new(Duration::from_secs(1), Duration::from_secs(30));
     loop {
@@ -390,7 +390,7 @@ pub fn serve(ui: &Ui, args: ServeArgs) -> anyhow::Result<()> {
         let accepting = accept(listener, Arc::new(network.connect()), answers);
         let tls_accepting = async {
             if let (Some(listen), Some(bound)) = (settings.listen, bound) {
-                serve_tls(&dir, listen, bound, Arc::new(network.connect())).await;
+                serve_tls(&dir, listen, bound, network.connect()).await;
             }
             std::future::pending::<()>().await;
         };
@@ -935,7 +935,7 @@ fn read_invitation(input: impl io::BufRead, terminal: bool) -> anyhow::Result<St
     }
     anyhow::ensure!(
         !key.trim().is_empty() && key.len() <= 8192,
-        "expected an invitation from `musubi hub invite` on stdin"
+        "expected an invitation from `musubi hub invite --single-use` on stdin"
     );
     Ok(key)
 }

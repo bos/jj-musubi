@@ -2,7 +2,6 @@
 //! sync streams require both proof of a client key and current, persisted authorization.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -12,7 +11,7 @@ use anyhow::{Context as _, ensure};
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use musubi_transport::stream::{Connector, Reader, Writer};
+use musubi_transport::stream::{BoundedRelay, Connector, Reader, Writer};
 use notify::Watcher as _;
 use rcgen::{CertificateParams, CertificateSigningRequestParams, IsCa, KeyPair};
 use ring::digest::{SHA256, digest};
@@ -33,6 +32,15 @@ use tokio::time::{timeout, timeout_at};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 mod codec;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(not(windows))]
+use crate::config::write_private;
+#[cfg(not(windows))]
+use std::fs::read as read_private;
+#[cfg(windows)]
+use windows::{read_private, write_private};
 
 use codec::{
     Enrollment, EnrollmentReply, InvitationKey, MAX_EXCHANGE, csr_label, decode_enrollment,
@@ -58,6 +66,9 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
 
 const DEADLINE: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_secs(1);
+// Room for a full-size frame in each direction on about a hundred busy streams.
+// Shared across the listener, including messages already passed to hub workers.
+const RELAY_BYTES: usize = 256 * 1024 * 1024;
 const MAX_AUTHENTICATED_SESSIONS: usize = 128;
 const MAX_HANDSHAKES: usize = 32;
 const MAX_UNAUTHENTICATED_SESSIONS: usize = 16;
@@ -371,7 +382,7 @@ pub async fn check_listener(dir: &Path, mut listen: std::net::SocketAddr) -> any
             Ipv6Addr::LOCALHOST.into()
         });
     }
-    let bytes = fs::read(dir.join("tls/identity.json"))?;
+    let bytes = read_private(dir.join("tls/identity.json"))?;
     let identity: Identity =
         serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("invalid TLS hub identity"))?;
     let config = client_config(hash(&identity.server_cert), None)?;
@@ -408,10 +419,7 @@ impl Listener {
         })
     }
 
-    pub async fn serve(
-        self,
-        transport: Arc<dyn musubi_transport::Transport>,
-    ) -> anyhow::Result<()> {
+    pub async fn serve(self, transport: musubi_transport::MemoryTransport) -> anyhow::Result<()> {
         self.hub
             .serve_with_limits(
                 TcpListener::from_std(self.socket)?,
@@ -444,22 +452,19 @@ impl Hub {
     /// mustn't prevent the local socket and ssh service starting after a restart.
     fn open_locked(dir: PathBuf, _lock: crate::lock::Lock) -> anyhow::Result<Self> {
         let identity_path = dir.join("identity.json");
-        let identity = match fs::read(&identity_path) {
+        let identity = match read_private(&identity_path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .map_err(|_| anyhow::anyhow!("invalid TLS hub identity in {identity_path:?}"))?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let identity = Identity::generate()?;
-                crate::config::write_private(&identity_path, &serde_json::to_vec(&identity)?)?;
+                write_private(&identity_path, &serde_json::to_vec(&identity)?)?;
                 identity
             }
             Err(e) => return Err(e).context("reading TLS hub identity"),
         };
         let state_path = dir.join("authorization.json");
         if !state_path.exists() {
-            crate::config::write_private(
-                &state_path,
-                &serde_json::to_vec(&Authorization::default())?,
-            )?;
+            write_private(&state_path, &serde_json::to_vec(&Authorization::default())?)?;
         }
         let (changed, _) = watch::channel(0);
         Ok(Self {
@@ -480,7 +485,7 @@ impl Hub {
         let before = state.clone();
         let result = change(&mut state)?;
         if state != before {
-            crate::config::write_private(&path, &serde_json::to_vec(&state)?)?;
+            write_private(&path, &serde_json::to_vec(&state)?)?;
         }
         self.publish(state)?;
         Ok(result)
@@ -730,9 +735,10 @@ impl Hub {
         self: Arc<Self>,
         listener: TcpListener,
         acceptor: TlsAcceptor,
-        transport: Arc<dyn musubi_transport::Transport>,
+        transport: musubi_transport::MemoryTransport,
         limits: SessionLimits,
     ) -> anyhow::Result<()> {
+        let relay = BoundedRelay::new(transport, RELAY_BYTES);
         let handshakes = Arc::new(Semaphore::new(limits.handshakes));
         let unauthenticated = Arc::new(Semaphore::new(limits.unauthenticated));
         let authenticated = Arc::new(Semaphore::new(limits.authenticated));
@@ -790,16 +796,15 @@ impl Hub {
             if let Some((socket, handshake)) = incoming {
                 let hub = self.clone();
                 let acceptor = acceptor.clone();
-                let transport = transport.clone();
+                let relay = relay.clone();
                 let admission = ConnectionAdmission {
                     handshake,
                     unauthenticated: unauthenticated.clone(),
                     authenticated: authenticated.clone(),
                     deadline,
                 };
-                sessions.spawn(async move {
-                    hub.connection(socket, acceptor, transport, admission).await
-                });
+                sessions
+                    .spawn(async move { hub.connection(socket, acceptor, relay, admission).await });
             }
         }
     }
@@ -808,7 +813,7 @@ impl Hub {
         self: Arc<Self>,
         socket: TcpStream,
         acceptor: TlsAcceptor,
-        transport: Arc<dyn musubi_transport::Transport>,
+        relay: BoundedRelay,
         admission: ConnectionAdmission,
     ) -> Result<(), SessionFailure> {
         use SessionFailure::{Capacity, Hub, Peer};
@@ -883,11 +888,17 @@ impl Hub {
             return Ok(());
         };
         let (reader, writer) = tokio::io::split(stream);
-        let serve = musubi_transport::stream::serve(transport, reader, writer);
+        let serve = relay.serve(reader, writer);
         tokio::pin!(serve);
         loop {
             tokio::select! {
-                result = &mut serve => return result.map_err(|_| Peer("sync stream failed")),
+                result = &mut serve => return result.map_err(|error| {
+                    if error.kind() == io::ErrorKind::OutOfMemory {
+                        Capacity("sync buffer")
+                    } else {
+                        Peer("sync stream failed")
+                    }
+                }),
                 result = self.recheck_client(&id, &mut changed) => result.map_err(|_| Peer("client revoked"))?,
             }
         }
@@ -895,7 +906,7 @@ impl Hub {
 }
 
 fn read_authorization(path: &Path) -> anyhow::Result<Authorization> {
-    let state: Authorization = serde_json::from_slice(&fs::read(path)?)
+    let mut state: Authorization = serde_json::from_slice(&read_private(path)?)
         .map_err(|_| anyhow::anyhow!("invalid TLS hub authorization state"))?;
     for (id, invite) in &state.invitations {
         ensure!(
@@ -918,6 +929,18 @@ fn read_authorization(path: &Path) -> anyhow::Result<Authorization> {
             codec::valid_token(id) && sanitize_label(label)? == *label,
             "invalid stored TLS client"
         );
+    }
+    // Compatibility until 2027-03-23: discard old plaintext only after validating the
+    // whole file. All callers hold state.lock, including the listener's reload.
+    if state
+        .invitations
+        .values()
+        .any(|invite| invite.secret.is_some())
+    {
+        for invite in state.invitations.values_mut() {
+            invite.secret = None;
+        }
+        write_private(path, &serde_json::to_vec(&state)?)?;
     }
     Ok(state)
 }
@@ -1082,7 +1105,7 @@ pub fn has_credentials(hub: &str) -> anyhow::Result<bool> {
 }
 
 fn read_credentials(hub: &str) -> anyhow::Result<Option<Credentials>> {
-    match fs::read(credential_path(hub)?) {
+    match read_private(credential_path(hub)?) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
             .context("invalid TLS client credentials")
@@ -1182,19 +1205,38 @@ async fn dial(
 
 /// Explicit enrollment replaces old credentials only after a successful, pinned exchange.
 pub async fn prepare(hub: &str, key: &str, label: &str) -> anyhow::Result<()> {
-    let credentials = remote_credentials(hub, key, label).await?;
-    crate::config::create_state_dir()?;
     let path = credential_path(hub)?;
-    crate::socket::create_private_dir(path.parent().context("invalid TLS credential path")?)?;
-    let _lock = crate::lock::lock(&path.with_extension("lock"))?;
+    crate::config::create_state_dir()?;
+    prepare_at(hub, key, label, &path).await
+}
+
+async fn prepare_at(hub: &str, key: &str, label: &str, path: &Path) -> anyhow::Result<()> {
+    use std::io::Write as _;
+
+    let dir = path.parent().context("invalid TLS credential path")?;
+    crate::socket::create_private_dir(dir)?;
+    // Discover an inaccessible file or a volume that can't protect the new key before
+    // spending a single-use invitation. Never hold the state lock across a network call.
+    let existing = || match read_private(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading TLS client credentials at {path:?}")),
+    };
+    existing()?;
+    #[cfg(windows)]
+    let mut tmp = windows::private_tempfile(dir)?;
+    #[cfg(not(windows))]
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+
+    let credentials = remote_credentials(hub, key, label).await?;
     let bytes = serde_json::to_vec(&credentials)?;
-    match fs::read(&path) {
-        Ok(existing) if existing == bytes => {}
-        Ok(_) => crate::config::write_private(&path, &bytes)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            crate::config::write_private(&path, &bytes)?;
-        }
-        Err(e) => return Err(e).context("reading TLS client credentials"),
+    let _lock = crate::lock::lock(&path.with_extension("lock"))?;
+    if existing()?.as_ref() != Some(&bytes) {
+        tmp.write_all(&bytes)?;
+        // Close the exclusive Windows handle before renaming.
+        tmp.into_temp_path()
+            .persist(path)
+            .with_context(|| format!("writing {path:?}"))?;
     }
     Ok(())
 }
@@ -1224,7 +1266,7 @@ async fn remote_credentials(hub: &str, key: &str, label: &str) -> anyhow::Result
         write_exchange(&mut stream, &serde_json::to_vec(&request)?).await?;
         let response = decode_reply(&read_exchange(&mut stream).await?)?;
         let certificate = response.certificate.context(
-            "TLS enrollment refused; run `musubi hub invite` on the hub's machine \
+            "TLS enrollment refused; run `musubi hub invite --single-use` on the hub's machine \
                  for a new invitation",
         )?;
         let credentials = Credentials {
@@ -1350,6 +1392,8 @@ mod conformance;
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use bytes::Bytes;
     use musubi_transport::{MemoryNetwork, MemoryTransport, StreamTransport, Transport as _};
@@ -1382,7 +1426,7 @@ mod tests {
             let task = tokio::spawn(hub.clone().serve_with_limits(
                 listener,
                 hub.acceptor()?,
-                Arc::new(network.clone()),
+                network.clone(),
                 limits,
             ));
             Ok(Self {
@@ -1518,7 +1562,7 @@ mod tests {
             .err()
             .context("malformed invitation accepted")?;
         assert!(err.to_string().contains("48-word invitation"));
-        assert!(err.to_string().contains("musubi hub invite"));
+        assert!(err.to_string().contains("musubi hub invite --single-use"));
         Ok(())
     }
 
@@ -1702,6 +1746,27 @@ mod tests {
         assert_eq!(err.to_string(), "TLS enrollment timed out");
         assert_eq!(hub.invitations()?, vec![(id, true)]);
         assert!(hub.clients()?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unusable_credential_file_leaves_the_invitation_unspent() -> anyhow::Result<()> {
+        let server = Server::start().await?;
+        let (id, key) = server.hub.invite(true)?;
+        let path = server.dir.path().join("client.json");
+        #[cfg(windows)]
+        {
+            write_private(&path, b"old")?;
+            fs::hard_link(&path, server.dir.path().join("alias"))?;
+        }
+        #[cfg(not(windows))]
+        fs::create_dir(&path)?;
+        let err = prepare_at(&server.address, &key, "alpha", &path)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("client.json"), "{err}");
+        assert_eq!(server.hub.invitations()?, vec![(id, true)]);
+        assert!(server.hub.clients()?.is_empty());
         Ok(())
     }
 
@@ -2181,11 +2246,12 @@ mod tests {
         assert!(!authorization.contains(&single_secret));
 
         // Compatibility until 2027-03-23: accept state written while single-use invitations
-        // retained their raw secret, and remove it when that invitation is consumed.
+        // retained their raw secret, and remove it on the first valid read.
         let mut old: serde_json::Value = serde_json::from_str(&authorization)?;
         old["invitations"][single_id.as_str()]["secret"] = single_secret.into();
-        crate::config::write_private(&path, &serde_json::to_vec(&old)?)?;
+        write_private(&path, &serde_json::to_vec(&old)?)?;
         let old_hub = Hub::open(dir.path())?;
+        assert!(!fs::read_to_string(&path)?.contains("\"secret\""));
         let _certificate = old_hub.enroll(enrollment_request(&single)?)?;
         assert_eq!(old_hub.invitations()?, vec![(reusable_id, false)]);
         assert!(!fs::read_to_string(&path)?.contains("\"secret\""));
@@ -2237,14 +2303,14 @@ mod tests {
                 _ => unreachable!(),
             }
             let bytes = serde_json::to_vec(&state)?;
-            crate::config::write_private(&path, &bytes)?;
+            write_private(&path, &bytes)?;
             let mtime = fs::metadata(&path)?.modified()?;
             assert!(Hub::open(dir.path()).is_err(), "{case}");
             assert!(hub.enroll(enrollment_request(&key)?).is_err(), "{case}");
             assert_eq!(fs::read(&path)?, bytes, "{case}");
             assert_eq!(fs::metadata(&path)?.modified()?, mtime, "{case}");
         }
-        crate::config::write_private(&path, &valid)?;
+        write_private(&path, &valid)?;
         assert_eq!(Hub::open(dir.path())?.invitations()?, vec![(id, true)]);
         Ok(())
     }

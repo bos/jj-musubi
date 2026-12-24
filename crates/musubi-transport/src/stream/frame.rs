@@ -3,6 +3,7 @@
 use std::io;
 use std::time::Duration;
 
+use crate::budget::Budget;
 use bytes::Buf as _;
 use bytes::Bytes;
 use tokio::io::AsyncRead;
@@ -72,9 +73,35 @@ impl Frame {
         }
     }
 
+    /// Bytes needed for the encoded frame, including the length prefix.
+    pub(super) fn encoded_len(&self) -> usize {
+        let string = |s: &str| 2 + s.floor_char_boundary(usize::from(u16::MAX));
+        4 + 1
+            + match self {
+                Self::Sub { subject, .. } => 8 + string(subject),
+                Self::Pub { subject, payload } => string(subject) + payload.len(),
+                Self::Req {
+                    subject, payload, ..
+                } => 16 + string(subject) + payload.len(),
+                Self::Msg {
+                    subject,
+                    reply,
+                    payload,
+                    ..
+                } => {
+                    8 + string(subject)
+                        + string(reply.as_deref().unwrap_or_default())
+                        + payload.len()
+                }
+                Self::Reply { payload, .. } => 8 + payload.len(),
+                Self::Fail { message, .. } => 8 + 1 + string(message),
+            }
+    }
+
     /// The frame, with its length in front.
     pub(super) fn encode(&self) -> Vec<u8> {
-        let mut out = vec![0; 4];
+        let mut out = Vec::with_capacity(self.encoded_len());
+        out.extend_from_slice(&[0; 4]);
         let payload = match self {
             Self::Sub { sid, subject } => {
                 out.push(SUB);
@@ -130,6 +157,7 @@ impl Frame {
         if let Some(payload) = payload {
             out.extend_from_slice(payload);
         }
+        debug_assert_eq!(out.len(), self.encoded_len());
         let len = u32::try_from(out.len() - 4).unwrap_or(u32::MAX);
         out[..4].copy_from_slice(&len.to_be_bytes());
         out
@@ -247,6 +275,14 @@ pub(super) async fn read_frame(
     reader: &mut (impl AsyncRead + Unpin),
     limit: usize,
 ) -> io::Result<Option<Frame>> {
+    read_bounded(reader, limit, &Budget::default()).await
+}
+
+pub(super) async fn read_bounded(
+    reader: &mut (impl AsyncRead + Unpin),
+    limit: usize,
+    budget: &Budget,
+) -> io::Result<Option<Frame>> {
     let len = match reader.read_u32().await {
         Ok(len) => len as usize,
         Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
@@ -257,21 +293,23 @@ pub(super) async fn read_frame(
             "a frame of {len} bytes, more than the {limit} allowed"
         )));
     }
+    let space = budget.reserve(len)?;
     let mut body = vec![0; len];
     reader.read_exact(&mut body).await?;
-    Frame::decode(Bytes::from(body)).map(Some)
+    Frame::decode(space.attach(body)).map(Some)
 }
 
 /// Writes encoded frames as they come, until there are no more.
 pub(super) async fn write_frames(
     writer: impl AsyncWrite + Unpin,
-    mut frames: mpsc::Receiver<Vec<u8>>,
+    mut frames: mpsc::Receiver<impl AsRef<[u8]>>,
 ) -> io::Result<()> {
     let mut writer = BufWriter::new(writer);
     while let Some(frame) = frames.recv().await {
-        writer.write_all(&frame).await?;
+        writer.write_all(frame.as_ref()).await?;
+        drop(frame);
         while let Ok(frame) = frames.try_recv() {
-            writer.write_all(&frame).await?;
+            writer.write_all(frame.as_ref()).await?;
         }
         writer.flush().await?;
     }

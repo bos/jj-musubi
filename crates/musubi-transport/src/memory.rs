@@ -19,6 +19,7 @@ use crate::Message;
 use crate::Subscription;
 use crate::Transport;
 use crate::TransportError;
+use crate::budget::{Budget, Reservation};
 use crate::check_size;
 use crate::subject_matches;
 
@@ -33,8 +34,31 @@ pub struct Faults {
     pub max_delay: Duration,
 }
 
+#[derive(Clone)]
 struct Subscriber {
+    budget: Budget,
     sender: mpsc::UnboundedSender<Message>,
+}
+
+// A bounded relay must also release the subject in the routing table when its
+// subscription ends, even if nobody ever publishes again.
+pub(super) struct Registration {
+    state: Arc<Mutex<State>>,
+    subject: String,
+    sender: mpsc::UnboundedSender<Message>,
+    _space: Reservation,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(subs) = state.subscriptions.get_mut(&self.subject) {
+            subs.retain(|sub| !sub.sender.same_channel(&self.sender));
+            if subs.is_empty() {
+                state.subscriptions.remove(&self.subject);
+            }
+        }
+    }
 }
 
 struct State {
@@ -84,11 +108,12 @@ impl MemoryNetwork {
     pub fn connect(&self) -> MemoryTransport {
         MemoryTransport {
             network: self.clone(),
+            budget: Budget::default(),
             client: self.next_id.fetch_add(1, Ordering::Relaxed),
         }
     }
 
-    fn deliver(&self, message: Message) {
+    fn deliver(&self, message: Message, source: &Budget) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let faults = state.faults;
         // Subscriptions whose subscribers have gone away, as the inbox of a request given up
@@ -97,12 +122,12 @@ impl MemoryNetwork {
             subs.retain(|sub| !sub.sender.is_closed());
             !subs.is_empty()
         });
-        let targets: Vec<mpsc::UnboundedSender<Message>> = state
+        let targets: Vec<Subscriber> = state
             .subscriptions
             .iter()
             .filter(|(pattern, _)| subject_matches(pattern, &message.subject))
             .flat_map(|(_, subs)| subs)
-            .map(|sub| sub.sender.clone())
+            .cloned()
             .collect();
         for target in targets {
             if state.next_ppm() < faults.drop_ppm {
@@ -114,16 +139,35 @@ impl MemoryNetwork {
                 1
             };
             for _ in 0..copies {
+                // Fan-out duplicates the strings and creates a queue entry per subscriber.
+                // A reply originating on the hub also brings a new payload into the relay.
+                let budget = if target.budget.limited() {
+                    &target.budget
+                } else {
+                    source
+                };
+                let len = message.subject.len()
+                    + message.reply.as_ref().map_or(0, String::len)
+                    + if source.limited() {
+                        0
+                    } else {
+                        message.payload.len()
+                    };
+                let Ok(space) = budget.reserve(len) else {
+                    continue;
+                };
+                let mut copy = message.clone();
+                copy.payload = space.attach(copy.payload);
                 if state.next_ppm() < faults.delay_ppm && !faults.max_delay.is_zero() {
                     let delay = faults.max_delay.mul_f64(f64::from(state.next_ppm()) / 1e6);
-                    let (target, message) = (target.clone(), message.clone());
+                    let target = target.sender.clone();
                     tokio::spawn(async move {
                         tokio::time::sleep(delay).await;
                         // A receiver that has gone away just misses the message.
-                        target.send(message).ok();
+                        target.send(copy).ok();
                     });
                 } else {
-                    target.send(message.clone()).ok();
+                    target.sender.send(copy).ok();
                 }
             }
         }
@@ -142,6 +186,7 @@ impl MemoryNetwork {
 /// One client's connection to a [`MemoryNetwork`].
 #[derive(Clone)]
 pub struct MemoryTransport {
+    pub(crate) budget: Budget,
     network: MemoryNetwork,
     client: u64,
 }
@@ -183,12 +228,27 @@ impl Transport for MemoryTransport {
             reply: None,
             deadline: None,
         };
-        self.network.deliver(message);
+        self.network.deliver(message, &self.budget);
         Ok(())
     }
 
     async fn subscribe(&self, subject: &str) -> Result<Subscription, TransportError> {
+        // Tokio allocates a block even for an idle channel (32 messages on 64-bit).
+        // Include both copies of the subject, plus space for the task and registration.
+        let space = self
+            .budget
+            .reserve(32 * size_of::<Message>() + 2 * subject.len() + 1024)
+            .map_err(|_| TransportError::Disconnected)?;
         let (sender, receiver) = mpsc::unbounded_channel();
+        let mut subscription = Subscription::new(receiver);
+        if self.budget.limited() {
+            subscription.registration = Some(Registration {
+                state: self.network.state.clone(),
+                subject: subject.to_owned(),
+                sender: sender.clone(),
+                _space: space,
+            });
+        }
         let mut state = self
             .network
             .state
@@ -196,8 +256,11 @@ impl Transport for MemoryTransport {
             .unwrap_or_else(PoisonError::into_inner);
         let subs = state.subscriptions.entry(subject.to_owned()).or_default();
         subs.retain(|sub| !sub.sender.is_closed());
-        subs.push(Subscriber { sender });
-        Ok(Subscription::new(receiver))
+        subs.push(Subscriber {
+            sender,
+            budget: self.budget.clone(),
+        });
+        Ok(subscription)
     }
 
     async fn request(
@@ -225,14 +288,16 @@ impl Transport for MemoryTransport {
             // whose requester still waits.
             deadline: std::time::Instant::now().checked_add(timeout),
         };
-        self.network.deliver(message);
+        self.network.deliver(message, &self.budget);
         let reply = tokio::time::timeout(timeout, replies.next()).await;
-        self.network
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .subscriptions
-            .remove(&inbox);
+        if replies.registration.is_none() {
+            self.network
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .subscriptions
+                .remove(&inbox);
+        }
         match reply {
             Ok(Some(message)) => Ok(message.payload),
             Ok(None) => Err(TransportError::Disconnected),

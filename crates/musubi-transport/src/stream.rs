@@ -58,6 +58,7 @@ pub use self::greeting::GREETING;
 pub use self::greeting::MAX_BEFORE_GREETING;
 pub use self::greeting::PLAUSIBLE_PAYLOADS;
 pub use self::greeting::await_greeting;
+pub use self::server::BoundedRelay;
 pub use self::server::serve;
 
 #[cfg(any(fuzzing, test))]

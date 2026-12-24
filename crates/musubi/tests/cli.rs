@@ -548,7 +548,9 @@ fn tls_setup_enrolls_once_and_reconnects_without_the_invitation() {
     let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = reservation.local_addr().unwrap();
     let endpoint = format!("musubi://{address}");
-    let dir = env.root().join("hub");
+    // The transcript expects a ready-to-run invitation command. Expand Windows short
+    // names like RUNNER~1, whose tilde makes musubi fall back to a directory placeholder.
+    let dir = dunce::canonicalize(env.root()).unwrap().join("hub");
     let hub_command = || {
         let mut command = alpha.program(musubi());
         command.args(["hub", "--dir", dir.to_str().unwrap()]);

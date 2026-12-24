@@ -1224,7 +1224,7 @@ async fn prepare_at(hub: &str, key: &str, label: &str, path: &Path) -> anyhow::R
     };
     existing()?;
     #[cfg(windows)]
-    let mut tmp = windows::private_tempfile(dir)?;
+    let (_staging, mut tmp) = windows::private_tempfile(dir)?;
     #[cfg(not(windows))]
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
 
@@ -1233,7 +1233,6 @@ async fn prepare_at(hub: &str, key: &str, label: &str, path: &Path) -> anyhow::R
     let _lock = crate::lock::lock(&path.with_extension("lock"))?;
     if existing()?.as_ref() != Some(&bytes) {
         tmp.write_all(&bytes)?;
-        // Close the exclusive Windows handle before renaming.
         tmp.into_temp_path()
             .persist(path)
             .with_context(|| format!("writing {path:?}"))?;
@@ -1746,6 +1745,18 @@ mod tests {
         assert_eq!(err.to_string(), "TLS enrollment timed out");
         assert_eq!(hub.invitations()?, vec![(id, true)]);
         assert!(hub.clients()?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invalid_invitation_leaves_no_staged_credentials() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("client.json");
+        let err = prepare_at("musubi://127.0.0.1:123", "invalid", "alpha", &path)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("48-word invitation"), "{err}");
+        assert_eq!(fs::read_dir(dir.path())?.count(), 0);
         Ok(())
     }
 

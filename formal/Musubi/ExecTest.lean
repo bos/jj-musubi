@@ -5,7 +5,7 @@ actions, the hub going back, and a hive made again. `test/smoke.jsonl` replays t
 through the oracle.
 -/
 import Musubi.Async
-import Musubi.Driver
+import Musubi.Worker
 
 namespace Musubi.Exec.Test
 
@@ -108,13 +108,57 @@ private def sent (i : Nat) : EState :=
 
 private def call (i : Nat) : Action :=
   if i < 7 then sends[i+1]?.getD (.hubFetch 0 1 [])
-  else if i % 2 = 0 then .fetchAll 0 1 [] else .hubFetch 0 1 []
+  else if i % 2 = 1 then .fetchAll 0 1 [] else .hubFetch 0 1 []
 
 -- The safety model allows a push missing an operation. The first policy decision
 -- must instead upload the delta. Idle is impossible here too.
 #guard Async.first (sent 2) 0 (some (.pushAll 0 [1] [] root 1))
 #guard !Async.first (sent 2) 0 (some (.pushAll 0 [] [] root 1))
 #guard !Async.first (sent 2) 0 none
+
+-- A trigger and a successful sync alternate. The first sync pushes. After
+-- its acknowledgement, each remaining sync is just a fetch and its answer.
+private def worker (i : Nat) : Async.Worker.Observation :=
+  if i % 2 = 0 then ⟨.wait, .trigger, .sync, .none⟩ else ⟨.sync, .success, .wait, .fetch⟩
+
+private def position (i : Nat) := if i = 1 then 0 else i+2
+
+private theorem service : Async.Serviced 1 sent call := by
+  refine Async.Worker.serviced (rows := fun _ => worker) (pos := fun _ => position)
+    ?_ ?_ ?_ ?_
+  · intro _ _
+    constructor
+    · intro i
+      unfold worker
+      split <;> rfl
+    · intro i
+      unfold worker
+      split <;> split <;> first | rfl | omega
+    · intro k
+      exact ⟨k, Nat.le_refl _, by unfold worker; split <;> simp⟩
+  · intro _ _
+    exact ⟨0, fun i _ => by unfold worker; split <;> simp⟩
+  · intro _ _ i j lt sentI sentJ
+    have odd : i % 2 ≠ 0 := by intro h; simp [worker, h] at sentI
+    unfold position
+    split <;> split <;> omega
+  · intro n hn i ok _
+    have : n = 0 := by omega
+    subst n
+    have odd : i % 2 ≠ 0 := by intro h; simp [worker, h] at ok
+    by_cases start : i = 1
+    · subst i
+      exact ⟨1, 2, root, [], by decide, by decide, rfl, rfl,
+        of_decide_eq_true rfl, .inr ⟨rfl, 3, by decide, .accept, rfl⟩⟩
+    by_cases second : i = 3
+    · subst i
+      exact ⟨6, 7, 1, [], by decide, by decide, rfl, rfl, of_decide_eq_true rfl, .inl rfl⟩
+    obtain ⟨k, rfl⟩ : ∃ k, i = k + 5 := ⟨i - 5, by omega⟩
+    refine ⟨k+8, k+9, 1, [], ?_, by omega, ?_, ?_, of_decide_eq_true rfl, .inl rfl⟩
+    · simp [position, start]
+    all_goals
+      simp only [position, ite_eq_right start, call]
+      split <;> first | omega | (split <;> first | rfl | omega)
 
 set_option maxRecDepth 4096 in
 theorem fair_push :
@@ -136,18 +180,6 @@ theorem fair_push :
       · omega
       split <;> rfl
     · rintro (_ | _ | _ | _ | _ | _ | _ | i) <;> rfl
-  have service : Async.Serviced 1 sent call := by
-    intro n hn k
-    have : n = 0 := by omega
-    subst n
-    by_cases start : k = 0
-    · -- Match the actual push and its acceptance on the first poll.
-      exact ⟨0, 1, 2, root, [], by omega, by decide, by decide, rfl, rfl,
-        of_decide_eq_true rfl, .inr ⟨rfl, 3, by decide, .accept, rfl⟩⟩
-    -- Later polls find the node caught up.
-    refine ⟨2*k+8, 2*k+9, 2*k+10, 1, [], by omega, by omega, by omega,
-      ?_, ?_, of_decide_eq_true rfl, .inl rfl⟩
-    all_goals unfold call; split <;> first | omega | (split <;> first | rfl | omega)
   exact ⟨run, service.fair run steps, rfl⟩
 
 -- One node, two acceptances after edits stop. The first push is still in flight

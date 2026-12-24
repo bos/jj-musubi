@@ -42,8 +42,9 @@ while [checking or replacing TLS state](docs/guides/manage.md#replace-or-move-a-
 
 The listener limits simultaneous handshakes, anonymous enrollments and authenticated sessions
 separately. Authentication and enrollment share one ten-second deadline. If the hub cannot
-read valid authorization, it closes TLS sessions and pauses admission until the file recovers.
-Local socket and ssh service continue. There is no plaintext network mode.
+read valid authorization, it requests cancellation of TLS sessions and pauses new accepts
+until the file recovers. Local socket and ssh service continue. There is no plaintext network
+mode.
 
 TLS sync connections share a 256 MiB allowance for relay buffers, including queued messages
 and an allowance for metadata. A connection that runs out of space closes. This limit excludes

@@ -16,6 +16,7 @@ results and state with the oracle. This document owns that correspondence and it
 | `Expected.lean`: conflicted-ref history | `node/git.rs::expected` | `expected_history_conforms_to_model`, through the oracle | [Expected values from history](#expected-values-from-history) |
 | `Chunks.lean`: chunked blobs | `BlobStore::receive`, and `RemoteHub`'s `upload` and `download` | `receive_follows_the_prefix_model` and `transfers_follow_the_attempt_model`, through the oracle | [Chunked blobs](#chunked-blobs) |
 | `Authorization.lean` | `tls.rs` and `ssh.rs` | `tls::conformance` and `ssh_authorization_conforms` through the oracle | [Hub authorization](#hub-authorization) |
+| `Worker.lean` | `daemon::worker::Session` | `worker::service`, through the oracle | [Liveness](#liveness) |
 | `FirstSync.lean`: stopping a first sync | `daemon::worker::FirstSync` | `first_sync_conforms`, through the oracle | [Stopping a first sync](#stopping-a-first-sync) |
 | `Copies.lean`: which local repository is a joined copy | `copy::standing`, `refine` and `check` | `copy::conformance::decisions_conformance`, through the oracle | [Copies](#copies) |
 | `Publication.lean`, `PublicationDelta.lean`: per-commit snapshot budgets, scoped approval and selected cleanup | `node/publication` and the pre-upload gate | `node::publication::tests` through the oracle, and `musubi-sync` publication fixtures | [Snapshot publication](#snapshot-publication) |
@@ -327,6 +328,26 @@ their pushes in reverse order and withholds both answers before recovery.
 `Serviced.fair` connects repeated service to the state observations in `Run.converges`.
 Neither a finite test nor that implication establishes eventual polling or delivery.
 
+`daemon::worker::service::lost_push_replies_and_silent_watches_do_not_stop_polling` opens
+a registered copy on a paused Tokio clock. A real hub on an in-memory transport handles
+the join push and its resends. The test drops all those replies. The worker backs off,
+polls again, catches up on a missed tick and polls on time after a spurious move with
+otherwise silent watches. A queue of callers fills one batch and spills into the next.
+Every caller learns sequence 1, the only advance the hub made.
+
+The test drives the same `Session::next_trigger` and `Session::sync_attempt` as
+`serve_async`. It observes the returned `Flow`, status and first decoded sync request.
+The stateless `worker` query takes `steps` in order. Each step gives `before` and `after`
+(`wait` or `sync`), `event` (`trigger`, `spurious`, `retry`, `blocked` or `success`) and
+`first` (`none`, `fetch` or `other`). The reply's `valid` checks continuity from `wait`
+and the [worker model](../../formal/Musubi/Worker.lean)'s transitions. The harness
+supplies the dispatch order and wakeups, so checking continuity tests the harness.
+The returned phase and first request come from the worker. This fixture sends direct fetches.
+It would classify an indirect request carrying an oversized fetch as `other`. The test omits
+the outer loop, connection setup, session restarts, offline and policy-blocked attempts.
+Progress assumes continued dispatch, no permanent starvation by spurious moves, eventual
+recovery and [service by the driver](../../formal/README.md#asynchronous-progress-and-work).
+
 The proof in [Async.lean](../../formal/README.md#asynchronous-progress-and-work) also
 bounds hub advances. After each exchange, `World::check_measure` requires the hub sequence
 number plus the first component of `rmeasure` to stay level or fall. A falling measure
@@ -447,6 +468,7 @@ production boundary, rather than by changing a protocol fake:
 | Skip rechecking the invitation before authorization | `enrollment_conforms` after withdrawal between signing and commit |
 | Subscribe only after reading the authorization cache | `revocation_during_admission_wakes_the_new_stream` |
 | Update the TLS cache without waking sessions | `revocation_conforms` |
+| Detach the relay's request task so it keeps waiting after revocation | `revocation_closes_existing_stream_and_refuses_reconnect` |
 | Omit `restrict` from the installed ssh key | `ssh_authorization_conforms` |
 | Resubscribe after the last listener has gone away | `attach_resubscribes_a_full_table` |
 | Answer an incomplete push with a stale-head rejection or walk closure twice | `push_storage_retries` in [Kani](bounded-verification.md#mutation-evidence-and-cost) |
@@ -520,8 +542,10 @@ On a failed reload the listener stops accepting connections and requests cancell
 existing tasks. A task already running can continue until it yields. Only completed
 cancellation maps to `close`. The model gives no guarantee about the interval before that.
 The CLI restart test checks bad files separately. The socket test
-`revocation_closes_existing_stream_and_refuses_reconnect` checks actual disconnection.
-Neither establishes a scheduling guarantee.
+`revocation_closes_existing_stream_and_refuses_reconnect` revokes a client after its request
+reaches the hub. It withholds the reply until the caller sees disconnection and the relay
+drops its reply subscription. The hub can still process the delivered request. Neither test
+establishes a scheduling guarantee.
 
 **SSH keys** (`ssh`). On Unix, [`ssh_authorization_conforms`](../../crates/musubi/src/ssh.rs)
 compares the requested command and the file after each group of shell actions. It runs

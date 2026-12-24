@@ -89,8 +89,8 @@ The [proofs](../formal/README.md) cover separate models. The
 [conformance tests](internals/conformance.md) compare generated executions of the Rust core
 with an executable Lean model, step by step. They sample those executions. They cannot prove
 that every daemon run meets the assumptions about storage, scheduling, replies or jj.
-A [snapshot hold](guides/snapshots.md), continued edits or repeated failures can keep
-machines apart.
+A [snapshot hold](guides/snapshots.md), continued edits, repeated failures or loss of
+access to the hub can keep machines apart.
 
 [Mutation tests](internals/testing.md#testing-the-tests) check whether deliberate defects
 make the checks fail. Fuzzers try malformed messages and imported data. The

@@ -139,7 +139,7 @@
       "id": "converge",
       "area": "protocol",
       "title": "Machines eventually agree",
-      "detail": "After edits and rollbacks stop and obsolete calls drain, convergence requires disciplined actions and recurring service on every machine.",
+      "detail": "After edits and rollbacks stop and obsolete calls drain, disciplined actions and recurring poll and decision service on every machine suffice for convergence.",
       "code": [
         "crates/musubi-core/src/node.rs",
         "crates/musubi-sync/src/driver.rs"
@@ -493,7 +493,7 @@
       "id": "authorization",
       "area": "daemon",
       "title": "Access follows the credential",
-      "detail": "Single-use TLS invitations admit at most one client. TLS sessions eventually close after revocation given reload and service. SSH key removal affects future authentication.",
+      "detail": "Without rollback, a single-use TLS invitation authorizes at most one certificate. Without a new grant, revocation closes the stream after reload and a receiver turn. Removing an SSH key leaves existing sessions open.",
       "code": [
         "crates/musubi/src/tls.rs",
         "crates/musubi/src/ssh.rs"
@@ -2125,6 +2125,9 @@
     ],
     "first": [
       "Driver"
+    ],
+    "worker": [
+      "Worker"
     ],
     "upload": [
       "Liveness"

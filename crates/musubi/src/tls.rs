@@ -2469,16 +2469,38 @@ mod tests {
         let server = Server::start().await?;
         let (_, text) = server.hub.invite(false)?;
         let credentials = remote_credentials(&server.address, &text, "alpha").await?;
-        let mut stream = sync_stream(&server.address, credentials.clone()).await?;
+        let mut inbox = server.network.subscribe("tls.pending").await?;
+        let peer = StreamTransport::connect(Arc::new(TestConnector {
+            address: server.address.clone(),
+            credentials: credentials.clone(),
+        }))
+        .await?;
+        // Revoke after dispatch, with the relay still waiting for the hub's reply.
+        let mut call = peer.request("tls.pending", Bytes::from_static(b"work"), DEADLINE);
+        let message = tokio::select! {
+            result = &mut call => anyhow::bail!("request ended before revocation: {result:?}"),
+            message = inbox.next() => message.context("missing request")?,
+        };
+        let reply = message.reply.context("missing reply subject")?;
+        let gone = server.network.unsubscribed(&reply);
+        tokio::pin!(gone);
+        assert!(futures::poll!(&mut gone).is_pending());
+
         // A separate CLI process has its own Hub handle, not the serving instance's watcher.
         let manager = Hub::open(server.dir.path())?;
         manager.revoke_client(&hash(&credentials.certificate))?;
-        let mut byte = [0; 1];
-        let result = timeout(Duration::from_secs(2), stream.read(&mut byte)).await?;
-        assert!(
-            result.is_err() || result? == 0,
-            "revoked stream stayed open"
-        );
+        let (result, ()) = timeout(Duration::from_secs(3), async { tokio::join!(call, gone) })
+            .await
+            .context("revoked stream or its reply subscription stayed open")?;
+        assert!(matches!(
+            result,
+            Err(musubi_transport::TransportError::Disconnected)
+        ));
+        // The hub can still process the request it received before disconnection.
+        assert_eq!(message.payload, Bytes::from_static(b"work"));
+        server.network.publish(&reply, message.payload).await?;
+        drop(peer);
+
         let config = client_config(credentials.pin.clone(), Some(credentials))?;
         let error = match dial(&server.address, config).await {
             Err(error) => error,

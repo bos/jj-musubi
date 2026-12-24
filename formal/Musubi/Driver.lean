@@ -41,11 +41,15 @@ instance (s t : EState) (n b : Nat) : Decidable (received s t n b) := by
 /-- A send, a matching sample and a later observation with the effects of receipt.
 The node can already be caught up, or take a qualifying action at that observation.
 Earlier decisions need not qualify. A push can be handled later still. -/
-def Serviced (N : Nat) (es : Nat → EState) (act : Nat → Action) : Prop :=
-  ∀ n, n < N → ∀ k, ∃ p i j b H, k ≤ p ∧ p < i ∧ i < j ∧
+def Poll (es : Nat → EState) (act : Nat → Action) (n p : Nat) : Prop :=
+  ∃ i j b H, p < i ∧ i < j ∧
     act p = .fetchAll n b H ∧ act i = .hubFetch n b H ∧ received (es i) (es j) n b ∧
     (first (es j) n none = true ∨
       (first (es j) n (act j) = true ∧ ∃ l, j ≤ l ∧ answered (act j) (act l)))
+
+/-- Each node receives service arbitrarily late in the execution. -/
+def Serviced (N : Nat) (es : Nat → EState) (act : Nat → Action) : Prop :=
+  ∀ n, n < N → ∀ k, ∃ p, k ≤ p ∧ Poll es act n p
 
 variable {N n : Nat} {s t u v : EState}
 
@@ -120,7 +124,7 @@ theorem Serviced.fair {es : Nat → EState} {act : Nat → Action}
     Fair N (fun i => abs (es i)) := by
   obtain ⟨m, stable⟩ := run.stable
   intro n hn k
-  obtain ⟨p, i, j, b, H, hp, hi, hj, _, _, ⟨known, base, ops, objs⟩, choice⟩ :=
+  obtain ⟨p, hp, i, j, b, H, hi, hj, _, _, ⟨known, base, ops, objs⟩, choice⟩ :=
     service n hn (max k m)
   have lt := parOK_parLt (req_ok (steps i)).1
   have turn : ∃ l, j ≤ l ∧ Turn n (abs (es j)) (abs (es l)) (abs (es (l+1))) := by
@@ -141,11 +145,13 @@ theorem Serviced.fair {es : Nat → EState} {act : Nat → Action}
     fun x hx => ops x ((mem_sinceOpsL lt).2 hx),
     fun o ho => objs o ((mem_sinceObjsL lt).2 ho), done⟩
 
-/-- A silent trace can already be converged. It cannot witness poll service. -/
+/-- One copy that stops polling defeats service, even after a prefix of successful polls.
+The copies may already agree. -/
 theorem no_service_without_polls {es : Nat → EState} {act : Nat → Action}
-    (hn : n < N) (silent : ∀ i b H, act i ≠ .fetchAll n b H) : ¬ Serviced N es act := by
+    (hn : n < N) (k : Nat) (silent : ∀ i ≥ k, ∀ b H, act i ≠ .fetchAll n b H) :
+    ¬ Serviced N es act := by
   intro service
-  obtain ⟨p, _, _, b, H, _, _, _, send, _⟩ := service n hn 0
-  exact silent p b H send
+  obtain ⟨p, late, _, _, b, H, _, _, send, _⟩ := service n hn k
+  exact silent p late b H send
 
 end Musubi.Async

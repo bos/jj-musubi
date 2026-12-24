@@ -75,6 +75,13 @@ impl Hubs {
         }
     }
 
+    /// Let a real worker session use the in-memory hub in a test.
+    #[cfg(test)]
+    pub(super) fn remember(&self, hub: &str, connection: &Arc<Connection>) {
+        let mut hubs = self.hubs.lock().unwrap_or_else(PoisonError::into_inner);
+        hubs.entry(hub.to_owned()).or_default().connection = Arc::downgrade(connection);
+    }
+
     /// Opens a connection of a copy's own to `hub`, for a large transfer, unless the daemon
     /// is to reach each hub over one. It runs on the copy's runtime, which the transfer
     /// keeps busy, and ends with the transfer.

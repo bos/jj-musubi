@@ -11,6 +11,7 @@ import Musubi.Publication
 import Musubi.ParentsBefore
 import Musubi.Async
 import Musubi.Driver
+import Musubi.Worker
 import Musubi.PresenceExec
 import Musubi.Copies
 import Musubi.FirstSync
@@ -782,6 +783,31 @@ def firstSyncReply (_ : Json) : Except String Json := do
     ("next", toJson (events.map fun e => name (FirstSync.step s e)))]
   return Json.mkObj [("ok", toJson true), ("stages", toJson (stages.map row))]
 
+open Async.Worker in
+private def decodeObservation (j : Json) : Except String Observation := do
+  let phase (key : String) : Except String Phase := do
+    match ← j.getObjValAs? String key with
+    | "wait" => return .wait
+    | "sync" => return .sync
+    | name => throw s!"unknown worker phase {name}"
+  let event : Event ← match ← j.getObjValAs? String "event" with
+    | "trigger" => pure .trigger
+    | "spurious" => pure .spurious
+    | "retry" => pure .retry
+    | "blocked" => pure .blocked
+    | "success" => pure .success
+    | name => throw s!"unknown worker event {name}"
+  let request : Request ← match ← j.getObjValAs? String "first" with
+    | "none" => pure .none
+    | "fetch" => pure .fetch
+    | "other" => pure .other
+    | name => throw s!"unknown worker request {name}"
+  return ⟨← phase "before", event, ← phase "after", request⟩
+
+def workerReply (j : Json) : Except String Json := do
+  let rows ← (← j.getObjValAs? (Array Json) "steps").toList.mapM decodeObservation
+  return Json.mkObj [("ok", toJson true), ("valid", toJson (Async.Worker.check .wait rows))]
+
 /-- The oracle's session: the node count and current state, once `reset`. -/
 abbrev Session := Option (Nat × EState)
 
@@ -791,7 +817,7 @@ def badRequestOps : List (String × (Json → Except String Json)) :=
   [("publication", publicationReply), ("finishRecords", finishRecordsReply),
     ("chunks", chunksReply), ("refresh", refreshReply),
     ("attempts", attemptsReply), ("names", namesReply), ("copies", copiesReply),
-    ("copy-detach", copyDetachReply), ("firstSync", firstSyncReply),
+    ("copy-detach", copyDetachReply), ("firstSync", firstSyncReply), ("worker", workerReply),
     ("authorization", Authorization.Json.reply),
     ("expected", expectedReply), ("refs", refsReply), ("opHeads", OpHeads.Json.reply),
     ("realization", Realize.Json.reply)]

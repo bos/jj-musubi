@@ -4,7 +4,7 @@
 
 use super::*;
 
-fn connection(network: &MemoryNetwork, dir: &Path) -> Connection {
+pub(crate) fn connection(network: &MemoryNetwork, dir: &Path) -> Connection {
     Connection {
         transport: Arc::new(network.connect()),
         place: Place::Local(dir.to_owned()),

@@ -236,8 +236,8 @@ Safety. These hold in every reachable state:
   different merges.
 
 **Liveness.** After the last rollback, user action and maintenance edit, the atomic
-policy converges. The asynchronous proof requires consistent learning, realization and
-pushes, plus recurring service of polls and decisions on every node. Under these
+policy converges. For the asynchronous driver, consistent learning, realization and
+pushes plus recurring service of polls and decisions on every node suffice. Under these
 [conditions](../../formal/README.md#asynchronous-progress-and-work) every node eventually
 keeps `heads = {hub.head}` and knows the current head. With `N` nodes the hub accepts at
 most `N` new heads in this suffix, even without the service assumption.

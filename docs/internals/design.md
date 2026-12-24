@@ -1158,18 +1158,21 @@ returns an error so the caller needn't wait for a timeout.
 
 A [TLS invitation](../guides/setup.md#connect-over-tls) pins the hub certificate and supplies
 a secret for enrolling a client key. Only enrollment accepts a connection without a client
-certificate. Sync requires a certificate signed by this hub and listed in its authorization
-file. The listener reloads that file before each handshake, on file notifications and once
-a second with active sessions. Revocation closes matching sessions. A failed read closes all
-TLS sessions until authorization can be read again. TCP keepalives detect dead idle peers.
+certificate. Sync requires a certificate signed by this hub and present in the listener's
+authorization cache. The listener reloads the file before each handshake, on file notifications
+and once a second with active sessions. A handshake in progress can pass its final check
+before a removal reaches the cache. After reload, matching streams close when they recheck
+access. A failed reload suspends new accepts and requests cancellation of existing sessions.
+TCP keepalives detect dead idle peers.
 
 Enrollment changes no hive state. After authentication, both endpoints use the same
 stream framing, greeting and sync messages as ssh. A break during a frame discards that
-frame. A break after a push can lose the reply even when the hub accepted the push. Both
-cases fit [the network model](protocol.md#network-and-failures). The
-[convergence theorem](../../formal/README.md#asynchronous-progress-and-work) still needs
-successful polls and decisions after edits and rollbacks stop. It cannot establish that
-a machine reconnects, or that a revoked machine makes progress.
+frame. A request already queued at the hub can take effect after the stream closes.
+A break after a push can lose the reply even when the hub accepted the push. These cases
+fit [the network model](protocol.md#network-and-failures). The
+[driver argument for convergence](../../formal/README.md#asynchronous-progress-and-work)
+assumes recurring polls and decisions on every copy. It cannot establish that a machine
+reconnects or that a revoked machine makes progress.
 
 The TLS tests check negotiation, enrollment and reconnects against real peers. Single-use
 enrollment relies on the hub's file lock. Two clients may both pass the initial check and

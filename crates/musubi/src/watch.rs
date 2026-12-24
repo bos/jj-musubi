@@ -74,6 +74,18 @@ impl Watcher {
         })
     }
 
+    /// One queued notification without a race against native filesystem events.
+    #[cfg(test)]
+    pub(crate) fn ready() -> Self {
+        let (sender, events) = mpsc::channel(1);
+        sender.try_send(()).expect("empty channel");
+        Self {
+            _watcher: notify::recommended_watcher(|_: notify::Result<notify::Event>| {})
+                .expect("create test watcher"),
+            events,
+        }
+    }
+
     /// Waits for one or more changes.
     pub async fn changed(&mut self) {
         if self.events.recv().await.is_none() {

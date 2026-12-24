@@ -159,6 +159,34 @@ fn join_locally(located: &Located, accepted: &Joined, fresh: bool) -> anyhow::Re
     )
 }
 
+/// Register a joined copy in a test process with its own jj and musubi state.
+pub(crate) fn join_first(located: &Located) -> Joined {
+    let settings = settings::load(&located.workspace_root, &located.repo_path).unwrap();
+    let initial = join::joining_machine(located, Some("laptop"), &settings, None).unwrap();
+    let backend = located
+        .open_as(&settings, initial)
+        .unwrap()
+        .join_summary()
+        .unwrap()
+        .backend;
+    let accepted = Joined {
+        hive: HiveInfo {
+            id: hive(0).into(),
+            name: "app".to_owned(),
+            backend,
+            clone_config: Default::default(),
+            urls: vec![],
+            machines: vec![],
+            qualified: Default::default(),
+        },
+        created: false,
+        reason: String::new(),
+        present: vec![],
+    };
+    join_locally(located, &accepted, false).unwrap();
+    accepted
+}
+
 #[test]
 #[ignore = "run in an isolated jj and musubi environment by the conformance test"]
 fn detachment_process() {
@@ -200,29 +228,7 @@ fn detachment_process() {
         return;
     }
 
-    let settings = settings::load(&located.workspace_root, &located.repo_path).unwrap();
-    let initial = join::joining_machine(&located, Some("laptop"), &settings, None).unwrap();
-    let backend = located
-        .open_as(&settings, initial)
-        .unwrap()
-        .join_summary()
-        .unwrap()
-        .backend;
-    let accepted = Joined {
-        hive: HiveInfo {
-            id: hive(0).into(),
-            name: "app".to_owned(),
-            backend,
-            clone_config: Default::default(),
-            urls: vec![],
-            machines: vec![],
-            qualified: Default::default(),
-        },
-        created: false,
-        reason: String::new(),
-        present: vec![],
-    };
-    join_locally(&located, &accepted, false).unwrap();
+    let accepted = join_first(&located);
     let before = Found::read(&located.repo_path).unwrap();
     let old = UserState::load()
         .unwrap()

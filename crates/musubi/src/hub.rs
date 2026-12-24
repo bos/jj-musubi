@@ -1357,4 +1357,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod request_tests;
+pub(crate) mod request_tests;

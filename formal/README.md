@@ -123,6 +123,7 @@ adapters meet those conditions.
 | `Musubi/PreserveSync.lean` | `Base` and `Core` are preserved by replacing one node (`Base.setNode`, `Core.setNode`); `Inv` is preserved by every sync, hub and crash step; `inv_reachable`. |
 | `Musubi/Safety.lean` | The safety properties and no feedback. |
 | `Musubi/Liveness.lean` | The policy model `PStep`, its simulation in the asynchronous model, the measure, progress, termination and convergence. |
+| `Musubi/Worker.lean` | When daemon dispatch leads to repeated polls, and what the driver must supply. |
 | `Musubi/Driver.lean` | Poll service on executable actions and its link to asynchronous progress. |
 | `Musubi/Async.lean` | Stabilization, a bound on hub advances, and conditional convergence for asynchronous runs. |
 | `Musubi/Merged.lean` | The merged `Push` and `Fetch` exchanges reach states that agree with policy steps on everything the measure and convergence read, with a hub that may have gone back too. |
@@ -320,6 +321,23 @@ choosing idle observations, even if no node sends another message. Use `Serviced
   acknowledgement lost. The theorem permits intervening choices. The Rust harness checks
   the very first decision, including idle.
 
+[Worker.lean](Musubi/Worker.lean) splits the scheduling question from the work done by
+one poll. It models a live, enrolled worker taking an infinite sequence of completed
+steps in one session. After finitely many session restarts, use the last session.
+Continued restarts are outside this argument. Assume spurious move notifications cannot
+win every remaining wait. Then the worker attempts sync arbitrarily late
+(`Live.attempts`), even if it stays offline.
+Without that assumption, an endless series of spurious moves passes every local
+transition check. If retries and local policy holds eventually cease, attempts keep
+starting with a fetch and succeeding (`Live.polls`). For recurring failures or session
+restarts, establish `Serviced` separately.
+
+`Worker.serviced` turns those polls into `Serviced` given two links to the protocol
+trace. Fetches appear in order, and each successful attempt supplies the observations
+of one `Poll` as described above. Checking a finite dispatch trace exercises the worker.
+It cannot establish that Tokio will run it or that every successful attempt supplies
+the protocol observations.
+
 `Serviced.fair` derives `Fair` for such an executable run, using stabilization to rule out
 a graph change between a push and its handling in the eventual suffix. A trace without polls
 cannot satisfy `Serviced`. Requests match by contents. The receipt condition checks the
@@ -329,7 +347,8 @@ effects of delivery, so already available data needs no new receipt event.
 would require a gap the poll already filled. A push cannot be incomplete because the upload
 fills the delta from the unchanged head. So each node has the hub's head and knows its
 sequence, forever after some point. `Exec.Test.fair_push` constructs an infinite executable
-run satisfying both conditions, including an acceptance and a later acknowledgement.
+run satisfying both conditions. It applies `Worker.serviced` to alternating triggers and
+successful syncs. The first sync includes an acceptance and a later acknowledgement.
 A counterexample next to it gives one node two acceptances after its last edit by letting
 an old push arrive late. The first acceptance fails `Async.follows`, the executable check
 proved sufficient for `Discipline`. No theorem establishes fairness of a daemon or transport.
@@ -583,13 +602,22 @@ defines work and forgets). For any operation graph:
 ### Hub authorization
 
 [`Authorization.lean`](Musubi/Authorization.lean) follows one invitation, one credential and
-one session at a time. Any number of requests can be in flight. The question is whether an
-authenticated peer can start or keep a sync stream. Once admitted, every stream uses the
-same sync protocol. The convergence theorem still needs successful polls and decisions.
+one stream at a time. Any number of requests can be in flight. The question is whether an
+authenticated peer can start or keep a sync stream. Admission alone gives no assurance
+that the peer follows the modeled protocol.
 
-* **Who could get in?** `single_use` bounds the number of issuances over the entire history,
-  including certificates later revoked and replies lost. `spent` rules out any issuance after
-  withdrawal or consumption, even for a contender that already has a signature inside the hub.
+A daemon worker can outlive a TLS stream, and several workers can share one stream.
+An authorization `service` turn checks for a change in access. It supplies no protocol
+poll. If a copy loses its only route to the hub, its worker can keep retrying forever
+without sending a request (the `offline` example in [Worker.lean](Musubi/Worker.lean)).
+If any modeled copy stops polling, `no_service_without_polls` rules out the
+[driver's `Serviced` assumption](#asynchronous-progress-and-work) however many polls
+succeeded earlier. Copies that already agree can remain in agreement without polling.
+
+* **Who could get in?** Without rollback of the authorization file, `single_use` bounds
+  issuance to one certificate, including one later revoked or whose reply was lost.
+  `spent` rules out any issuance after withdrawal or consumption, even for a contender
+  that already has a signature inside the hub.
   `tls_origin` connects the two stages to admission. An open TLS stream implies a signed
   request followed by a commit and an issuance for that fingerprint.
 * **When does removal take effect?** Both routes satisfy `needs_grant` and `no_readmission`.

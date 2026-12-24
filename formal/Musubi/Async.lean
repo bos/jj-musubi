@@ -11,7 +11,7 @@ namespace Musubi.Async
 /-! ## Assumptions for the head-change bound (`Run`) and convergence (also `Fair`) -/
 
 /-- Which asynchronous steps the driver takes once old calls have drained. The safety
-model also admits arbitrary clients, unfiltered replies and repeated realizations. -/
+model permits enabled steps in any order, unfiltered replies and repeated realizations. -/
 structure Discipline (N : Nat) (s t : State) : Prop where
   stopped : t.U.next ≠ s.U.next → t.U.isMerge s.U.next = true
   reply : ∀ n, n < N → (t.node n).known ≠ (s.node n).known →

@@ -1160,6 +1160,9 @@ fn report(
 }
 
 #[cfg(test)]
+mod service;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

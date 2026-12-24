@@ -1851,6 +1851,60 @@ mod tests {
         op
     }
 
+    /// A missing delta base can leave both complete operations and an orphaned view.
+    /// Reopening and receiving the full history must still make every view readable.
+    #[test]
+    fn a_missing_delta_base_keeps_only_completed_batches() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = CommitId::from_bytes(&[0; 20]);
+        let sender = CanonicalStore::open(&dir.path().join("sender"), root.clone()).unwrap();
+        let dest = dir.path().join("receiver");
+        let receiver = CanonicalStore::open(&dest, root.clone()).unwrap();
+        let mut parent = sender.root_operation_id().clone();
+        let mut ops = vec![];
+        let mut views = vec![];
+        for n in 1..=4 {
+            let view = sender.write_view(&view_with_heads(n)).unwrap();
+            parent = sender
+                .write_operation(&operation(&parent, view.clone()))
+                .unwrap();
+            ops.push(parent.clone());
+            views.push(view);
+        }
+
+        // Send 1, 2 and 4 as if the receiver already had 3. In unit tests the second
+        // view closes a batch, immediately before the second operation arrives.
+        let path = dir.path().join("bundle");
+        let offered = [ops[0].clone(), ops[1].clone(), ops[3].clone()];
+        sender.export_operations(&offered, &path).unwrap();
+        assert!(matches!(
+            receiver.import_operations(&path),
+            Err(CanonicalError::MissingDeltaBase { view, base })
+                if view == views[3].hex() && base == views[2].hex()
+        ));
+        drop(receiver);
+        let receiver = CanonicalStore::open(&dest, root).unwrap();
+        assert_eq!(
+            receiver.read_operation_view(&ops[0]).unwrap(),
+            view_with_heads(1)
+        );
+        assert!(ops[1..].iter().all(|op| !receiver.has_operation(op)));
+        assert!(receiver.has_view(&views[1]));
+        assert!(!receiver.has_view(&views[3]));
+
+        sender.export_operations(&ops, &path).unwrap();
+        let imported = receiver.import_operations(&path).unwrap();
+        assert_eq!(imported.len(), ops.len());
+        for (i, (id, parents)) in imported.into_iter().enumerate() {
+            assert_eq!(id, ops[i]);
+            assert_eq!(parents.is_some(), i != 0);
+            assert_eq!(
+                receiver.read_operation_view(&id).unwrap(),
+                sender.read_operation_view(&id).unwrap()
+            );
+        }
+    }
+
     /// jj writes a set in hash order, so two stores can hold different bytes for the same
     /// view. A view sent as a delta against it still arrives intact.
     #[test]

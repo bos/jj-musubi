@@ -191,10 +191,17 @@ missing delta base. It checks both the original stale expectation and a peer cla
 current head. Neither changes the head or publishes. The first gets `Rejected` and the second
 `Incomplete`. The test projects the previous history and the offered suffix to one operation
 each and tracks one new commit in the object pack. It checks that commit is stored and no
-offered operation is. Lean examples and [Kani](bounded-verification.md) also exercise a
-nonempty prefix before a missing base. They don't check native batch boundaries.
+offered operation is.
 
-The test's objects have no structure, so the test's hub ignores `closure(base)` and leaves
+A separate native store test, `a_missing_delta_base_keeps_only_completed_batches`, sends
+operations 1, 2 and 4 from a chain. The receiver lacks 3, whose view the delta for 4 needs.
+With the two-view batch size used in unit tests, the store appends the first operation and
+both views before it reads the second operation. After reopening, the test checks the retained
+prefix and retries the whole chain. Every operation must have the sender's view. Lean and
+[Kani](bounded-verification.md#missing-delta-base-and-competing-pushes) abstract away the
+views and vary how many operations survive.
+
+In the core harness objects have no structure, so the fake hub ignores `closure(base)` and leaves
 out exactly what the haves name, as the model's `hubFetch` does; a node's haves there are
 every object it holds.
 

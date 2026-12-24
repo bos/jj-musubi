@@ -291,6 +291,14 @@ impl Identity {
     }
 }
 
+// Still private to the issuer until the locked authorization update succeeds.
+struct SignedEnrollment {
+    request: Enrollment,
+    certificate: Vec<u8>,
+    label: String,
+    deadline: Option<tokio::time::Instant>,
+}
+
 pub struct Hub {
     dir: PathBuf,
     identity: Identity,
@@ -487,12 +495,35 @@ impl Hub {
         request: Enrollment,
         deadline: Option<tokio::time::Instant>,
     ) -> anyhow::Result<Vec<u8>> {
+        self.commit_enrollment(self.sign_enrollment(request, deadline)?)
+    }
+
+    fn sign_enrollment(
+        &self,
+        request: Enrollment,
+        deadline: Option<tokio::time::Instant>,
+    ) -> anyhow::Result<SignedEnrollment> {
         // Refuse an invalid secret before parsing or signing the untrusted CSR. Recheck below
         // while committing, since concurrent requests can pass this first check together.
         enrollment_in_time(deadline)?;
         self.update(|state| valid_invitation(state, &request.id, &request.secret).map(drop))?;
         enrollment_in_time(deadline)?;
         let (certificate, label) = self.identity.issue(&request.csr)?;
+        Ok(SignedEnrollment {
+            request,
+            certificate,
+            label,
+            deadline,
+        })
+    }
+
+    fn commit_enrollment(&self, signed: SignedEnrollment) -> anyhow::Result<Vec<u8>> {
+        let SignedEnrollment {
+            request,
+            certificate,
+            label,
+            deadline,
+        } = signed;
         self.update(|state| {
             enrollment_in_time(deadline)?;
             let single_use = valid_invitation(state, &request.id, &request.secret)?.single_use;
@@ -509,6 +540,28 @@ impl Hub {
         self.authorized
             .read()
             .is_ok_and(|state| state.clients.contains_key(id))
+    }
+
+    fn watch_client(&self, id: &str) -> anyhow::Result<watch::Receiver<u64>> {
+        self.watch_if(|| self.authorized(id))
+    }
+
+    fn watch_if(&self, check: impl FnOnce() -> bool) -> anyhow::Result<watch::Receiver<u64>> {
+        // Subscribe before checking. Otherwise a revocation between the two could leave
+        // the session asleep forever, even with regular reloads of the same file.
+        let changed = self.changed.subscribe();
+        ensure!(check(), "TLS client was revoked");
+        Ok(changed)
+    }
+
+    async fn recheck_client(
+        &self,
+        id: &str,
+        changed: &mut watch::Receiver<u64>,
+    ) -> anyhow::Result<()> {
+        changed.changed().await?;
+        ensure!(self.authorized(id), "TLS client was revoked");
+        Ok(())
     }
 
     fn server_config(self: &Arc<Self>) -> anyhow::Result<rustls::ServerConfig> {
@@ -682,8 +735,7 @@ impl Hub {
                 "TLS connection is not an authenticated sync stream"
             );
             let id = id.context("TLS sync needs an enrolled client certificate")?;
-            let changed = self.changed.subscribe();
-            ensure!(self.authorized(&id), "TLS client was revoked");
+            let changed = self.watch_client(&id)?;
             let permit = authenticated
                 .try_acquire_owned()
                 .context("too many authenticated TLS connections")?;
@@ -701,10 +753,7 @@ impl Hub {
         loop {
             tokio::select! {
                 result = &mut serve => return result.map_err(Into::into),
-                result = changed.changed() => {
-                    result?;
-                    ensure!(self.authorized(&id), "TLS client was revoked");
-                }
+                result = self.recheck_client(&id, &mut changed) => result?,
             }
         }
     }
@@ -1162,6 +1211,9 @@ pub fn fuzz_enrollment(bytes: &[u8]) {
 }
 
 #[cfg(test)]
+mod conformance;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use bytes::Bytes;
@@ -1207,7 +1259,7 @@ mod tests {
         }
     }
 
-    fn enrollment_request(key: &str) -> anyhow::Result<Enrollment> {
+    pub(super) fn enrollment_request(key: &str) -> anyhow::Result<Enrollment> {
         let invitation = decode_key(key)?;
         let private = KeyPair::generate()?;
         let csr = CertificateParams::new(Vec::<String>::new())?.serialize_request(&private)?;
@@ -2130,6 +2182,29 @@ mod tests {
         server.hub.revoke_client(&hash(&a.certificate))?;
         assert!(sync_stream(&server.address, a).await.is_err());
         let _surviving_stream = sync_stream(&server.address, b).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn revocation_during_admission_wakes_the_new_stream() -> anyhow::Result<()> {
+        use futures::FutureExt as _;
+        let dir = musubi_testutil::tempdir();
+        let admin = Hub::open(dir.path())?;
+        let (_, text) = admin.invite(true)?;
+        let id = hash(&admin.enroll(enrollment_request(&text)?)?);
+        let listener = Hub::open(dir.path())?;
+        let mut receiver = listener.watch_if(|| {
+            let authorized = listener.authorized(&id);
+            // Another worker publishes just after this worker reads the cache. Later
+            // reloads see an unchanged file, so this is the only wake the stream gets.
+            admin.revoke_client(&id).unwrap();
+            listener.refresh().unwrap();
+            authorized
+        })?;
+        assert!(receiver.has_changed()?);
+        listener.refresh()?;
+        let check = listener.recheck_client(&id, &mut receiver).now_or_never();
+        assert!(matches!(check, Some(Err(_))));
         Ok(())
     }
 

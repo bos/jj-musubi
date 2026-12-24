@@ -17,6 +17,7 @@ on the next run. *The search* is the generated end-to-end tests below, run with 
 | Formal model | `formal/` (Lean) | Protocol design errors: lost operations, dangling references, duplicate merges, livelock | Proof effort, no runtime |
 | Protocol property tests | `crates/musubi-core/tests` | The Rust state machines departing from the model, or not recovering from storage errors or a buggy hub | Milliseconds per case |
 | Presence conformance | `crates/musubi-jj/tests/it/presence.rs` | Which copies (machines' repositories) a hive shows departing from `formal/Musubi/Presence.lean` ([conformance.md, "Presence"](conformance.md#presence); [design.md, "Copies that go away"](design.md#copies-that-go-away)) | Milliseconds per case |
+| [Authorization conformance](conformance.md#hub-authorization) | `tls/conformance.rs` and `ssh.rs` in the CLI | Racing enrollments, stale admission, lost revocation notifications and overlapping ssh key installs | Under a second locally |
 | Copies conformance | `crates/musubi/src/copy/conformance.rs` | Which repository musubi takes for the copy of a key, and the daemon's check before each sync, departing from `formal/Musubi/Copies.lean` ([conformance.md, "Copies"](conformance.md#copies); [copies.md](copies.md)) | Under a second for all 4212 cases |
 | Detach and rejoin conformance | `crates/musubi/src/copy/conformance/detach.rs` | Process exit after each local membership write, followed by a fresh process reading the files and retrying against `Copies.Detach` ([conformance](conformance.md#detach-and-join-write-boundaries)) | Twelve write boundaries |
 | Chunked blob conformance | `crates/musubi-sync/src/blobs.rs`, `crates/musubi-sync/src/remote.rs` | The blob receiver departing from the prefix receiver of `formal/Musubi/Chunks.lean`, and the senders from its attempts under a deadline ([conformance.md, "Chunked blobs"](conformance.md#chunked-blobs)) | A few milliseconds per case |
@@ -604,8 +605,8 @@ again after the socket is deleted.
 Two CLI tests install real login services, and so run only with `MUSUBI_TEST_LOGIN_SERVICE=1`,
 which CI sets on its throwaway runners and illumos VM: never set it where musubi is installed for
 real. CI's illumos job, in an OmniOS VM, runs only the musubi crate's tests, less those in
-`copy::conformance` and `first_sync_conforms`, which need the Lean oracle, and
-`moved_copies_sync_again`, which fails
+`copy::conformance`, `tls::conformance`, `ssh_authorization_conforms` and `first_sync_conforms`,
+which need the Lean oracle, and `moved_copies_sync_again`, which fails
 there: the daemon doesn't notice a copy moved to another directory (see [copies.md](copies.md)).
 It runs as root, so the tests that use the real SMF never check real pfexec rights, a missing
 authorization, or SMF running musubi as another user; the stand-ins check what musubi does about a

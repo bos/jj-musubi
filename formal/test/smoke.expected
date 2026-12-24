@@ -59,3 +59,6 @@
 {"kept":[0,1,2,3,4],"merge":[2,4,3],"ok":true}
 {"error":"bad request: every parent must be numbered before its operation","ok":false}
 {"error":"bad request: publication history violates Native","ok":false}
+{"ok":true,"rows":[{"issued":[],"signed":[0],"valid":true},{"issued":[],"signed":[1,0],"valid":true},{"issued":[1],"signed":[0],"valid":false},{"issued":[1],"signed":[],"valid":false}]}
+{"ok":true,"rows":[{"cached":false,"listed":false,"open":false,"pending":false},{"cached":false,"listed":true,"open":false,"pending":false},{"cached":true,"listed":true,"open":false,"pending":false},{"cached":true,"listed":true,"open":true,"pending":false},{"cached":true,"listed":false,"open":true,"pending":false},{"cached":false,"listed":false,"open":true,"pending":true},{"cached":false,"listed":false,"open":false,"pending":false}]}
+{"command":"musubi hub connect","ok":true,"rows":[{"file":[],"listed":false},{"file":[],"listed":false},{"file":["restrict,command=\"musubi hub connect\" ssh-ed25519 AAAA"],"listed":true},{"file":["restrict,command=\"musubi hub connect\" ssh-ed25519 AAAA","restrict,command=\"musubi hub connect\" ssh-ed25519 AAAA"],"listed":true},{"file":[],"listed":false}]}

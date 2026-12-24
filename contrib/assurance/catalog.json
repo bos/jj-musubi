@@ -490,6 +490,22 @@
       ]
     },
     {
+      "id": "authorization",
+      "area": "daemon",
+      "title": "Access follows the credential",
+      "detail": "Single-use TLS invitations admit at most one client. TLS sessions eventually close after revocation given reload and service. SSH key removal affects future authentication.",
+      "code": [
+        "crates/musubi/src/tls.rs",
+        "crates/musubi/src/ssh.rs"
+      ],
+      "evidence": [
+        "e82",
+        "e83",
+        "e84",
+        "e85"
+      ]
+    },
+    {
       "id": "firstSync",
       "area": "daemon",
       "title": "First sync cancellation respects the application gate",
@@ -1166,6 +1182,49 @@
       "provenance": "documented"
     },
     {
+      "id": "e82",
+      "claim": "authorization",
+      "mechanism": "conformance",
+      "source": "formal/Musubi/Authorization.lean",
+      "detail": "Proves issuance, admission and revocation properties over arbitrary interleavings under the stated assumptions.",
+      "needs": [],
+      "provenance": "documented",
+      "kind": "proof"
+    },
+    {
+      "id": "e83",
+      "claim": "authorization",
+      "mechanism": "conformance",
+      "source": "crates/musubi/src/tls/conformance.rs#enrollment_conforms",
+      "detail": "Interleaves two signatures, commits and invitation withdrawal on separate hub handles.",
+      "needs": [
+        "lean"
+      ],
+      "provenance": "documented"
+    },
+    {
+      "id": "e84",
+      "claim": "authorization",
+      "mechanism": "conformance",
+      "source": "crates/musubi/src/tls/conformance.rs#revocation_conforms",
+      "detail": "Checks the file, cached authorization, admission and watch notifications against the oracle.",
+      "needs": [
+        "lean"
+      ],
+      "provenance": "documented"
+    },
+    {
+      "id": "e85",
+      "claim": "authorization",
+      "mechanism": "conformance",
+      "source": "crates/musubi/src/ssh.rs#ssh_authorization_conforms",
+      "detail": "Runs the remote install script with overlapping checks and compares restricted entries and command selection.",
+      "needs": [
+        "lean"
+      ],
+      "provenance": "documented"
+    },
+    {
       "id": "e80",
       "claim": "firstSync",
       "mechanism": "conformance",
@@ -1770,6 +1829,22 @@
       "path": "crates/musubi-sync/tests/races/workspaces.rs",
       "symbol": null
     },
+    "formal/Musubi/Authorization.lean": {
+      "path": "formal/Musubi/Authorization.lean",
+      "symbol": null
+    },
+    "crates/musubi/src/tls/conformance.rs#enrollment_conforms": {
+      "path": "crates/musubi/src/tls/conformance.rs",
+      "symbol": "enrollment_conforms"
+    },
+    "crates/musubi/src/tls/conformance.rs#revocation_conforms": {
+      "path": "crates/musubi/src/tls/conformance.rs",
+      "symbol": "revocation_conforms"
+    },
+    "crates/musubi/src/ssh.rs#ssh_authorization_conforms": {
+      "path": "crates/musubi/src/ssh.rs",
+      "symbol": "ssh_authorization_conforms"
+    },
     "formal/Musubi/FirstSync.lean": {
       "path": "formal/Musubi/FirstSync.lean",
       "symbol": null
@@ -1932,6 +2007,8 @@
     "crates/musubi/src/settings.rs": "interface",
     "crates/musubi/src/socket.rs": "transport",
     "crates/musubi/src/ssh.rs": "transport",
+    "crates/musubi/src/tls.rs": "transport",
+    "crates/musubi/src/tls/codec.rs": "transport",
     "crates/musubi/src/status.rs": "interface",
     "crates/musubi/src/top.rs": "interface",
     "crates/musubi/src/ui.rs": "interface",
@@ -2060,6 +2137,9 @@
     ],
     "copies": [
       "Copies"
+    ],
+    "authorization": [
+      "Authorization"
     ],
     "firstSync": [
       "FirstSync"

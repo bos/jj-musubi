@@ -168,25 +168,28 @@ commits changed since, you would get divergent changes to resolve.
 
 To stop using jj-musubi on a machine:
 
-1. Take each of its repos out with `musubi leave`. `musubi list` lists them.
+1. Wait for any `musubi create`, `musubi join` or `musubi clone` to finish. Take each repo
+   out with `musubi leave`. `musubi list` lists them.
 2. Run `musubi daemon uninstall`, which stops the daemon and stops it starting at login (at
    boot on illumos).
-3. If a hub runs on this machine, stop it (`musubi hub uninstall`, if `musubi hub install`
-   runs it), delete its directory, and remove the other machines' lines, those
-   ending in `musubi@<host>`, from `~/.ssh/authorized_keys` here.
-   Move the hub first if other machines still use it: see [Replace or move a
-   hub](#replace-or-move-a-hub).
-4. Delete what jj-musubi kept: `.jj/repo/musubi/` in each of those repos, and its state
+3. On each hub, [revoke this machine's TLS access](setup.md#revoke-access) if it enrolled.
+   For ssh, find `hub_key.pub` in this machine's
+   [state directory](../reference/configuration.md#on-every-machine). On each hub account,
+   remove every line in `~/.ssh/authorized_keys` matching the key type and key data (the first
+   two fields of `hub_key.pub`). Two joins at once can add the same key twice. The
+   `musubi@<host>` comment alone can match another machine. Existing ssh sessions stay open.
+4. If a hub runs on this machine, [move it first](#replace-or-move-a-hub) if other machines
+   still use it. Stop the hub (`musubi hub uninstall` if installed), delete its directory and
+   remove the other machines' restricted entries for that hub from `~/.ssh/authorized_keys`
+   here.
+5. Delete what jj-musubi kept: `.jj/repo/musubi/` in each of those repos, and its state
    directory, `~/.local/state/musubi` unless you set `XDG_STATE_HOME` or `MUSUBI_STATE_DIR`
    (`%APPDATA%\musubi` on Windows). [Files and
    directories](../reference/configuration.md#files-and-directories) lists everything jj-musubi
    writes.
-5. Unset its settings: `jj config list --user musubi` lists them, and
+6. Unset its settings: `jj config list --user musubi` lists them, and
    `jj config unset --user <key>` unsets each. In each of those repos, do the same
    with `--repo`, for `musubi.forget-after`.
-6. On the hub's machine, [revoke this machine's TLS access](setup.md#revoke-access) if it
-   enrolled. For ssh access, remove its line ending in `musubi@<host>` from
-   `~/.ssh/authorized_keys`.
 
 ## Move, copy or restore a repo
 

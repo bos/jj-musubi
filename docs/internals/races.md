@@ -249,6 +249,16 @@ When a test or the search finds a jj bug, report it in three steps:
 | A command's record cannot identify its intentional changes completely | Known limitation: cleanup refuses rather than lose an intentional version. Exact sending approval remains available. This includes some existing-version Git imports and operation restores. | `node::publication::tests::unrecognized_command_records_require_approval_and_cannot_be_pruned`, `node::publication::tests::explicit_fetch_and_import_select_git_history_without_approving_snapshot_contents` |
 | A read-only command automatically imports Git changes or retries a failed export | Automatic writes grant no intent exemption, including rewritten descendants. | `node::publication::tests::automatic_git_import_rebases_do_not_approve_snapshot_contents`, `node::publication::tests::retrying_an_automatic_git_export_does_not_approve_snapshot_contents` |
 
+## Hub access
+
+| Race | Outcome | Test |
+| --- | --- | --- |
+| Two enrollments or an invitation withdrawal between signing and commit | The locked commit rechecks the invitation. Only the first commit can spend it. | `enrollment_conforms` |
+| Client removal during a TLS handshake | A check before the listener sees removal can still succeed. A pending notification then closes the session when serviced. | `revocation_conforms` |
+| Two joins install one ssh key | Both can append it. Wait for writers and remove every matching entry to end access for new authentications. | `ssh_authorization_conforms` |
+
+See [the authorization model and its assumptions](conformance.md#hub-authorization).
+
 ## Protocol-level races
 
 Lost, duplicated, reordered and delayed messages; concurrent pushes, where one wins and the others

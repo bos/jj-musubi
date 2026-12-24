@@ -13,6 +13,7 @@ import Musubi.Async
 import Musubi.PresenceExec
 import Musubi.Copies
 import Musubi.FirstSync
+import Musubi.AuthorizationJson
 import Musubi.Chunks
 import Musubi.Identity
 import Musubi.RefsExec
@@ -770,6 +771,7 @@ def badRequestOps : List (String × (Json → Except String Json)) :=
     ("chunks", chunksReply), ("refresh", refreshReply),
     ("attempts", attemptsReply), ("names", namesReply), ("copies", copiesReply),
     ("copy-detach", copyDetachReply), ("firstSync", firstSyncReply),
+    ("authorization", Authorization.Json.reply),
     ("expected", expectedReply), ("refs", refsReply), ("opHeads", OpHeads.Json.reply),
     ("realization", Realize.Json.reply)]
 

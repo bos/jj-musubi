@@ -3,6 +3,7 @@
 This directory holds machine-checked Lean 4 models of the following. Hive, node, hub and the
 other terms are those of [design.md, "Vocabulary"](../docs/internals/design.md#vocabulary).
 
+- [TLS enrollment and authorization of TLS and ssh streams](#hub-authorization).
 - The sync protocol of [protocol.md](../docs/internals/protocol.md), with its safety and
   liveness properties, and what still holds when the hub goes back to an earlier head.
 - Contracting operations out of a history, as `musubi sync --prune` does (`Musubi/Contract.lean`,
@@ -34,9 +35,9 @@ other terms are those of [design.md, "Vocabulary"](../docs/internals/design.md#v
   [design.md, "Snapshot publication
   budgets"](../docs/internals/design.md#snapshot-publication-budgets)).
 
-The models of chunked transfers, per-machine refs, presence, copies, first syncs, workspace
-names, snapshot publication, moving op heads and realization are separate from the protocol
-model's state.
+The models of authorization, chunked transfers, per-machine refs, presence, copies, first syncs,
+workspace names, snapshot publication, moving op heads and realization are separate from the
+protocol model's state.
 
 No proof is left unfinished (Lean's `sorry`) and the model adds no axioms. Every main theorem
 depends only on Lean's standard `propext`, `Classical.choice` and `Quot.sound`, some on fewer.
@@ -115,6 +116,7 @@ adapters meet those conditions.
 | `Musubi/Presence.lean` | Which copies a hive shows. |
 | `Musubi/PresenceExec.lean` | The presence rule, copies' names, and how long each has held its name, on a finite history, executable, for the oracle. |
 | `Musubi/RefsExec.lean` | `Refs.lean`'s slot functions on targets a test numbers, with jj's merges as a table, for the oracle. |
+| `Musubi/Authorization.lean`, `Musubi/AuthorizationJson.lean` | The authorization models and the oracle's `authorization` request. |
 | `Musubi/FirstSync.lean` | A worker's first sync, its application gate and cancellation. |
 | `Musubi/Copies.lean` | Copy identity, moves, duplicates, and recovery at the durable write boundaries of leave, join and a fresh join. |
 | `Musubi/Names.lean` | The candidate prefixes a machine's workspaces can be shown under, and the first one free. |
@@ -127,7 +129,7 @@ adapters meet those conditions.
 | `Musubi/Realize.lean` | Realization against jj: the operation store, op heads and lock, jj's merge of op heads as laws (`Jj`), your commands, musubi's publication and crashes, the six promises, and `settledE`, what the oracle answers. |
 | `Musubi/RealizeJson.lean` | The oracle's `realization` request. |
 | `Musubi/Axioms.lean` | `#assert_axioms`, which fails unless a theorem uses only the standard axioms, for every main theorem. |
-| `Oracle.lean` | The `oracle` executable: a stdin/stdout loop around `ExecJson.handle`, which also answers measure, upload, presence, copies, first sync, chunks, attempts, names, refs, expected-value, publication, op-head and realization requests. |
+| `Oracle.lean` | The `oracle` executable: a stdin/stdout loop around `ExecJson.handle`, which also answers measure, upload, authorization, presence, copies, first sync, chunks, attempts, names, refs, expected-value, publication, op-head and realization requests. |
 | `test/smoke.jsonl`, `test/smoke.expected`, `test/run_smoke.sh` | The oracle smoke test. |
 
 ## Correspondence with protocol.md
@@ -536,6 +538,43 @@ defines work and forgets). For any operation graph:
 - `umax_merge`, `umax_work`, `umax_forget`, `present_iff_umax`: what musubi keeps of each
   copy, its latest work that no forget saw (`UMax`), follows from an operation's parents'
   alone, and says whether the copy is present.
+
+### Hub authorization
+
+[`Authorization.lean`](Musubi/Authorization.lean) follows one invitation, one credential and
+one session at a time. Any number of requests can be in flight. The question is whether an
+authenticated peer can start or keep a sync stream. Once admitted, every stream uses the
+same sync protocol. The convergence theorem still needs successful polls and decisions.
+
+* **Who could get in?** `single_use` bounds the number of issuances over the entire history,
+  including certificates later revoked and replies lost. `spent` rules out any issuance after
+  withdrawal or consumption, even for a contender that already has a signature inside the hub.
+  `tls_origin` connects the two stages to admission. An open TLS stream implies a signed
+  request followed by a commit and an issuance for that fingerprint.
+* **When does removal take effect?** Both routes satisfy `needs_grant` and `no_readmission`.
+  The latter starts when the authority sees the removal and ends at a new grant. A TLS
+  handshake already in progress can pass the final check between the file replacement and
+  the listener's next reload. `isolation` and `unaffected` distinguish waking another
+  session from revoking it.
+* **What happens to an open stream?** `watched` proves that a stream missing from the TLS
+  cache has a notification pending. After removal with no new grant, `eventually_closed`
+  proves the session eventually stays closed given recurring publications of current state
+  and turns for the receiver. A turn does nothing if no notification is pending.
+  `closed_after_service` needs just one reload after removal and one subsequent turn, even
+  if polling then stops. The example schedule has a live stream at removal and never
+  voluntarily closes it. There is no time bound or guarantee about work already dispatched.
+* **What does ssh installation guarantee?** `ssh_listed` relates the permission to membership
+  of the exact restricted line through overlapping checks and appends. A delayed append can
+  restore a removed entry. With no writers outstanding or new checks, `ssh_removed` proves
+  that removing every copy blocks fresh admission through that entry. Another entry with
+  the same public key can independently authorize it. `ssh_survives` shows why removal
+  gives no termination guarantee for an authenticated connection.
+
+The proofs assume fresh identities, valid authentication, serialized TLS file updates without
+rollback and complete ssh line appends. The
+[conformance tests](../docs/internals/conformance.md#hub-authorization)
+check these models against selected implementation histories. The proofs cover neither the
+cryptography nor the scheduler, filesystem, OpenSSH configuration or Rust implementation.
 
 ### Stopping a first sync (`FirstSync.lean`)
 

@@ -692,16 +692,21 @@ fn ensure_key(key: &Path) -> anyhow::Result<bool> {
 /// Appends the key to `~/.ssh/authorized_keys` on `dest`, unless it is there already. The
 /// script runs in `sh`, whatever the user's shell is there. A file that doesn't end in a
 /// newline, as some tools that provision machines write it, gets one first: appended to its
-/// last line, the key would spoil that line's key as well as its own.
+/// last line, the key would spoil that line's key as well as its own. Two simultaneous
+/// installations can both miss the line and append it. Remove all copies to revoke it.
 const AUTHORIZE: &str = "sh -c 'umask 077; mkdir -p ~/.ssh; read -r line; \
      f=~/.ssh/authorized_keys; grep -qxF \"$line\" \"$f\" 2>/dev/null && exit; \
      [ -s \"$f\" ] && [ -n \"$(tail -c 1 \"$f\")\" ] && echo >> \"$f\"; \
      printf \"%s\\n\" \"$line\" >> \"$f\"'";
 
+fn authorized_entry(public: &str) -> String {
+    format!("restrict,command=\"{REMOTE_COMMAND}\" {}\n", public.trim())
+}
+
 async fn authorize(ui: &Ui, dest: &str, key: &Path) -> anyhow::Result<()> {
     let public = key.with_extension("pub");
     let public = fs::read_to_string(&public).with_context(|| format!("reading {public:?}"))?;
-    let line = format!("restrict,command=\"{REMOTE_COMMAND}\" {}\n", public.trim());
+    let line = authorized_entry(&public);
     writeln!(
         ui.stdout(),
         "Adding it to ~/.ssh/authorized_keys on {dest}, allowed only to run `{REMOTE_COMMAND}`. \
@@ -823,39 +828,106 @@ mod tests {
         );
     }
 
+    fn install_key(home: &Path, musubi: &str, overlap: bool) -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", AUTHORIZE]).env("HOME", home);
+        if overlap {
+            // Run a second installation after the first grep, before the first
+            // append. Restore PATH in the child so only the outer grep does this.
+            let grep = home.join("grep");
+            fs::write(
+                &grep,
+                r#"#!/bin/sh
+PATH="$REAL_PATH"
+grep "$@"
+status=$?
+printf '%s' "$LINE" | sh -c "$INSTALL" || exit 2
+exit "$status"
+"#,
+            )?;
+            fs::set_permissions(grep, fs::Permissions::from_mode(0o700))?;
+            let path = std::env::var_os("PATH").context("test PATH")?;
+            let paths = std::iter::once(home.to_owned()).chain(std::env::split_paths(&path));
+            command
+                .env("PATH", std::env::join_paths(paths)?)
+                .env("REAL_PATH", &path)
+                .env("LINE", musubi)
+                .env("INSTALL", AUTHORIZE);
+        }
+        let mut child = command.stdin(Stdio::piped()).spawn()?;
+        child
+            .stdin
+            .take()
+            .context("piped stdin")?
+            .write_all(musubi.as_bytes())?;
+        assert!(child.wait()?.success());
+        Ok(())
+    }
+
     #[test]
     fn authorizing_keeps_other_keys_on_lines_of_their_own() {
         let home = musubi_testutil::tempdir();
         let keys = home.path().join(".ssh/authorized_keys");
-        // Runs the script as the hub's machine would, through a shell.
-        let authorize = |line: &str| {
-            let mut child = std::process::Command::new("sh")
-                .args(["-c", AUTHORIZE])
-                .env("HOME", home.path())
-                .stdin(Stdio::piped())
-                .spawn()
-                .unwrap();
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(line.as_bytes())
-                .unwrap();
-            assert!(child.wait().unwrap().success());
-        };
-        let musubi = "restrict,command=\"musubi hub connect\" ssh-ed25519 AAAAmusubi musubi@a\n";
-        authorize(musubi);
-        assert_eq!(fs::read_to_string(&keys).unwrap(), musubi);
-
-        // A file that doesn't end in a newline keeps its last key whole, and a key that is
-        // there already isn't added again.
+        let line = "restrict,command=\"musubi hub connect\" ssh-ed25519 AAAAmusubi musubi@a\n";
+        install_key(home.path(), line, false).unwrap();
+        assert_eq!(fs::read_to_string(&keys).unwrap(), line);
         fs::write(&keys, "ssh-ed25519 AAAA1234").unwrap();
-        authorize(musubi);
-        authorize(musubi);
+        install_key(home.path(), line, false).unwrap();
+        install_key(home.path(), line, false).unwrap();
         assert_eq!(
             fs::read_to_string(&keys).unwrap(),
-            format!("ssh-ed25519 AAAA1234\n{musubi}")
+            format!("ssh-ed25519 AAAA1234\n{line}")
         );
+    }
+
+    #[cfg_attr(target_os = "illumos", ignore = "no Lean on illumos")]
+    #[test]
+    fn ssh_authorization_conforms() {
+        let home = musubi_testutil::tempdir();
+        let keys = home.path().join(".ssh/authorized_keys");
+        fs::create_dir(home.path().join(".ssh")).unwrap();
+        let public = "ssh-ed25519 AAAAmusubi musubi@a";
+        let musubi = authorized_entry(&format!("{public}\n"));
+        // The existing key lacks a final newline. Reinstall both serially and concurrently.
+        let other = "ssh-ed25519 AAAA1234";
+        fs::write(&keys, other).unwrap();
+        let batches = [
+            &["check", "append"][..],
+            &["check"],
+            &["remove"],
+            &["check", "check", "append", "append"],
+            &["remove"],
+        ];
+        let events = batches.concat();
+        let reply = crate::copy::conformance::oracle::Oracle::query(&serde_json::json!({
+            "op": "authorization", "kind": "ssh", "key": public, "file": [other], "events": events
+        }));
+        let command = connect_command("dest", Path::new("key"));
+        let args: Vec<_> = command.as_std().get_args().collect();
+        assert_eq!(
+            args[args.len() - 3..],
+            ["--", "dest", reply["command"].as_str().unwrap()]
+        );
+        let rows = reply["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), events.len());
+        let mut end = 0;
+        for batch in batches {
+            match batch {
+                ["remove"] => fs::write(&keys, format!("{other}\n")).unwrap(),
+                ["check", "check", ..] => install_key(home.path(), &musubi, true).unwrap(),
+                _ => install_key(home.path(), &musubi, false).unwrap(),
+            }
+            end += batch.len();
+            let row = &rows[end - 1];
+            let file = fs::read_to_string(&keys).unwrap();
+            assert!(file.ends_with('\n'));
+            assert_eq!(
+                row["file"],
+                serde_json::json!(file.lines().collect::<Vec<_>>())
+            );
+            assert_eq!(row["listed"], file.lines().any(|l| l == musubi.trim_end()));
+        }
     }
 }
 

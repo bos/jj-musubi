@@ -21,6 +21,7 @@ import Musubi.Presence
 import Musubi.PresenceExec
 import Musubi.Copies
 import Musubi.FirstSync
+import Musubi.Authorization
 import Musubi.Names
 import Musubi.Identity
 import Musubi.Contract
@@ -44,6 +45,22 @@ elab "#assert_axioms " id:ident : command => do
 open Musubi
 
 #assert_axioms Musubi.Realize.preflight_covers
+
+#assert_axioms Authorization.spent
+#assert_axioms Authorization.single_use
+#assert_axioms Authorization.needs_commit
+#assert_axioms Authorization.provenance
+#assert_axioms Authorization.needs_grant
+#assert_axioms Authorization.tls_origin
+#assert_axioms Authorization.watched
+#assert_axioms Authorization.no_readmission
+#assert_axioms Authorization.isolation
+#assert_axioms Authorization.unaffected
+#assert_axioms Authorization.closed_after_service
+#assert_axioms Authorization.eventually_closed
+#assert_axioms Authorization.ssh_listed
+#assert_axioms Authorization.ssh_removed
+#assert_axioms Authorization.ssh_survives
 
 #assert_axioms FirstSync.applied_kept
 #assert_axioms FirstSync.apply_blocks_stop

@@ -15,6 +15,7 @@ results and state with the oracle. This document owns that correspondence and it
 | `Realize.lean`: realization among jj commands and crashes | `node/realize/advance.rs` | `concurrent_tests` against jj's own merge, through the oracle, and `realize_laws` against jj | [Realization](#realization) |
 | `Expected.lean`: conflicted-ref history | `node/git.rs::expected` | `expected_history_conforms_to_model`, through the oracle | [Expected values from history](#expected-values-from-history) |
 | `Chunks.lean`: chunked blobs | `BlobStore::receive`, and `RemoteHub`'s `upload` and `download` | `receive_follows_the_prefix_model` and `transfers_follow_the_attempt_model`, through the oracle | [Chunked blobs](#chunked-blobs) |
+| `Authorization.lean` | `tls.rs` and `ssh.rs` | `tls::conformance` and `ssh_authorization_conforms` through the oracle | [Hub authorization](#hub-authorization) |
 | `FirstSync.lean`: stopping a first sync | `daemon::worker::FirstSync` | `first_sync_conforms`, through the oracle | [Stopping a first sync](#stopping-a-first-sync) |
 | `Copies.lean`: which local repository is a joined copy | `copy::standing`, `refine` and `check` | `copy::conformance::decisions_conformance`, through the oracle | [Copies](#copies) |
 | `Publication.lean`, `PublicationDelta.lean`: per-commit snapshot budgets, scoped approval and selected cleanup | `node/publication` and the pre-upload gate | `node::publication::tests` through the oracle, and `musubi-sync` publication fixtures | [Snapshot publication](#snapshot-publication) |
@@ -428,6 +429,10 @@ production boundary, rather than by changing a protocol fake:
 
 | Change | Caught by |
 | --- | --- |
+| Skip rechecking the invitation before authorization | `enrollment_conforms` after withdrawal between signing and commit |
+| Subscribe only after reading the authorization cache | `revocation_during_admission_wakes_the_new_stream` |
+| Update the TLS cache without waking sessions | `revocation_conforms` |
+| Omit `restrict` from the installed ssh key | `ssh_authorization_conforms` |
 | Resubscribe after the last listener has gone away | `attach_resubscribes_a_full_table` |
 | Answer an incomplete push with a stale-head rejection or walk closure twice | `push_storage_retries` in [Kani](bounded-verification.md#mutation-evidence-and-cost) |
 | Forget the pushed head or its acknowledgement until the fetch base advances | `objects::a_push_is_protected_as_soon_as_its_reply_is_learned` |
@@ -445,6 +450,65 @@ production boundary, rather than by changing a protocol fake:
 [stream-failures]: ../../crates/musubi-transport/src/stream.rs
 [native-ancestry]: ../../crates/musubi-sync/tests/races/adapter.rs
 [native-recovery]: ../../crates/musubi-sync/src/node/tests.rs
+
+## Hub authorization
+
+The [proofs](../../formal/README.md#hub-authorization) use the same functions that
+[`AuthorizationJson.lean`](../../formal/Musubi/AuthorizationJson.lean) runs for the oracle.
+Each `authorization` request starts fresh. Its `kind` selects one of three traces.
+
+**Enrollment** (`enroll`). [`enrollment_conforms`](../../crates/musubi/src/tls/conformance.rs)
+runs all six orders of two sign/commit pairs, with withdrawal absent or in each of the five
+gaps, for single-use and reusable invitations. Two more traces expire a signed request.
+Three hub handles share real files. At each boundary the test compares pending signatures,
+returned certificate fingerprints against the complete client list, winners in commit order
+and the remaining invitation. The separate threaded races exercise actual lock contention.
+
+A `sign` stands for a valid request at its initial locked check, even if signing finishes
+later. A commit takes effect at the locked replacement. A failure before replacement grants
+nothing. An error or disconnect after it can leave a listed client and a spent invitation.
+The test uses fresh keys and valid requests. Separate TLS tests exercise invalid secrets,
+CSRs, certificate checks and negotiation. The model assumes distinct fingerprints, a
+working lock and atomic replacement with no rollback or edits outside the administration
+commands. It makes no durability claim.
+
+**TLS sessions** (`tls`). [`revocation_conforms`](../../crates/musubi/src/tls/conformance.rs)
+uses a separate administrator and a listener. A commit in the enrollment model produces
+the grant. It also tries final admission with the fingerprint from a withdrawn invitation
+after a rejected commit. The test compares on-disk membership, the listener's cache and
+the actual watch receiver after each action. It moves final admission across removal and
+reload, coalesces notifications and revokes a different client while this one is connected.
+The listener loads the file before each handshake. The stale-admission trace starts with
+that reload already done. A fresh connection accepted after removal has to reload first.
+
+`watch_client` subscribes before the last authorization read. That read is the admission
+point. An earlier notification still pending at admission can cause an extra harmless
+recheck. A `service` turn reaches the watch receiver's version check in `recheck_client`.
+A poll that yields earlier because Tokio's task budget ran out makes no model step.
+The native test `revocation_during_admission_wakes_the_new_stream` publishes the revocation
+inside the admission check, just after reading the cache. It checks that the receiver is
+awake and rejects the stream even after an unchanged reload. The proof assumes notifications
+stay pending until observed and that a locked reload publishes current state.
+
+On a failed reload the listener stops accepting connections and requests cancellation of
+existing tasks. A task already running can continue until it yields. Only completed
+cancellation maps to `close`. The model gives no guarantee about the interval before that.
+The CLI restart test checks bad files separately. The socket test
+`revocation_closes_existing_stream_and_refuses_reconnect` checks actual disconnection.
+Neither establishes a scheduling guarantee.
+
+**SSH keys** (`ssh`). On Unix, [`ssh_authorization_conforms`](../../crates/musubi/src/ssh.rs)
+compares the requested command and the file after each group of shell actions. It runs
+the shipping script in a temporary home, including a second installation between the
+first grep and append. Both writers can miss the same key. The model permits duplicates
+and treats removal as deleting every matching line. It assumes a well-formed public key,
+complete line appends and an administrator editing the file as modeled. It ignores blank
+lines and line terminators. Two writers can each supply a missing final newline. The test
+checks the restricted entry musubi constructs. The proof concerns this exact line alone.
+For it to describe access by this public key, no other entry or source can authorize the key.
+The [removal guide](../guides/manage.md#rejoin-or-stop-using-jj-musubi) therefore matches key
+material even when a comment or forced command differs. OpenSSH interprets the options and
+handles key exchange, authentication and existing connections.
 
 ## SSH process boundary
 

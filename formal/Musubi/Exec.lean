@@ -285,8 +285,11 @@ end EState
 
 /-! ## Actions -/
 
-/-- The action vocabulary of `docs/internals/conformance.md`: one constructor per relational step
-that the conformance tests exercise. -/
+inductive PushResult
+  | idem | accept | reject | incomplete
+  deriving Repr
+
+/-- The action vocabulary of `docs/internals/conformance.md`. -/
 inductive Action
   | userOp (node parent : Nat) (objs : List Nat)
   | merge (node : Nat) (parents objs : List Nat)
@@ -315,10 +318,8 @@ inductive Action
   | casAccept (node expected new : Nat)
   | casReject (node expected new : Nat)
   | hubPushFailed (node : Nat) (ops objs : List Nat) (expected new keptOps keptObjs : Nat)
-  | hubPushIdem (node : Nat) (ops objs : List Nat) (expected new : Nat)
-  | hubPushAccept (node : Nat) (ops objs : List Nat) (expected new : Nat)
-  | hubPushReject (node : Nat) (ops objs : List Nat) (expected new : Nat)
-  | hubPushIncomplete (node : Nat) (ops objs : List Nat) (expected new : Nat)
+  | replyPush (node : Nat) (ops objs : List Nat) (expected new keptOps : Nat)
+      (result : PushResult)
   | hubFetch (node base : Nat) (haves : List Nat)
   | crashHub
   /-- The hub keeps only `ops` and `objs` of what it stores, which must hold
@@ -334,6 +335,19 @@ number retained in the adapter's order, which the network projects to a set. -/
 def Action.recvOps (n : Nat) (S : List Nat) := Action.stageOps n S S.length
 
 def Action.recvObjs (n : Nat) (S : List Nat) := Action.stageObjs n S S.length
+
+/-- Complete imports, including all pushes sent in a reliable policy exchange. -/
+def Action.hubPushIdem (n : Nat) (S O : List Nat) (e d : Nat) :=
+  Action.replyPush n S O e d S.length .idem
+
+def Action.hubPushAccept (n : Nat) (S O : List Nat) (e d : Nat) :=
+  Action.replyPush n S O e d S.length .accept
+
+def Action.hubPushReject (n : Nat) (S O : List Nat) (e d : Nat) :=
+  Action.replyPush n S O e d S.length .reject
+
+def Action.hubPushIncomplete (n : Nat) (S O : List Nat) (e d : Nat) :=
+  Action.replyPush n S O e d S.length .incomplete
 
 /-- Whether an action is the hub going back, which only the extended system allows. -/
 def Action.goesBack : Action → Bool
@@ -513,44 +527,42 @@ def execCore (N : Nat) (es : EState) : Action → Except String EState
     req (decide (j = 0 ∨ i = S.length))
       (fun _ => "hubPushFailed: objects stored before operations") fun _ =>
     .ok (es.hubStore (S.take i) (O.take j))
-  | .hubPushIdem n S O e d =>
+  | .replyPush n S O e d k result =>
     req (es.inNet (.push n S O e d))
-      (fun _ => s!"hubPushIdem: push({e}, {d}) from node {n} not in net") fun _ =>
-    req (decide (es.hub.head = d)) (fun _ => s!"hubPushIdem: head {es.hub.head} is not {d}")
-      fun _ =>
-    .ok ((es.hubStore S O).send (.head n .accepted es.hub.seq es.hub.head))
-  | .hubPushAccept n S O e d =>
-    req (es.inNet (.push n S O e d))
-      (fun _ => s!"hubPushAccept: push({e}, {d}) from node {n} not in net") fun _ =>
-    req (decide (es.hub.head ≠ d))
-      (fun _ => s!"hubPushAccept: head is already {d} (idempotent)") fun _ =>
-    req (decide (es.hub.head = e))
-      (fun _ => s!"hubPushAccept: head {es.hub.head} is not expected {e}") fun _ =>
-    req (ancB es.parF e d) (fun _ => s!"hubPushAccept: expected {e} not in anc*({d})")
-      fun _ =>
-    req ((es.hubStore S O).closedB d)
-      (fun _ => s!"hubPushAccept: closure of {d} not stored at hub ({(es.hubStore S O).missingMsg d})")
-      fun _ =>
-    .ok ((((es.hubStore S O).hubAccept d).send (.head n .accepted (es.hub.seq + 1) d)).send
-      (.notifyAll (es.hub.seq + 1) d))
-  | .hubPushReject n S O e d =>
-    req (es.inNet (.push n S O e d))
-      (fun _ => s!"hubPushReject: push({e}, {d}) from node {n} not in net") fun _ =>
-    req (decide (es.hub.head ≠ d))
-      (fun _ => s!"hubPushReject: head is already {d} (idempotent)") fun _ =>
-    req (!(decide (es.hub.head = e)) || ((es.hubStore S O).closedB d && !(ancB es.parF e d)))
-      (fun _ => s!"hubPushReject: push({e}, {d}) is acceptable or incomplete") fun _ =>
-    .ok ((es.hubStore S O).send (.head n .rejected es.hub.seq es.hub.head))
-  | .hubPushIncomplete n S O e d =>
-    req (es.inNet (.push n S O e d))
-      (fun _ => s!"hubPushIncomplete: push({e}, {d}) from node {n} not in net") fun _ =>
-    req (decide (es.hub.head ≠ d))
-      (fun _ => s!"hubPushIncomplete: head is already {d} (idempotent)") fun _ =>
-    req (decide (es.hub.head = e))
-      (fun _ => s!"hubPushIncomplete: head {es.hub.head} is not expected {e}") fun _ =>
-    req (!(es.hubStore S O).closedB d)
-      (fun _ => s!"hubPushIncomplete: closure of {d} is stored at hub") fun _ =>
-    .ok ((es.hubStore S O).send (.head n .incomplete es.hub.seq es.hub.head))
+      (fun _ => s!"replyPush: push({e}, {d}) from node {n} not in net") fun _ =>
+    req (decide (k ≤ S.length)) (fun _ => "replyPush: prefix exceeds upload") fun _ =>
+    let stored := es.hubStore (S.take k) O
+    match result with
+    | .idem =>
+      req (decide (es.hub.head = d)) (fun _ => s!"hubPushIdem: head {es.hub.head} is not {d}")
+        fun _ =>
+      .ok (stored.send (.head n .accepted es.hub.seq es.hub.head))
+    | .accept =>
+      req (decide (es.hub.head ≠ d))
+        (fun _ => s!"hubPushAccept: head is already {d} (idempotent)") fun _ =>
+      req (decide (es.hub.head = e))
+        (fun _ => s!"hubPushAccept: head {es.hub.head} is not expected {e}") fun _ =>
+      req (ancB es.parF e d) (fun _ => s!"hubPushAccept: expected {e} not in anc*({d})")
+        fun _ =>
+      req (stored.closedB d)
+        (fun _ => s!"hubPushAccept: closure of {d} not stored at hub ({stored.missingMsg d})")
+        fun _ =>
+      .ok (((stored.hubAccept d).send (.head n .accepted (es.hub.seq + 1) d)).send
+        (.notifyAll (es.hub.seq + 1) d))
+    | .reject =>
+      req (decide (es.hub.head ≠ d))
+        (fun _ => s!"hubPushReject: head is already {d} (idempotent)") fun _ =>
+      req (!(decide (es.hub.head = e)) || (stored.closedB d && !(ancB es.parF e d)))
+        (fun _ => s!"hubPushReject: push({e}, {d}) is acceptable or incomplete") fun _ =>
+      .ok (stored.send (.head n .rejected es.hub.seq es.hub.head))
+    | .incomplete =>
+      req (decide (es.hub.head ≠ d))
+        (fun _ => s!"hubPushIncomplete: head is already {d} (idempotent)") fun _ =>
+      req (decide (es.hub.head = e))
+        (fun _ => s!"hubPushIncomplete: head {es.hub.head} is not expected {e}") fun _ =>
+      req (!stored.closedB d)
+        (fun _ => s!"hubPushIncomplete: closure of {d} is stored at hub") fun _ =>
+      .ok (stored.send (.head n .incomplete es.hub.seq es.hub.head))
   | .hubFetch n b H =>
     req (es.inNet (.fetch n b H))
       (fun _ => s!"hubFetch: fetch({b}) from node {n} not in net") fun _ =>

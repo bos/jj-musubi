@@ -174,7 +174,7 @@ adapters meet those conditions.
 | `PutOps`/`PutObjects`/`Stored` | `Msg.putOps n S`, `Msg.putObjs n S`, `Msg.stored` |
 | `GetOps`/`Ops`, `GetObjects`/`Objects` | `Msg.getOps`, `Msg.ops`, `Msg.getObjs`, `Msg.objs` |
 | `Cas(expected, new)` | `Msg.cas n e d`; hub steps `casIdem`, `casAccept`, `casReject` |
-| `Push(operations, objects, expected, new)` | `Msg.push n S O e d`; node step `pushAll`; hub steps `hubPushIdem`, `hubPushAccept`, `hubPushReject`, `hubPushIncomplete`, each storing `S` and `O` first (`State.hubStore`), or `hubPushFailed` for a partial import |
+| `Push(operations, objects, expected, new)` | `Msg.push n S O e d`; node step `pushAll`; hub steps `hubPushIdem`, `hubPushAccept`, `hubPushReject`, `hubPushIncomplete`, each storing some or all of `S` and all of `O` first (`State.hubStore`), or `hubPushFailed` without a reply |
 | `Fetch(base, haves)`/`Fetched` | `Msg.fetch n b H`; node step `fetchAll`; hub step `hubFetch`, which sends `head n head seq head`, `ops n (sinceOps b)` and `objs n (sinceObjs b H)` |
 | `UserOp(p)` | `EnvStep.userOp` → `State.userOp` |
 | `Merge` | `EnvStep.merge` → `State.mergeOp` |
@@ -315,9 +315,10 @@ choosing idle observations, even if no node sends another message. Use `Serviced
   including objects it advertised. Local or staged data both count.
 * At some later observation with those effects, either the known head is the sole local
   head or the node merges, realizes a missing operation, advances or pushes the delta to a
-  strict descendant. A push gets a matching hub action, possibly after other work. It can
-  lose a race, be incomplete or have its acknowledgement lost. The theorem permits
-  intervening choices. The Rust harness checks the very first decision, including idle.
+  strict descendant. A push that witnesses service gets a matching hub action that imports
+  all offered operations. It can still lose a race, be incomplete or have its
+  acknowledgement lost. The theorem permits intervening choices. The Rust harness checks
+  the very first decision, including idle.
 
 `Serviced.fair` derives `Fair` for such an executable run, using stabilization to rule out
 a graph change between a push and its handling in the eventual suffix. A trace without polls
@@ -820,9 +821,12 @@ check that.
   let the store retain a subset of the payload. A failed push publishes no head, sends no reply
   and can leave objects even when a view delta lacked its base. The executable fake uses
   standalone views and checks that all operations arrived before any objects.
-  Pushes that get a reply store the full payload in this model. The
-  [Kani check](../docs/internals/bounded-verification.md#missing-delta-base-and-competing-pushes)
-  covers a missing delta base followed by successful object import and a reply.
+  On a missing delta base the hub can finish importing objects and still reply.
+  `State.importedPush` ties the retained operations to the offered message. The answer
+  depends on the resulting store. The oracle checks a prefix, the safety proofs allow any
+  subset and the [Kani check](../docs/internals/bounded-verification.md) varies the completed
+  batches. The reliable exchanges in `Merged.lean` and the pushes witnessing service in
+  `Driver.lean` still use complete imports.
 - **The ancestry check** uses the global `parents`. It matters only once the closure check
   has passed, when every operation in `closure(new)` is stored, so it agrees with a check
   over the hub's stored operations.

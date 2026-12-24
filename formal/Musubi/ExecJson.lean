@@ -53,9 +53,12 @@ def getPush (j : Json) : Except String (Nat × List Nat × List Nat × Nat × Na
 def decodeAction (j : Json) : Except String Action := do
   let kind ← j.getObjValAs? String "kind"
   let node := getNat j "node"
-  let push (f : Nat → List Nat → List Nat → Nat → Nat → Action) := do
+  let push (result : PushResult) := do
     let (n, S, O, e, d) ← getPush j
-    return f n S O e d
+    let k ← match j.getObjVal? "keptOps" with
+      | .ok _ => getNat j "keptOps"
+      | .error _ => pure S.length
+    return Action.replyPush n S O e d k result
   match kind with
   | "userOp" => return .userOp (← node) (← getNat j "parent") (← getNats j "objs")
   | "merge" => return .merge (← node) (← getNats j "parents") (← getNats j "objs")
@@ -92,10 +95,10 @@ def decodeAction (j : Json) : Except String Action := do
   | "hubPushFailed" =>
     let (n, S, O, e, d) ← getPush j
     return .hubPushFailed n S O e d (← getNat j "keptOps") (← getNat j "keptObjs")
-  | "hubPushIdem" => push .hubPushIdem
-  | "hubPushAccept" => push .hubPushAccept
-  | "hubPushReject" => push .hubPushReject
-  | "hubPushIncomplete" => push .hubPushIncomplete
+  | "hubPushIdem" => push .idem
+  | "hubPushAccept" => push .accept
+  | "hubPushReject" => push .reject
+  | "hubPushIncomplete" => push .incomplete
   | "hubFetch" => return .hubFetch (← node) (← getNat j "base") (← getNats j "haves")
   | "crashHub" => return .crashHub
   | "hubForget" => return .hubForget (← getNats j "ops") (← getNats j "objs")

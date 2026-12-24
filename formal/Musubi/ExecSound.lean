@@ -601,41 +601,47 @@ theorem execCore_sound {N : Nat} {es es' : EState} {a : Action} (hlt : ParLt es.
     rw [abs_hubStore]
     exact Or.inr (SyncStep.hubPushFailed _ n (setP S) (setP O) e d _ _ (inNet_net nb h1)
       (fun _ hx => List.mem_of_mem_take hx) (fun _ hx => List.mem_of_mem_take hx))
-  | hubPushIdem n S O e d =>
-    unstep [execCore] h with h1 h2
-    rw [abs_send _ nb, abs_hubStore]
-    exact Or.inr (SyncStep.hubPushIdem _ n (setP S) (setP O) e d (inNet_net nb h1)
-      (of_decide_eq_true h2))
-  | hubPushAccept n S O e d =>
-    unstep [execCore] h with h1 h2 h3 h4 h5
-    rw [abs_send_notify, abs_send _ nb, abs_hubAccept, abs_hubStore]
-    have hc : ClosedAt ((abs es).hubStore (setP S) (setP O)) d := by
-      rw [← abs_hubStore]; exact (closedB_iff (es := es.hubStore S O) hlt).1 h5
-    exact Or.inr (SyncStep.hubPushAccept _ n (setP S) (setP O) e d (inNet_net nb h1)
-      (of_decide_eq_true h2) (of_decide_eq_true h3) ((ancB_iff hlt).1 h4) hc)
-  | hubPushReject n S O e d =>
-    unstep [execCore] h with h1 h2 h3
-    rw [abs_send _ nb, abs_hubStore]
-    refine Or.inr (SyncStep.hubPushReject _ n (setP S) (setP O) e d (inNet_net nb h1)
-      (of_decide_eq_true h2) ?_)
-    simp only [Bool.or_eq_true, Bool.not_eq_true', decide_eq_false_iff_not,
-      Bool.and_eq_true] at h3
-    rcases h3 with he | ⟨hc, ha⟩
-    · exact Or.inl he
-    · refine Or.inr ⟨?_, fun ha' => ?_⟩
-      · rw [← abs_hubStore]; exact (closedB_iff (es := es.hubStore S O) hlt).1 hc
-      · rw [(ancB_iff hlt).2 ha'] at ha; cases ha
-  | hubPushIncomplete n S O e d =>
-    unstep [execCore] h with h1 h2 h3 h4
-    rw [abs_send _ nb, abs_hubStore]
-    refine Or.inr (SyncStep.hubPushIncomplete _ n (setP S) (setP O) e d (inNet_net nb h1)
-      (of_decide_eq_true h2) (of_decide_eq_true h3) ?_)
-    intro hc
-    have : (es.hubStore S O).closedB d = true := by
-      refine (closedB_iff (es := es.hubStore S O) hlt).2 ?_
-      rw [abs_hubStore]; exact hc
-    rw [this] at h4
-    cases h4
+  | replyPush n S O e d k result =>
+    have imported : (abs es).importedPush n (setP (S.take k)) (setP O) e d := by
+      simp only [execCore] at h
+      exact ⟨setP S, inNet_net (m := .push n S O e d) nb (req_ok h).1,
+        fun _ hx => List.mem_of_mem_take hx⟩
+    cases result with
+    | idem =>
+      unstep [execCore] h with _ _ h2
+      rw [abs_send _ nb, abs_hubStore]
+      exact Or.inr (SyncStep.hubPushIdem _ n (setP (S.take k)) (setP O) e d imported
+        (of_decide_eq_true h2))
+    | accept =>
+      unstep [execCore] h with _ _ h2 h3 h4 h5
+      rw [abs_send_notify, abs_send _ nb, abs_hubAccept, abs_hubStore]
+      have hc : ClosedAt ((abs es).hubStore (setP (S.take k)) (setP O)) d := by
+        rw [← abs_hubStore]; exact (closedB_iff (es := es.hubStore (S.take k) O) hlt).1 h5
+      exact Or.inr (SyncStep.hubPushAccept _ n (setP (S.take k)) (setP O) e d imported
+        (of_decide_eq_true h2) (of_decide_eq_true h3) ((ancB_iff hlt).1 h4) hc)
+    | reject =>
+      unstep [execCore] h with _ _ h2 h3
+      rw [abs_send _ nb, abs_hubStore]
+      refine Or.inr (SyncStep.hubPushReject _ n (setP (S.take k)) (setP O) e d imported
+        (of_decide_eq_true h2) ?_)
+      simp only [Bool.or_eq_true, Bool.not_eq_true', decide_eq_false_iff_not,
+        Bool.and_eq_true] at h3
+      rcases h3 with he | ⟨hc, ha⟩
+      · exact Or.inl he
+      · refine Or.inr ⟨?_, fun ha' => ?_⟩
+        · rw [← abs_hubStore]; exact (closedB_iff (es := es.hubStore (S.take k) O) hlt).1 hc
+        · rw [(ancB_iff hlt).2 ha'] at ha; cases ha
+    | incomplete =>
+      unstep [execCore] h with _ _ h2 h3 h4
+      rw [abs_send _ nb, abs_hubStore]
+      refine Or.inr (SyncStep.hubPushIncomplete _ n (setP (S.take k)) (setP O) e d imported
+        (of_decide_eq_true h2) (of_decide_eq_true h3) ?_)
+      intro hc
+      have : (es.hubStore (S.take k) O).closedB d = true := by
+        refine (closedB_iff (es := es.hubStore (S.take k) O) hlt).2 ?_
+        rw [abs_hubStore]; exact hc
+      rw [this] at h4
+      cases h4
   | hubFetch n b H =>
     unstep [execCore] h with h1
     rw [abs_send _ nb, abs_send _ nb, abs_send _ nb]

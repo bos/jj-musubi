@@ -19,12 +19,12 @@ def first (s : EState) (n : Nat) : Option Action → Bool
       seteq S (s.upOpsL n d) && seteq O (s.upObjsL n d)
   | _ => false
 
-/-- Match the push by its complete payload. Duplicate messages need no identity. -/
+/-- Service assumes a complete operation import. A partial import is a safety step,
+but needn't fill the delta even with an unchanged hub. Match messages by payload. -/
 def answered (a reply : Action) : Prop :=
   match a with
   | .pushAll n S O e d =>
-    reply = .hubPushIdem n S O e d ∨ reply = .hubPushAccept n S O e d ∨
-    reply = .hubPushReject n S O e d ∨ reply = .hubPushIncomplete n S O e d
+    ∃ result, reply = .replyPush n S O e d S.length result
   | _ => True
 
 /-- The node took in the sampled head and has the delta from its local base.
@@ -57,17 +57,18 @@ private theorem push_turn {S O : List Nat} {e d : Nat} {a : Action}
   simp only [first, Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at ok
   obtain ⟨⟨⟨⟨⟨_, rfl⟩, ne⟩, anc⟩, ops⟩, objs⟩ := ok
   refine .push d ne ((ancB_iff lt).1 anc) _ _ ?_
-  rcases matched with rfl | rfl | rfl | rfl
-  · unstep [execStep, execCore] step with _ _ eq
+  obtain ⟨result, rfl⟩ := matched
+  cases result
+  · unstep [execStep, execCore, List.take_length] step with _ _ _ eq
     rw [(abs_send_rest _).2.1]
     exact .inr (.inr (of_decide_eq_true eq))
-  · unstep [execStep, execCore] step with _ _ _ _ _ _
+  · unstep [execStep, execCore, List.take_length] step with _ _ _ _ _ _ _
     rw [(abs_send_rest _).2.1, (abs_send_rest _).2.1]
     exact .inr (.inr rfl)
-  · unstep [execStep, execCore] step with _ _ _ reject
+  · unstep [execStep, execCore, List.take_length] step with _ _ _ _ reject
     simp [graph, anc] at reject
     exact .inl reject
-  · unstep [execStep, execCore] step with _ _ _ _ missing
+  · unstep [execStep, execCore, List.take_length] step with _ _ _ _ _ missing
     refine .inr (.inl ?_)
     have ho : (abs s).upOps n d = setP S := by
       rw [seteq_setP ops]; exact funext fun _ => propext (mem_upOpsL lt).symm

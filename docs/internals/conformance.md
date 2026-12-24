@@ -133,9 +133,8 @@ Once faults stop, ordinary honest exchanges must converge with every created ope
 retained. The oracle also checks liveness during that suffix.
 
 Limits: this tests errors between logical storage effects, not real storage implementations.
-The abstract attachments contain complete operations; view-delta imports whose base is
-missing (which `HubAdapter::store_ops` can leave incomplete without returning an error) are
-outside this projection, as are partial pushed/accepted bookkeeping files. It does not model a
+The fake uses complete operations. A separate native test below covers a missing delta
+base. Partial pushed/accepted bookkeeping files are outside the storage fault test. It excludes a
 torn head log, a partial accepted-base id, `set_head`'s append or accepted-index side effects
 before an error, batched/asynchronous realization writes, ref export or working-copy repair inside
 a composite advance. `set_head` is injected only before any such effect; no atomic rollback or
@@ -185,6 +184,14 @@ The Rust hub decides how to answer a `Push`, and the test sends whichever of `hu
 choice's guard, so a hub that accepts a `Push` the model would reject is caught, and so is
 one that rejects a `Push` the model says is incomplete. The Rust core sends only the merged
 requests (`Push`, `Fetch`); the finer-grained actions remain in the model and the oracle.
+
+`a_push_to_a_hive_made_again_is_rejected` replays a real upload whose first view needs a
+missing delta base. It checks both the original stale expectation and a peer claiming the
+current head. Neither changes the head or publishes. The first gets `Rejected` and the second
+`Incomplete`. The test projects the previous history and the offered suffix to one operation
+each and tracks one new commit in the object pack. It checks that commit is stored and no
+offered operation is. Lean examples and [Kani](bounded-verification.md) also exercise a
+nonempty prefix before a missing base. They don't check native batch boundaries.
 
 The test's objects have no structure, so the test's hub ignores `closure(base)` and leaves
 out exactly what the haves name, as the model's `hubFetch` does; a node's haves there are
@@ -627,7 +634,12 @@ read the session's state and leave it as it was
 
 Fields mirror the constructors of `EnvStep` and `SyncStep` in `formal/Musubi/Model.lean`.
 `node` is a node index below `nodes`. Op and object ids are naturals. Sets are arrays,
-compared as sets.
+compared as sets. On a push that gets a reply, `keptOps` defaults to the whole list.
+It counts the prefix whose batches completed before any missing delta base. The model
+checks the entire offer against the network and the answer against the retained data.
+Here `ops` describes the operation bundle. The fixtures assume the announcement agrees.
+On a missing delta base `HubAdapter::store_ops` returns before checking the announced IDs.
+The subset guarantee applies to the bundle, even if a peer announces different IDs.
 
 | `"kind"` | Fields | Model step |
 | --- | --- | --- |
@@ -660,10 +672,10 @@ compared as sets.
 | `casIdem` | `node`, `expected`, `new` | `SyncStep.casIdem` |
 | `casAccept` | `node`, `expected`, `new` | `SyncStep.casAccept` |
 | `casReject` | `node`, `expected`, `new` | `SyncStep.casReject` |
-| `hubPushIdem` | `node`, `ops`, `objs`, `expected`, `new` | `SyncStep.hubPushIdem` |
-| `hubPushAccept` | `node`, `ops`, `objs`, `expected`, `new` | `SyncStep.hubPushAccept` |
-| `hubPushReject` | `node`, `ops`, `objs`, `expected`, `new` | `SyncStep.hubPushReject` |
-| `hubPushIncomplete` | `node`, `ops`, `objs`, `expected`, `new` | `SyncStep.hubPushIncomplete` |
+| `hubPushIdem` | `node`, `ops`, `objs`, `expected`, `new`, optional `keptOps` | `SyncStep.hubPushIdem` |
+| `hubPushAccept` | `node`, `ops`, `objs`, `expected`, `new`, optional `keptOps` | `SyncStep.hubPushAccept` |
+| `hubPushReject` | `node`, `ops`, `objs`, `expected`, `new`, optional `keptOps` | `SyncStep.hubPushReject` |
+| `hubPushIncomplete` | `node`, `ops`, `objs`, `expected`, `new`, optional `keptOps` | `SyncStep.hubPushIncomplete` |
 | `hubFetch` | `node`, `base`, `haves` | `SyncStep.hubFetch`: replies with a `head`, an `ops` and an `objs` message |
 | `crashHub` | none | `SyncStep.crashHub` |
 | `hubForget` | `ops`, `objs` | `SyncStep.hubForget` plus the retained-body guard: the kept subset closes the current head and preserves historical operation bodies, while historical-only objects may be lost |

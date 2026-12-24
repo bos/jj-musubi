@@ -69,6 +69,33 @@ def merged : List Action :=
 #guard errorOf (run 2 initE (merged ++ [.hubPushFailed 0 [1] [10, 11] root 1 1 1])) ==
   "hubPushFailed: push(0, 1) from node 0 not in net"
 
+-- A missing base stops the second batch, but object import still succeeds.
+-- A repeated push can use what was retained. A later replay needs no new operations.
+private def twoBatches : List Action :=
+  [.userOp 0 root [10], .userOp 0 1 [11], .pushAll 0 [1, 2] [10, 11] root 2]
+
+#guard match run 1 initE (twoBatches ++ [.replyPush 0 [1, 2] [10, 11] root 2 1 .incomplete]) with
+  | .ok es => es.hub.ops.contains 1 && !es.hub.ops.contains 2 &&
+      seteq es.hub.objs [10, 11] && es.hub.head == root && es.hub.seq == 0 &&
+      es.inNet (.head 0 .incomplete 0 root)
+  | _ => false
+#guard errorOf (run 1 initE (twoBatches ++ [.replyPush 0 [1, 2] [10, 11] root 2 1 .accept])) ==
+  "hubPushAccept: closure of 2 not stored at hub (missing op 2)"
+#guard errorOf (run 1 initE (twoBatches ++ [.replyPush 0 [1, 2] [10, 11] root 2 3 .accept])) ==
+  "replyPush: prefix exceeds upload"
+#guard match run 1 initE (twoBatches ++ [
+    .replyPush 0 [1, 2] [10, 11] root 2 1 .incomplete,
+    .pushAll 0 [2] [] root 2, .hubPushAccept 0 [2] [] root 2,
+    .replyPush 0 [1, 2] [10, 11] root 2 0 .idem]) with
+  | .ok es => es.hub.head == 2 && es.hub.seq == 1
+  | _ => false
+
+-- A missing suffix need not prevent the hub from closing the proposed head.
+#guard match run 1 initE [.userOp 0 root [10], .userOp 0 1 [11],
+    .pushAll 0 [1, 2] [10, 11] root 1, .replyPush 0 [1, 2] [10, 11] root 1 1 .accept] with
+  | .ok es => es.hub.head == 1 && es.hub.seq == 1 && !es.hub.ops.contains 2
+  | _ => false
+
 /-- A fair execution with real work. One node polls, pushes, learns the result,
 then keeps polling. Repeating a poll stutters in the set network. -/
 private def sends : List Action :=
@@ -116,7 +143,7 @@ theorem fair_push :
     by_cases start : k = 0
     · -- Match the actual push and its acceptance on the first poll.
       exact ⟨0, 1, 2, root, [], by omega, by decide, by decide, rfl, rfl,
-        of_decide_eq_true rfl, .inr ⟨rfl, 3, by decide, Or.inr (Or.inl rfl)⟩⟩
+        of_decide_eq_true rfl, .inr ⟨rfl, 3, by decide, .accept, rfl⟩⟩
     -- Later polls find the node caught up.
     refine ⟨2*k+8, 2*k+9, 2*k+10, 1, [], by omega, by omega, by omega,
       ?_, ?_, of_decide_eq_true rfl, .inl rfl⟩

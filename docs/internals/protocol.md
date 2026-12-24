@@ -53,8 +53,10 @@ objects the node has, which the hub leaves out too. In a git-backed hive haves a
 and they cover everything those commits reach. The hub ignores haves it does not have.
 
 The hub answers `Push(operations, objects, expected, new)` in one atomic critical section. It
-stores the operations and objects, then answers `Cas(expected, new)`, a compare-and-swap of
-its head:
+imports operations and objects, then answers `Cas(expected, new)` against the resulting
+store. A missing view delta base stops operation import, leaving any completed batches in
+place. The hub still imports the objects and answers the push. This can happen when a
+machine pushes from a head the hub has lost.
 
 1. If `new = head`, it replies `Accepted(seq, head)` and changes nothing else, whatever
    `expected` is. This makes a retried `Push` idempotent.
@@ -66,8 +68,8 @@ its head:
 3. On acceptance it sets `head := new` and `seq := seq + 1`, persists both, and only then
    replies `Accepted(seq, new)` and publishes `Head(seq, new)` to the hive's nodes.
 4. Otherwise, if `head = expected` but `closure(new) ⊄ ops ∪ objects`, it replies
-   `Incomplete(seq, head)`. The node pushed from the head but lacks what `new` requires, so
-   pushing again would send the same: it stops with an error rather than retry forever.
+   `Incomplete(seq, head)`. The upload left required data missing despite a matching head.
+   The node stops with an error because repeating the same upload could fail forever.
    Otherwise it replies `Rejected(seq, head)`: the head isn't `expected`, as when another
    push came first, or `new` doesn't descend from it.
 

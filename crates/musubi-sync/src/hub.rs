@@ -73,10 +73,9 @@ impl HubStorage for HubAdapter {
             .import_operations(attachment.bundle_path()?)
         {
             Ok(imported) => imported,
-            // Views sent as deltas against views this hub lacks, by a node that doesn't yet
-            // know the hub went back or made the hive again, which its push expects at a head
-            // the hub lacks: the push stores no more, so it can't be accepted, and its answer
-            // gives the node the hub's head.
+            // The hub may have gone back or been made again. Keep completed batches and
+            // let the push import its objects. Only a closed descendant can advance the
+            // head. A stale push gets the current head so the node can start over.
             Err(err @ CanonicalError::MissingDeltaBase { .. }) => {
                 tracing::info!("not storing a push's operations: {err}");
                 return Ok(());

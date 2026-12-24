@@ -517,7 +517,8 @@ theorem inv_syncStep {s s' : State} (hI : Inv N s) (h : SyncStep N s s') : Inv N
   | hubPushIdem n S O e d hm hh =>
     exact (inv_hubStore hI).send (MsgOK_headNow (inv_hubStore hI) n _)
   | hubPushAccept n S O e d hm hne he ha hc =>
-    exact inv_casAccept (inv_hubStore hI) (hI.msgs _ hm : CasOK s n d) hne he ha hc
+    obtain ⟨_, sent, _⟩ := hm
+    exact inv_casAccept (inv_hubStore hI) (hI.msgs _ sent : CasOK s n d) hne he ha hc
   | hubPushReject n S O e d hm hne hrej =>
     exact (inv_hubStore hI).send (MsgOK_headNow (inv_hubStore hI) n _)
   | hubPushIncomplete n S O e d hm hne he hc =>

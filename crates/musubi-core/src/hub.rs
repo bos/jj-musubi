@@ -151,10 +151,10 @@ pub struct Push<'a, O, A> {
 }
 
 impl<O: Clone + Eq, A> Push<'_, O, A> {
-    /// Answers the push: stores the operations and objects, then is idempotent if `new` is
-    /// already the head, and otherwise accepted exactly when `head = expected`, `closure(new)`
-    /// is stored, and `expected ∈ anc*(new)`. Where `head = expected` but `closure(new)` isn't
-    /// stored, the node lacks what `new` requires, and the answer says so.
+    /// Imports the push, then answers idempotently if `new` is already the head.
+    /// Otherwise accepts exactly when `head = expected`, `closure(new)` is stored and
+    /// `expected ∈ anc*(new)`. A missing delta base may stop operation import early.
+    /// A matching push gets `Incomplete` if the hub still lacks part of `closure(new)`.
     pub fn answer<S>(&self, storage: &mut S) -> Result<(CasOutcome, HandledBy<S>), S::Error>
     where
         S: HubStorage<Op = O, Attachment = A>,

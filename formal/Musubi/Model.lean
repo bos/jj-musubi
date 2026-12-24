@@ -53,7 +53,7 @@ structure Node where
 
 /-- The four hub replies carrying a head, plus the published notification. They are all
 handled the same way by `Learn`. `incomplete` answers a push from the hub's head that the
-hub still can't close, which only a node lacking what its operation requires sends. -/
+hub still can't close after import, for instance when a delta base is missing. -/
 inductive HeadKind
   | head
   | accepted
@@ -220,6 +220,12 @@ inductive EnvStep (N : Nat) : State → State → Prop
       (hL : ∀ x, x ∈ L ↔ (s.node n).heads x) (h2 : ∃ a b, a ∈ L ∧ b ∈ L ∧ a ≠ b) :
       EnvStep N s (s.mergeOp n L O)
 
+/-- A push for which operation import returned success. A missing delta base can
+stop the import after some batches. The hub still stores the objects and answers
+against the operations actually stored. The network forgets bundle order. -/
+def State.importedPush (s : State) (n : Nat) (stored O : OSet) (e d : Nat) : Prop :=
+  ∃ offered, s.net (.push n offered O e d) ∧ ∀ x, stored x → offered x
+
 /-- Sync actions of nodes, hub request handling, and crashes.
 
 Node-side guards are deliberately weaker than the policy in `protocol.md` wherever safety
@@ -304,14 +310,13 @@ inductive SyncStep (N : Nat) : State → State → Prop
   | hubPushFailed (s : State) (n : Nat) (S O : OSet) (e d : Nat) (T P : OSet)
       (hm : s.net (.push n S O e d)) (ops : ∀ x, T x → S x) (objs : ∀ x, P x → O x)
       : SyncStep N s (s.hubStore T P)
-  /-- A `push` stores its operations and objects, then is answered as a `Cas`: here `new` is
-  the head already. -/
-  | hubPushIdem (s : State) (n : Nat) (S O : OSet) (e d : Nat) (hm : s.net (.push n S O e d))
+  /-- For each answer `S` is what operation import kept. Here `new` is the head already. -/
+  | hubPushIdem (s : State) (n : Nat) (S O : OSet) (e d : Nat) (hm : s.importedPush n S O e d)
       (hh : s.hub.head = d) :
       SyncStep N s ((s.hubStore S O).send (.head n .accepted s.hub.seq s.hub.head))
   /-- A `push` accepted: the closure is checked after storing, in the same critical section. -/
   | hubPushAccept (s : State) (n : Nat) (S O : OSet) (e d : Nat)
-      (hm : s.net (.push n S O e d)) (hne : s.hub.head ≠ d) (he : s.hub.head = e)
+      (hm : s.importedPush n S O e d) (hne : s.hub.head ≠ d) (he : s.hub.head = e)
       (ha : Anc s.U.par e d) (hc : ClosedAt (s.hubStore S O) d) :
       SyncStep N s
         ((((s.hubStore S O).hubAccept d).send (.head n .accepted (s.hub.seq + 1) d)).notifyAll
@@ -319,12 +324,12 @@ inductive SyncStep (N : Nat) : State → State → Prop
   /-- A `push` rejected: the head isn't the expected one, or `new` doesn't descend from it,
   as far as the stored closure says. -/
   | hubPushReject (s : State) (n : Nat) (S O : OSet) (e d : Nat)
-      (hm : s.net (.push n S O e d)) (hne : s.hub.head ≠ d)
+      (hm : s.importedPush n S O e d) (hne : s.hub.head ≠ d)
       (hrej : s.hub.head ≠ e ∨ (ClosedAt (s.hubStore S O) d ∧ ¬ Anc s.U.par e d)) :
       SyncStep N s ((s.hubStore S O).send (.head n .rejected s.hub.seq s.hub.head))
   /-- A `push` from the head that the hub still can't close, said apart from a lost race. -/
   | hubPushIncomplete (s : State) (n : Nat) (S O : OSet) (e d : Nat)
-      (hm : s.net (.push n S O e d)) (hne : s.hub.head ≠ d) (he : s.hub.head = e)
+      (hm : s.importedPush n S O e d) (hne : s.hub.head ≠ d) (he : s.hub.head = e)
       (hc : ¬ ClosedAt (s.hubStore S O) d) :
       SyncStep N s ((s.hubStore S O).send (.head n .incomplete s.hub.seq s.hub.head))
   /-- A `fetch` answered with the head, and the operations and objects since `b`. -/

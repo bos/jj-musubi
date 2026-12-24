@@ -16,8 +16,8 @@ pub enum HeadKind {
     /// A push that can't move the head: the head isn't the one it expected, as when another
     /// push came first, or its new head doesn't descend from that.
     Rejected,
-    /// A push from the hub's head that the hub still can't close, whatever the node sends
-    /// again, since the node lacks what its operation requires (docs/internals/protocol.md).
+    /// The expected head matched, but after import the hub still lacks something
+    /// the proposed head needs (docs/internals/protocol.md).
     Incomplete,
     Notify,
 }

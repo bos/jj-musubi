@@ -231,6 +231,12 @@ theorem invC_advance {s : State} (hI : InvC N s) {n : Nat}
     exact hx.2 y hy.1 hA
   · exact ⟨_, (H _).2 (Or.inl rfl)⟩
 
+private theorem InvC.imported {s : State} (hI : InvC N s) {n e d : Nat} {S O : OSet}
+    (hm : s.importedPush n S O e d) : (∀ x, S x → x < s.U.next) ∧ d < s.U.next := by
+  obtain ⟨offered, sent, sub⟩ := hm
+  have msg : MsgR s (.push n offered O e d) := hI.msgs _ sent
+  exact ⟨fun x hx => msg.1 x (sub x hx), msg.2⟩
+
 theorem invC_hubStore {s : State} (hI : InvC N s) {S O : OSet}
     (hS : ∀ x, S x → x < s.U.next) : InvC N (s.hubStore S O) :=
   { hI with
@@ -325,16 +331,16 @@ theorem invC_syncStep {s s' : State} (hI : InvC N s) (h : SyncStep N s s') : Inv
   | hubPushFailed n S O e d T P hm ops =>
     exact invC_hubStore hI (fun x hx => (hI.msgs _ hm : MsgR s (.push n S O e d)).1 x (ops x hx))
   | hubPushIdem n S O e d hm hh =>
-    have hI' := invC_hubStore (O := O) hI (hI.msgs _ hm : MsgR s (.push n S O e d)).1
+    have hI' := invC_hubStore (O := O) hI (hI.imported hm).1
     exact hI'.send hI'.headLt
   | hubPushAccept n S O e d hm hne he ha hc =>
-    have hmsg : MsgR s (.push n S O e d) := hI.msgs _ hm
+    have hmsg := hI.imported hm
     exact invC_accept (invC_hubStore (O := O) hI hmsg.1) hmsg.2 hc
   | hubPushReject n S O e d hm hne hrej =>
-    have hI' := invC_hubStore (O := O) hI (hI.msgs _ hm : MsgR s (.push n S O e d)).1
+    have hI' := invC_hubStore (O := O) hI (hI.imported hm).1
     exact hI'.send hI'.headLt
   | hubPushIncomplete n S O e d hm hne he hc =>
-    have hI' := invC_hubStore (O := O) hI (hI.msgs _ hm : MsgR s (.push n S O e d)).1
+    have hI' := invC_hubStore (O := O) hI (hI.imported hm).1
     exact hI'.send hI'.headLt
   | hubFetch n b H hm =>
     have h1 := hI.send (m := .head n .head s.hub.seq s.hub.head) hI.headLt

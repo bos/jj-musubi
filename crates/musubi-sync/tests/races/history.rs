@@ -584,10 +584,16 @@ fn has_operation(repo: &musubi_testutil::TestRepo, description: &str) -> bool {
 
 /// A machine that hasn't heard that the hive was made again, as when the reply to its poll is
 /// lost, pushes what it would have pushed before: its first view as a delta against its
-/// parent's, which the new store lacks. The hub stores none of it, and rejects the push with
-/// its head, which tells the machine where the hub is, rather than failing the request.
+/// parent's, which the new store lacks. The hub stores the objects and rejects the
+/// stale expectation with its current head, so the node can start over. Even if
+/// the peer names the right head the push is incomplete.
 #[test]
 fn a_push_to_a_hive_made_again_is_rejected() {
+    use jj_lib::backend::CommitId;
+    use musubi_jj::canonical::CanonicalError;
+    use musubi_jj::op_id::CanonicalOp;
+    use serde_json::json;
+
     let mut hive = Fixture::new(&["alpha", "beta"]);
     hive.commit(0, "a", "first");
     hive.sync();
@@ -602,22 +608,91 @@ fn a_push_to_a_hive_made_again_is_rejected() {
         })
         .unwrap();
     let push = pushes.pop().expect("alpha pushed");
-    assert!(
-        matches!(&push, Request::Push { ops, .. } if !ops.is_empty()),
-        "{push:?}"
-    );
-    hive.hive.remake_hub().unwrap();
-    let root = hive.hive.hub_head();
-    let handled = musubi_core::hub::handle(&mut hive.hive.hub, push).unwrap();
-    assert!(
-        matches!(
-            &handled.reply,
-            Reply::Head { kind: HeadKind::Rejected, seq: 0, head, .. } if *head == root
-        ),
-        "{:?}",
-        handled.reply
-    );
-    assert_eq!(hive.hive.hub_head(), root);
+    let Request::Push {
+        ops,
+        ops_attachment,
+        expected,
+        new,
+        ..
+    } = &push
+    else {
+        unreachable!()
+    };
+    assert!(ops.contains(new));
+    let commit = CommitId::try_from_hex(hive.commit_id(0, "second")).unwrap();
+    let missing = |hive: &Fixture| {
+        !hive
+            .hive
+            .hub
+            .store()
+            .object_store()
+            .missing(std::slice::from_ref(&commit))
+            .unwrap()
+            .is_empty()
+    };
+
+    // Project the lost history to 1, the offered suffix to 2, and observe one
+    // actual commit from its pack. No operation from this suffix is stored.
+    let mut oracle = crate::oracle::Oracle::spawn();
+    for (base, kind, action, wire) in [
+        (1, HeadKind::Rejected, "hubPushReject", "rejected"),
+        (0, HeadKind::Incomplete, "hubPushIncomplete", "incomplete"),
+    ] {
+        hive.hive.remake_hub().unwrap();
+        let root = hive.hive.hub_head();
+        assert_ne!(expected, &root);
+        assert!(missing(&hive));
+        oracle.reset(1);
+        for (parent, objs) in [(0, vec![]), (1, vec![10])] {
+            oracle
+                .step(&json!({"kind":"userOp", "node":0, "parent":parent, "objs":objs}))
+                .unwrap();
+        }
+        let mut request = push.clone();
+        if base == 0
+            && let Request::Push { expected, .. } = &mut request
+        {
+            *expected = root.clone();
+        }
+        let handled = musubi_core::hub::handle(&mut hive.hive.hub, request).unwrap();
+        assert!(handled.publish.is_none());
+        assert!(matches!(
+            handled.reply, Reply::Head { kind: k, seq: 0, head } if k == kind && head == root
+        ));
+        assert_eq!(hive.hive.hub.store().head(), (0, &root));
+        assert!(!missing(&hive));
+        let store = hive.hive.hub.store().canonical();
+        assert!(
+            ops.iter()
+                .all(|id| !store.has_operation(&CanonicalOp(id.clone())))
+        );
+
+        let mut msg = json!({"kind":"pushAll", "node":0, "ops":[2], "objs":[10],
+            "expected":base, "new":2});
+        oracle.step(&msg).unwrap();
+        msg["kind"] = json!(action);
+        msg["keptOps"] = json!(0);
+        let state = oracle.step(&msg).unwrap();
+        assert_eq!(
+            state["hub"],
+            json!({"head":0, "seq":0, "ops":[0], "objs":[10]})
+        );
+        assert!(
+            state["net"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"msg":"head", "node":0, "headKind":wire, "seq":0, "head":0}))
+        );
+    }
+    // Make sure the bundle really uses the missing view as a delta base.
+    assert!(matches!(
+        hive.hive
+            .hub
+            .store()
+            .canonical()
+            .import_operations(ops_attachment.bundle_path().unwrap()),
+        Err(CanonicalError::MissingDeltaBase { .. })
+    ));
 }
 
 /// Where the operation a machine last fetched from is out of reach though jj rewrote

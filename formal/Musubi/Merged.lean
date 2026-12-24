@@ -70,7 +70,7 @@ theorem pushAccept_merged {s : State} (h : Reachable N s) {n hd : Nat} (hn : n <
   have hl := hI.headsLocal n hd ((hh hd).2 rfl)
   have r1 := pushUpload_run (fun h st => h.step (Or.inr st)) h hn (hI.lParents n) (hI.lObjs n) hl
   have r2 := r1.step (Or.inr (SyncStep.hubPushAccept _ n (s.upOps n hd) (s.upObjs n hd)
-    (s.node n).known.head hd (Or.inr rfl)
+    (s.node n).known.head hd ⟨_, Or.inr rfl, fun _ h => h⟩
     (fun e => hne ((show s.hub.head = hd from e).symm.trans hacc)) hacc hk
     (pUpload_closed hI)))
   have r3 := r2.step (Or.inr (SyncStep.learn _ n .accepted (s.hub.seq + 1) hd hn
@@ -87,7 +87,7 @@ theorem pushIdem_merged {s : State} (h : Reachable N s) {n hd : Nat} (hn : n < N
   have hlt : (s.node n).known.seq < s.hub.seq := hI.knownSeqLt (by rw [hidem]; exact hne)
   have r1 := pushUpload_run (fun h st => h.step (Or.inr st)) h hn (hI.lParents n) (hI.lObjs n) hl
   have r2 := r1.step (Or.inr (SyncStep.hubPushIdem _ n (s.upOps n hd) (s.upObjs n hd)
-    (s.node n).known.head hd (Or.inr rfl) hidem))
+    (s.node n).known.head hd ⟨_, Or.inr rfl, fun _ h => h⟩ hidem))
   have r3 := r2.step (Or.inr (SyncStep.learn _ n .accepted s.hub.seq s.hub.head hn
     (Or.inr rfl) hlt))
   exact ⟨_, r3, rfl, rfl, fun _ => ⟨rfl, rfl, rfl, rfl⟩⟩
@@ -102,7 +102,7 @@ theorem pushReject_merged {s : State} (h : Reachable N s) {n hd : Nat} (hn : n <
   have hlt : (s.node n).known.seq < s.hub.seq := hI.knownSeqLt hrej
   have r1 := pushUpload_run (fun h st => h.step (Or.inr st)) h hn (hI.lParents n) (hI.lObjs n) hl
   have r2 := r1.step (Or.inr (SyncStep.hubPushReject _ n (s.upOps n hd) (s.upObjs n hd)
-    (s.node n).known.head hd (Or.inr rfl) hrej' (Or.inl hrej)))
+    (s.node n).known.head hd ⟨_, Or.inr rfl, fun _ h => h⟩ hrej' (Or.inl hrej)))
   have r3 := r2.step (Or.inr (SyncStep.learn _ n .rejected s.hub.seq s.hub.head hn
     (Or.inr rfl) hlt))
   exact ⟨_, r3, rfl, rfl, fun _ => ⟨rfl, rfl, rfl, rfl⟩⟩
@@ -180,7 +180,7 @@ theorem pushAcceptR_merged {s : State} (h : RReachable N s) {n hd : Nat} (hn : n
   have hl := hI.headsLocal n hd ((hh hd).2 rfl)
   have r1 := pushUpload_run (fun h st => h.sync st) h hn (hI.lParents n) (hI.lObjs n) hl
   have r2 := r1.sync (SyncStep.hubPushAccept _ n (s.upOps n hd) (s.upObjs n hd)
-    (s.node n).known.head hd (Or.inr rfl)
+    (s.node n).known.head hd ⟨_, Or.inr rfl, fun _ h => h⟩
     (fun e => hne ((show s.hub.head = hd from e).symm.trans hacc)) hacc hk
     (pUpload_closed_of hI.hubClosed (by rw [hacc]; exact Anc.refl)))
   have r3 := r2.sync (SyncStep.learnUnfiltered _ n .accepted (s.hub.seq + 1) hd hn
@@ -195,7 +195,7 @@ theorem pushIdemR_merged {s : State} (h : RReachable N s) {n hd : Nat} (hn : n <
   have hl := hI.headsLocal n hd ((hh hd).2 rfl)
   have r1 := pushUpload_run (fun h st => h.sync st) h hn (hI.lParents n) (hI.lObjs n) hl
   have r2 := r1.sync (SyncStep.hubPushIdem _ n (s.upOps n hd) (s.upObjs n hd)
-    (s.node n).known.head hd (Or.inr rfl) hidem)
+    (s.node n).known.head hd ⟨_, Or.inr rfl, fun _ h => h⟩ hidem)
   have r3 := r2.sync (SyncStep.learnUnfiltered _ n .accepted s.hub.seq s.hub.head hn
     (Or.inr rfl))
   exact ⟨_, r3, rfl, rfl, fun _ => ⟨rfl, rfl, rfl, rfl⟩⟩
@@ -209,7 +209,7 @@ theorem pushRejectR_merged {s : State} (h : RReachable N s) {n hd : Nat} (hn : n
   have hl := hI.headsLocal n hd ((hh hd).2 rfl)
   have r1 := pushUpload_run (fun h st => h.sync st) h hn (hI.lParents n) (hI.lObjs n) hl
   have r2 := r1.sync (SyncStep.hubPushReject _ n (s.upOps n hd) (s.upObjs n hd)
-    (s.node n).known.head hd (Or.inr rfl) hrej' (Or.inl hrej))
+    (s.node n).known.head hd ⟨_, Or.inr rfl, fun _ h => h⟩ hrej' (Or.inl hrej))
   have r3 := r2.sync (SyncStep.learnUnfiltered _ n .rejected s.hub.seq s.hub.head hn
     (Or.inr rfl))
   exact ⟨_, r3, rfl, rfl, fun _ => ⟨rfl, rfl, rfl, rfl⟩⟩

@@ -23,14 +23,14 @@ independent faults on consecutive attempts. It checks these properties on each a
   of an accepted head. This bounds requests for closure checks. The work inside the real
   adapter and the cost of importing the upload are outside the bound.
 - Once failures stop and the upload is complete, a matching push of a descendant is accepted;
-  a stale expectation or sibling is rejected. Replaying that upload changes no head or
-  sequence.
+  a stale expectation or sibling is rejected unless the requested head is already current.
+  Replaying an accepted push changes no head or sequence.
 
-For the first harness, five `kani::cover!` checks report whether an error can retain
-uploaded objects and whether an incomplete upload, a rejection, a new acceptance and an
-idempotent retry are reachable. The nightly job requires all five and the four goals of the
-second harness. Replacing one goal with `false` still exits successfully under Kani 0.68.0,
-so the job checks its summary too.
+For the first harness, six `kani::cover!` checks require an error retaining a newly uploaded
+object, an incomplete upload, a stale rejection, a sibling rejection with a matching expectation,
+a new acceptance and an idempotent retry to be reachable. The nightly job requires all six and
+the four goals of the second harness. Kani 0.68.0 exits successfully even when a goal is
+unreachable, so the job checks both summaries.
 
 These are bounded safety and retry-completion checks, not a fairness claim about whether a
 driver sends that retry. [Asynchronous liveness](conformance.md#liveness) has separate
@@ -112,8 +112,9 @@ boundaries, delta decoding and the old history.
 
 ## Mutation evidence and cost
 
-The measurements below apply to earlier versions of `push_storage_retries`, before the
-starting sequence became symbolic. They do not cover `delta_retry_after_competing_push`.
+The measurements from 2026-11-02 and 2026-12-22 apply to earlier versions of
+`push_storage_retries`, before the starting sequence became symbolic. They do not cover
+`delta_retry_after_competing_push`.
 
 On 2026-11-02, Kani 0.68.0 with CBMC 6.11.0 found no assertion failures in the unmodified
 harness, with all five cover properties satisfied. Each of the following changes, applied on
@@ -141,6 +142,24 @@ an incomplete upload to `Rejected` passed the old harness, including all five co
 It failed the new `(outcome, kind)` assertion with all five still reached. Inserting a second
 `storage.check_push(self.new)?` before the existing call failed the closure walk bound.
 The unmodified handler passed with all five reached in about six seconds of solver time.
+
+### Testing the harness
+
+On 2026-12-23 we tested the harness itself. To repeat these controls in a scratch copy,
+run `just kani --harness push_storage_retries` after each change. The other harness
+checks publication separately.
+
+Add `kani::assume(expected == 1);` just after choosing `expected` in
+`push_storage_retries`. The original five goals all passed with stale rejections excluded.
+A matching push of a sibling still reached rejection. Splitting the two rejections made
+the same mutation reach only five of six goals. The error goal now also needs the current
+call to add an object. An object retained on a previous attempt no longer suffices.
+
+An assertion needs a different control. With the original five goals, changing the
+non-advancing reply in `Push::answer` from `publish: None` to `publish: Some(storage.head())`
+failed `assert!(handled.publish.is_none())`. Removing that assertion as well let the faulty
+handler pass `push_storage_retries`. Both runs reached all five goals. Repeat this pair
+when changing the publication check. Coverage alone cannot detect a missing assertion.
 
 ## Running and maintaining it
 

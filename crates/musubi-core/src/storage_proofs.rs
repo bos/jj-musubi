@@ -143,7 +143,8 @@ fn attempt(storage: &mut Storage, expected: u8, objects: u8) {
     storage
         .may_walk
         .set(before.head == expected && before.head != 2);
-    let offered = storage.objects | objects;
+    let prior = storage.objects;
+    let offered = prior | objects;
     let result: Result<(CasOutcome, HandledBy<Storage>), ()> = Push {
         ops: &[1, 2],
         ops_attachment: &3,
@@ -154,8 +155,8 @@ fn attempt(storage: &mut Storage, expected: u8, objects: u8) {
     .answer(storage);
 
     kani::cover!(
-        result.is_err() && before.head == 1 && storage.objects & 2 != 0,
-        "an error retains uploaded objects before acceptance"
+        result.is_err() && before.head == 1 && storage.objects != prior,
+        "an error retains a newly uploaded object before acceptance"
     );
     assert!(storage.closed(storage.head));
     assert!(storage.descends_from(before.head, storage.head));
@@ -171,7 +172,15 @@ fn attempt(storage: &mut Storage, expected: u8, objects: u8) {
         return;
     };
     kani::cover!(outcome == CasOutcome::Incomplete, "an incomplete upload");
-    kani::cover!(outcome == CasOutcome::Rejected, "a rejected push");
+    // Either rejection alone can conceal an assumption excluding the other.
+    kani::cover!(
+        outcome == CasOutcome::Rejected && before.head != expected,
+        "a stale push"
+    );
+    kani::cover!(
+        outcome == CasOutcome::Rejected && before.head == expected,
+        "a matching push of a sibling"
+    );
     kani::cover!(outcome == CasOutcome::Accepted, "a new acceptance");
     kani::cover!(outcome == CasOutcome::Idempotent, "an idempotent retry");
     let Reply::Head { kind, seq, head } = handled.reply else {

@@ -28,6 +28,7 @@ use super::oracle::Oracle;
 use super::storage::{Fallible, Faults, SharedFaults, StorageError, Timing};
 
 mod properties;
+mod recurring;
 mod storage_failures;
 
 type Req = Request<Op, Vec<Obj>>;

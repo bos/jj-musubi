@@ -350,6 +350,28 @@ Lean model for its liveness measures after each exchange, and requires them to f
 the exchange changes the node. Every push the policy sends must upload what the [liveness proofs
 assume](conformance.md#liveness).
 
+### Cycles under recurring faults
+
+`repeated_service_rules_out_disagreement_cycles` checks persistent agreement even if
+both nodes keep restarting. It explores all schedules from three small histories on two
+nodes, with one edit, concurrent edits or a chain beside a concurrent edit. A turn polls
+and stops at one of four points. It can lose the poll reply, stop after receiving it, take
+one policy step but lose its request, or let the hub handle the request. Push replies and
+notifications never arrive. The active node restarts after every turn.
+
+The test replays turns on the real core with the fake stores. At turn boundaries it compares
+the operation graph, hub, local and staged data, heads and accepted bases. Both cores are
+fresh, and the next turn cannot deliver old messages. Agreement means every created
+operation is below the hub head and both copies have that head alone. The test checks that
+agreement persists. A restart can still make a node forget the sequence number.
+
+A failure gives a path to a repeating walk that keeps the copies in disagreement while
+each peer gets a full turn somewhere on the walk. Counting polls alone must find such a
+walk, since a node can poll forever without pushing. When we deliberately skipped the local
+head advance, the test found a repeating walk even with full turns for both nodes. The search
+fails if it hits its state limit. It excludes overlapping turns, faulty stores, rollback and
+further edits.
+
 ## Example tests
 
 These pin down jj-specific behavior with real repositories made by the `jj` CLI in

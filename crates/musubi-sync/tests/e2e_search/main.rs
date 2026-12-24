@@ -19,13 +19,14 @@
 //! same parents doesn't (`ledger`, `reference`); and every
 //! machine shows the others' workspaces at their working copies, and git never sees them.
 //!
-//! `e2e_smoke` runs in the default suite. The search, `e2e_search_shard_*`, runs with
+//! `e2e_smoke` and `e2e_recurring_faults` run in the default suite. The search,
+//! `e2e_search_shard_*`, runs with
 //! `cargo nextest run -p musubi-sync --profile search`; each shard has its own example
 //! database under `target/tmp/e2e_search/`. Environment:
 //!
 //! - `MUSUBI_SEARCH_CASES`: test cases per shard (default 8; a case takes up to a few minutes when
 //!   several shards run at once);
-//! - `MUSUBI_SEARCH_STEPS`: rules per sequence (default 30);
+//! - `MUSUBI_SEARCH_STEPS`: rules per sequence in the general search (default 30);
 //! - `MUSUBI_SEARCH_SEED`: base seed, shard `n` using `seed + n` (default: random);
 //! - `MUSUBI_SEARCH_SHRINK`: `1` shrinks a failure, `0` reports it unshrunk (default: the
 //!   shards shrink, and the smoke tests, `e2e_smoke` and `e2e_join_after_upstream_rewrite`,
@@ -61,6 +62,8 @@ mod world;
 
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::time::Duration;
+use std::time::Instant;
 
 use hegel::HealthCheck;
 use hegel::NondeterminismStrictness;
@@ -164,10 +167,7 @@ fn draw_setup(tc: &TestCase) -> Setup {
     }
 }
 
-/// A case: the hive `setup` makes, which `prefix` takes further, a generated walk from there,
-/// and convergence.
-fn walk(tc: TestCase, config: Config, setup: Setup, prefix: impl FnOnce(&TestCase, &mut World)) {
-    let started = std::time::Instant::now();
+fn begin_case(setup: Setup) -> World {
     coverage::begin();
     for (event, happened) in [
         ("setup:three_machines", setup.nodes == 3),
@@ -186,7 +186,14 @@ fn walk(tc: TestCase, config: Config, setup: Setup, prefix: impl FnOnce(&TestCas
             fired(event);
         }
     }
-    let mut world = World::new(setup);
+    World::new(setup)
+}
+
+/// A case: the hive `setup` makes, which `prefix` takes further, a generated walk from there,
+/// and convergence.
+fn walk(tc: TestCase, config: Config, setup: Setup, prefix: impl FnOnce(&TestCase, &mut World)) {
+    let started = Instant::now();
+    let mut world = begin_case(setup);
     prefix(&tc, &mut world);
     let set_up = started.elapsed();
     hegel::stateful::machine(Search::new(&mut world))
@@ -194,6 +201,10 @@ fn walk(tc: TestCase, config: Config, setup: Setup, prefix: impl FnOnce(&TestCas
         .run(tc);
     let walked = started.elapsed();
     world.check_and_exercise_workspaces();
+    finish_case(setup, &world, started, set_up, walked);
+}
+
+fn finish_case(setup: Setup, world: &World, started: Instant, set_up: Duration, walked: Duration) {
     coverage::checked();
     if let Some(path) = std::env::var_os("MUSUBI_SEARCH_FINGERPRINTS") {
         let mut file = std::fs::OpenOptions::new()
@@ -245,6 +256,38 @@ fn e2e_lost_acceptance() {
         world.check_and_exercise_workspaces(); // The visibility probes write again on both machines.
         coverage::checked();
     });
+}
+
+#[test]
+fn e2e_recurring_faults() {
+    coverage::report("recurring-faults", || {
+        world::recurring::run(
+            Setup {
+                nodes: 2,
+                naming: Naming::Own,
+                prejoin: false,
+                secondary: false,
+            },
+            &[(0, 0), (1, 1)],
+            1,
+            u64::MAX,
+        );
+    });
+}
+
+#[hegel::standalone_function(config.settings())]
+fn recurring_faults(tc: TestCase, config: Config) {
+    let setup = draw_setup(&tc);
+    let peer = || gs::integers::<usize>().max_value(setup.nodes - 1);
+    let schedule = tc.draw_named(
+        "first peer and peer losing a poll in each pair of rounds",
+        gs::vecs(gs::tuples2(peer(), peer()))
+            .min_size(1)
+            .max_size(8),
+    );
+    let commits = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
+    let stopped = tc.draw(gs::integers::<u64>().max_value((1 << setup.nodes) - 1));
+    world::recurring::run(setup, &schedule, commits, stopped);
 }
 
 #[test]
@@ -301,4 +344,12 @@ fn e2e_search_shard_2() {
 #[test]
 fn e2e_search_shard_3() {
     coverage::report("shard-3", || search(Config::shard(3)));
+}
+
+/// Vary the order of peers, which polls get through, how much work each peer
+/// starts with and which in-flight writes survive a crash. Every push loses
+/// both its reply and notifications, even in the last rounds.
+#[test]
+fn e2e_search_shard_4() {
+    coverage::report("shard-4", || recurring_faults(Config::shard(4)));
 }

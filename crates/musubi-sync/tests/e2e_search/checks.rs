@@ -125,6 +125,12 @@ impl World {
         Checkpoint { extras, notes }
     }
 
+    /// Require the full history checks before any unbroken sync can repair the result.
+    pub(crate) fn check_before_clean_sync(&mut self) {
+        self.check_converged_history();
+        self.fx.assert_converged();
+    }
+
     /// Syncs every node, repeatedly, until a whole round changes nothing, as
     /// `Hive::sync_all` does, recording each node's merges.
     fn sync_everything(&mut self) {

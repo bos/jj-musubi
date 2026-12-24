@@ -154,7 +154,7 @@ impl World {
 
     /// Delivers a request to the hub, and its reply back (unless lost), then any new head to
     /// every node, as `Hive` does.
-    fn deliver(
+    pub(super) fn deliver(
         &mut self,
         m: usize,
         request: Request<OpId, Attachment>,

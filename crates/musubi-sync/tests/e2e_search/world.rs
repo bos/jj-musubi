@@ -39,6 +39,7 @@ mod evidence;
 mod history;
 mod observations;
 mod recovery;
+pub(crate) mod recurring;
 mod sync;
 
 use self::evidence::NativeEvidence;

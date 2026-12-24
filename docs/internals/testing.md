@@ -928,6 +928,31 @@ holds jj's op-heads lock. Its other actor runs what the daemon does as each of i
 `jj new`, follows the first, and the daemon can also stop and restart, with or without its
 translation cache. Other flags add `jj op abandon`, which takes no lock.
 
+### Recovering with continued message loss
+
+Search shards 0–3 generate general histories. Shard 4 gives two or three copies independent
+commits and then loses every push reply and announcement. Each pair of rounds loses one
+poll reply in the first round. The second round lets every peer poll and take one policy
+step. A repeating schedule chooses the order and which poll to drop. The first time each
+peer realizes a remote operation it crashes and may lose the operation file being written.
+Every peer reopens without a translation cache. At least one peer must have had a cache
+to remove. The ordinary suite runs a fixed case, `e2e_recurring_faults`.
+
+Once a copy sees a commit generated after joining, that commit must stay visible there.
+Within 64 rounds all peers must report idle in one round, have seen every such commit and
+know the hub's head and sequence. Before any uninterrupted sync, the test checks the native
+heads, translation and shared history against the independent jj replay. When we deliberately
+ignored newer poll results after learning the first head, the test caught a push against
+a stale head. The round limit is a test budget. It gives no bound on recovery time.
+
+Run just this shard with a fixed base seed as follows. Hegel adds the shard index to the
+seed and can shrink failing schedules. `MUSUBI_SEARCH_STEPS` applies to shards 0–3.
+
+```sh
+MUSUBI_SEARCH_SEED=24631 MUSUBI_SEARCH_CASES=2 \
+  cargo nextest run -p musubi-sync --profile search -E 'test(=e2e_search_shard_4)'
+```
+
 ### Search and replay operation-head schedules
 
 The [nightly workflow](../../.github/workflows/head-schedule.yml) runs

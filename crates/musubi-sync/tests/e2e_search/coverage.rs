@@ -71,6 +71,8 @@ pub const EVENTS: &[&str] = &[
     "crash:cache_removed",
     "lost:reply",
     "lost:new_acceptance",
+    "lost:notifications",
+    "lost:poll",
     // Imports of git refs, by what explains each ref they changed (`imports`).
     "import:git_move",
     "import:concurrent_records",

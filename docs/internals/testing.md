@@ -317,9 +317,11 @@ schedule of concurrent work, fetching and missing-object recovery. Its coverage 
 requires 26 reachable fallible trait methods, seven complete-effect error boundaries and four
 proper import-prefix boundaries; none needs a real repository fixture.
 The sweep takes about a second on macOS. `storage_failures_preserve_operations` makes as many
-cases as `conformance` ([Running the tests](#running-the-tests)). The oracle checks prefixes
-it can represent; partial merged uploads or partial bundle receipt explicitly retire it for
-that case while the Rust checks continue. [Conformance and limits](conformance.md#storage-errors)
+cases as `conformance` ([Running the tests](#running-the-tests)).
+`storage_boundaries::partial_imports_keep_the_oracle_through_recovery` checks the exact stores
+after each of the four prefix failures. Both fixed and generated traces keep the oracle through
+restarts, retries and convergence.
+[Conformance and limits](conformance.md#storage-errors)
 lists the adapter assumptions, recovery projection and error effects this abstraction cannot
 represent.
 

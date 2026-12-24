@@ -56,6 +56,18 @@ def merged : List Action :=
       (es.nodeOf 1).known == ⟨1, 1⟩
   | .error _ => false
 
+-- The offered message must exist in full. A matching retained prefix alone is insufficient.
+#guard errorOf (run 2 initE (merged ++ [.stageOps 1 [1, 2] 1])) ==
+  "stageOps: ops reply [1, 2] for node 1 not in net"
+#guard errorOf (run 2 initE (merged ++ [.stageObjs 1 [10] 2])) ==
+  "stageObjs: prefix exceeds reply"
+#guard errorOf (run 2 initE (merged ++ [.hubPushFailed 0 [1] [10] root 1 0 1])) ==
+  "hubPushFailed: objects stored before operations"
+#guard errorOf (run 2 initE (merged ++ [.hubPushFailed 0 [1] [10] root 1 1 2])) ==
+  "hubPushFailed: prefix exceeds upload"
+#guard errorOf (run 2 initE (merged ++ [.hubPushFailed 0 [1] [10, 11] root 1 1 1])) ==
+  "hubPushFailed: push(0, 1) from node 0 not in net"
+
 /-- A fair execution with real work. One node sends a push, waits for the hub to
 accept it, learns the result, then polls. Repeating a poll stutters in the set network. -/
 private def sends : List Action :=

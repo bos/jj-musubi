@@ -28,8 +28,7 @@ use support::world::World;
 
 /// Which additional actions a generated case admits. All three environments include local
 /// work, arbitrary network delivery and crashes. False replies exceed the
-/// Lean model's honest-hub assumptions; storage failures keep the oracle until a partial
-/// effect leaves its abstraction.
+/// Lean model's honest-hub assumptions. Storage failures keep the oracle throughout.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Environment {
     Protocol,
@@ -518,14 +517,13 @@ fn conformance(tc: TestCase) {
 }
 
 /// Storage errors are observed before recovery, then the daemon's reopen/restart is
-/// applied. The oracle checks representable prefixes; a partial merged upload or received
-/// bundle explicitly retires it for that case. Rust safety, retention and convergence
-/// checks continue through every fault and recovery.
+/// applied. Compare even a partially imported bundle with the oracle, then keep comparing
+/// throughout recovery alongside the Rust safety, retention and convergence checks.
 #[hegel::test]
 fn storage_failures_preserve_operations(tc: TestCase) {
-    if let Some(oracle) = run(tc, Some(Oracle::kept()), Environment::StorageFailures) {
-        oracle.keep();
-    }
+    run(tc, Some(Oracle::kept()), Environment::StorageFailures)
+        .expect("storage recovery must keep the oracle")
+        .keep();
 }
 
 #[path = "protocol/storage_boundaries.rs"]

@@ -101,9 +101,53 @@ fn every_storage_boundary_recovers() {
     assert_eq!(coverage, expected, "countdowns per timing: {counts:?}");
 }
 
-/// A repeated upload that adds nothing is a stutter, even when an import fails. Keep the
-/// oracle for the error, restart and honest suffix rather than claiming an unsupported
-/// transition merely because the attachment was nonempty.
+/// At each end of a transfer, fail after one of the two operations or after one object.
+/// The same oracle must still follow the retries, including after a hub rollback.
+#[test]
+fn partial_imports_keep_the_oracle_through_recovery() {
+    for (at, ops, objects) in [(1, vec![1], vec![]), (2, vec![1, 2], vec![1])] {
+        let mut world = World::new(2, Some(Oracle::kept()));
+        world.user_op(0, 0, 1);
+        world.user_op(0, 1, 1);
+        assert!(world.node_step(0, 0));
+        world.arm_storage(at, Timing::Prefix);
+        world.deliver(0);
+        let (_, failure) = world.stop_storage();
+        assert_eq!(
+            failure.unwrap().call,
+            ["hub.store_ops", "hub.store_objects"][at - 1]
+        );
+        assert_eq!(world.net_len(), 1, "failed push sent a reply");
+        assert_eq!(world.hub_head(), 0);
+        assert_eq!(
+            world.hub_stored(),
+            ([vec![0], ops.clone()].concat(), objects.clone())
+        );
+        world.deliver(0);
+        world.deliver(0);
+        assert_eq!((world.hub_seq(), world.hub_head()), (1, 2));
+
+        world.arm_storage(at, Timing::Prefix);
+        world.poll_now(1);
+        let (_, failure) = world.stop_storage();
+        assert_eq!(
+            failure.unwrap().call,
+            ["node.stage_ops", "node.stage_objects"][at - 1]
+        );
+        assert_eq!(world.staged(1), (ops, objects));
+        if at == 2 {
+            world.hub_goes_back(0);
+        }
+        world.quiesce();
+        world.check_invariants();
+        world
+            .take_oracle()
+            .expect("oracle through convergence")
+            .keep();
+    }
+}
+
+/// A repeated upload that adds nothing is a stutter, even when an import fails.
 #[test]
 fn duplicate_upload_errors_stutter_in_the_model() {
     let mut world = World::new(2, Some(Oracle::spawn()));
@@ -122,10 +166,7 @@ fn duplicate_upload_errors_stutter_in_the_model() {
         world.deliver(0);
         let (_, failure) = world.stop_storage();
         assert!(failure.is_some(), "{timing:?} call {at} not reached");
-        assert!(
-            world.has_oracle(),
-            "unchanged duplicate upload retired the oracle"
-        );
+        assert!(world.has_oracle());
         world.check_invariants();
     }
     world.quiesce();

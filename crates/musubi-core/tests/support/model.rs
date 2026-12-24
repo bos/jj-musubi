@@ -223,7 +223,7 @@ pub struct FakeRepo {
     /// Whether the objects the next `stage_objects` brings are lost: set by staging a fetch's
     /// operations while `crash_before_objects` is armed, so an `Objects` reply, which stages
     /// no operations, is not lost.
-    objects_lost: bool,
+    pub(super) objects_lost: bool,
 }
 
 impl FakeRepo {

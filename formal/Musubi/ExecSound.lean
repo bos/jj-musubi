@@ -451,22 +451,24 @@ theorem execCore_sound {N : Nat} {es es' : EState} {a : Action} (hlt : ParLt es.
     unstep [execCore] h with h1
     rw [abs_send _ nb]
     exact Or.inr (SyncStep.fetchObjs _ n (setP S) (of_decide_eq_true h1))
-  | recvOps n S =>
-    unstep [execCore] h with h1 h2
-    have e : abs (es.setNode n { es.nodeOf n with sops := union (es.nodeOf n).sops S }) =
-        (abs es).recvOps n (setP S) := by
+  | stageOps n S k =>
+    unstep [execCore] h with h1 h2 _
+    have e : abs (es.setNode n { es.nodeOf n with sops := union (es.nodeOf n).sops (S.take k) }) =
+        (abs es).recvOps n (setP (S.take k)) := by
       rw [abs_setNode]; unfold State.recvOps; congr 1
       apply node_eq <;> intros <;> simp [ENode.abs, setP, abs]
     rw [e]
-    exact Or.inr (SyncStep.recvOps _ n (setP S) (of_decide_eq_true h1) (inNet_net nb h2))
-  | recvObjs n S =>
-    unstep [execCore] h with h1 h2
-    have e : abs (es.setNode n { es.nodeOf n with sobj := union (es.nodeOf n).sobj S }) =
-        (abs es).recvObjs n (setP S) := by
+    exact Or.inr (SyncStep.stageOps _ n (setP S) (setP (S.take k)) (of_decide_eq_true h1)
+      (inNet_net nb h2) (fun _ hx => List.mem_of_mem_take hx))
+  | stageObjs n S k =>
+    unstep [execCore] h with h1 h2 _
+    have e : abs (es.setNode n { es.nodeOf n with sobj := union (es.nodeOf n).sobj (S.take k) }) =
+        (abs es).recvObjs n (setP (S.take k)) := by
       rw [abs_setNode]; unfold State.recvObjs; congr 1
       apply node_eq <;> intros <;> simp [ENode.abs, setP, abs]
     rw [e]
-    exact Or.inr (SyncStep.recvObjs _ n (setP S) (of_decide_eq_true h1) (inNet_net nb h2))
+    exact Or.inr (SyncStep.stageObjs _ n (setP S) (setP (S.take k)) (of_decide_eq_true h1)
+      (inNet_net nb h2) (fun _ hx => List.mem_of_mem_take hx))
   | realize n x =>
     unstep [execCore] h with h1 h2 h3 h4
     have e : abs (es.setNode n { es.nodeOf n with
@@ -590,6 +592,11 @@ theorem execCore_sound {N : Nat} {es es' : EState} {a : Action} (hlt : ParLt es.
       exact ⟨⟨he, (ancB_iff hlt).2 ha⟩, (closedB_iff hlt).2 hc⟩
     rw [this] at h3
     cases h3
+  | hubPushFailed n S O e d i j =>
+    unstep [execCore] h with h1 _ _
+    rw [abs_hubStore]
+    exact Or.inr (SyncStep.hubPushFailed _ n (setP S) (setP O) e d _ _ (inNet_net nb h1)
+      (fun _ hx => List.mem_of_mem_take hx) (fun _ hx => List.mem_of_mem_take hx))
   | hubPushIdem n S O e d =>
     unstep [execCore] h with h1 h2
     rw [abs_send _ nb, abs_hubStore]

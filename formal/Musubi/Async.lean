@@ -86,7 +86,7 @@ private theorem falls (hI : InvR N s) (hs : Step N s t) (d : Discipline N s t) :
   cases hs with
   | learn _ _ _ _ hn | learnUnfiltered _ _ _ _ hn | loseKnown _ hn | loseVolatile _ hn =>
     exact receive d hn rfl rfl rfl
-  | recvOps n _ _ _ | recvObjs n _ _ _ =>
+  | stageOps n | stageObjs n =>
     apply stage
     refine ⟨rfl, rfl, fun i => ?_⟩
     by_cases hi : i = n

@@ -37,8 +37,9 @@ pub struct Faults {
     observed: bool,
     /// Model actions performed by this core entry point before it failed.
     pub effects: Vec<Value>,
-    /// A storage prefix for which the oracle has no action with the real network unchanged.
-    pub outside_model: bool,
+    /// Prefix lengths passed to the hub store before the handler returned an error.
+    pub kept_ops: usize,
+    pub kept_objs: usize,
 }
 
 pub type SharedFaults = Rc<RefCell<Faults>>;
@@ -86,7 +87,8 @@ impl Faults {
 
     pub fn begin(&mut self) {
         self.effects.clear();
-        self.outside_model = false;
+        self.kept_ops = 0;
+        self.kept_objs = 0;
     }
 
     fn enter(
@@ -217,9 +219,8 @@ impl HubStorage for Fallible<FakeHub> {
         } else {
             ops
         };
-        let changed = ops.iter().any(|op| !self.inner.ops.contains(op));
         infallible(self.inner.store_ops(ops, attachment));
-        self.faults.borrow_mut().outside_model |= changed;
+        self.faults.borrow_mut().kept_ops = ops.len();
         self.faults.borrow().finish(hit)
     }
 
@@ -232,9 +233,8 @@ impl HubStorage for Fallible<FakeHub> {
         } else {
             objs
         };
-        let changed = objs.iter().any(|obj| !self.inner.objs.contains(obj));
         infallible(self.inner.store_objects(ops, objs));
-        self.faults.borrow_mut().outside_model |= changed;
+        self.faults.borrow_mut().kept_objs = objs.len();
         self.faults.borrow().finish(hit)
     }
 }
@@ -289,38 +289,35 @@ impl LocalRepo for Fallible<FakeRepo> {
         attachment: &Vec<Obj>,
     ) -> Result<(), StorageError> {
         let hit = self.enter("node.stage_ops", !ops.is_empty(), ops.len() > 1)?;
-        let all = ops.len();
-        let ops = if hit == Some(Timing::Prefix) {
-            &ops[..all.div_ceil(2)]
+        let kept = if hit == Some(Timing::Prefix) {
+            ops.len().div_ceil(2)
         } else {
-            ops
+            ops.len()
         };
-        let changed = ops.iter().any(|op| !self.inner.sops.contains_key(&op.id));
-        infallible(self.inner.stage_ops(ops, attachment));
-        self.faults.borrow_mut().outside_model |= changed && ops.len() != all;
-        if ops.len() == all {
-            self.effect(|| json!({"kind": "recvOps", "node": self.inner.index, "ops": ops.iter().map(|op| op.id).collect::<Vec<_>>()}));
-        }
+        infallible(self.inner.stage_ops(&ops[..kept], attachment));
+        // Keep the full reply so the oracle can check its origin even on a partial import.
+        self.effect(|| {
+            json!({"kind": "stageOps", "node": self.inner.index,
+            "ops": ops.iter().map(|op| op.id).collect::<Vec<_>>(), "kept": kept})
+        });
         self.faults.borrow().finish(hit)
     }
 
     fn stage_objects(&mut self, ops: &[Op], objs: &Vec<Obj>) -> Result<(), StorageError> {
         let hit = self.enter("node.stage_objects", !objs.is_empty(), objs.len() > 1)?;
+        let lost = self.inner.objects_lost;
         let prefix;
-        let all = objs.len();
-        let objs = if hit == Some(Timing::Prefix) {
-            prefix = objs[..all.div_ceil(2)].to_vec();
+        let kept = if hit == Some(Timing::Prefix) {
+            prefix = objs[..objs.len().div_ceil(2)].to_vec();
             &prefix
         } else {
             objs
         };
-        let changed = objs.iter().any(|obj| !self.inner.sobj.contains(obj));
-        infallible(self.inner.stage_objects(ops, objs));
-        let received = objs.iter().all(|obj| self.inner.sobj.contains(obj));
-        self.faults.borrow_mut().outside_model |= changed && received && objs.len() != all;
-        if received && objs.len() == all {
-            self.effect(|| json!({"kind": "recvObjs", "node": self.inner.index, "objs": objs}));
-        }
+        infallible(self.inner.stage_objects(ops, kept));
+        self.effect(|| {
+            json!({"kind": "stageObjs", "node": self.inner.index,
+            "objs": objs, "kept": if lost { 0 } else { kept.len() }})
+        });
         self.faults.borrow().finish(hit)
     }
 

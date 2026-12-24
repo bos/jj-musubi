@@ -26,7 +26,7 @@ results and state with the oracle. This document owns that correspondence and it
 The hypothesis under test is that each Rust protocol execution maps to a legal Lean
 execution. A matching trace inherits the safety results for that model. After a hub rollback
 or remake only the weaker invariant of `Regress.lean` applies. Generated traces sample the
-Rust implementation. [Storage errors](#storage-errors) can also leave the abstraction.
+Rust implementation.
 
 The chain has three links:
 
@@ -100,21 +100,20 @@ a local policy the fake leaves at its default, isn't wrapped.
 The harness requires every injected error to reach the caller before another entry point
 or the end of injection; selecting a fault alone does not count as coverage. For each
 failed entry point the wrappers journal the actual completed logical effects.
-Where they fit, the harness checks them against the oracle **before recovery**: a stuttering read
-error, `learn`, complete `recvOps` / `recvObjs`, `advance` or `merge`. It checks the unchanged
-state too when no action occurred. The adapter's accepted base and the core's realization plan are
-not model state. The error return and their intermediate changes are not themselves proved
-transitions.
+The harness checks the effects against the oracle **before recovery**, including an unchanged
+state when a read failed. The adapter's accepted base and the core's realization plan are
+outside the model, as is the error return itself.
 
-An errored merged push can store operations without objects, or only some of either, without
-sending a reply. The oracle's merged push actions combine storage and reply; its separate
-upload actions would require fictitious messages. A partly received bundle likewise need
-not match an entire message in `net`. These transitions explicitly retire the oracle for the
-rest of that case; no model reachability claim is made from there. Imports of content
-already stored are stutters and keep the oracle, checked explicitly by
-`duplicate_upload_errors_stutter_in_the_model`. Rust closure, ownership,
-retention and final convergence checks still run, as do checks that successful hub replies
-and publications describe the actual store. The next case resets and reuses the oracle.
+A failed import names the whole message in `net` and reports how many entries the adapter
+stored in each list. `stageOps` and `stageObjs` stage a prefix of a reply. `hubPushFailed` stores
+prefixes of the merged push without publishing a head or sending a reply. For standalone views
+the fake stores objects only after all operations. The oracle checks that order and the counts
+against the supplied list lengths.
+The network compares payloads as sets, so it can't check the adapter's order against the wire.
+The relational proofs allow any subset of either payload. In particular, a missing delta base
+can leave operations out even when the hub starts importing objects. Reimporting data already
+stored is a stutter
+(`duplicate_upload_errors_stutter_in_the_model`).
 
 After an error, before any restart, the harness checks every published head's required data,
 all existing safety invariants, and that previously retained operations, objects and heads
@@ -131,7 +130,7 @@ fetch after its operations were staged, then receives the objects separately. Ke
 old latch discards that new reply and fails the oracle's `recvObjs` comparison; the test
 keeps the oracle throughout recovery.
 Once faults stop, ordinary honest exchanges must converge with every created operation
-retained; representable cases also keep the oracle's liveness checks during that suffix.
+retained. The oracle also checks liveness during that suffix.
 
 Limits: this tests errors between logical storage effects, not real storage implementations.
 The abstract attachments contain complete operations; view-delta imports whose base is
@@ -626,6 +625,9 @@ compared as sets.
 | `learn` | `node`, `headKind`, `seq`, `head` | `SyncStep.learn`: the `head` message must be in `net`, and `seq > known.seq` |
 | `fetchOps` | `node`, `ops` | `SyncStep.fetchOps` |
 | `fetchObjs` | `node`, `objs` | `SyncStep.fetchObjs` |
+| `stageOps` | `node`, `ops`, `kept` | `SyncStep.stageOps` stores the first `kept` operations of the reply |
+| `stageObjs` | `node`, `objs`, `kept` | `SyncStep.stageObjs` stores the first `kept` objects of the reply |
+| `hubPushFailed` | `node`, `ops`, `objs`, `expected`, `new`, `keptOps`, `keptObjs` | `SyncStep.hubPushFailed` stores prefixes without replying |
 | `recvOps` | `node`, `ops` | `SyncStep.recvOps` |
 | `recvObjs` | `node`, `objs` | `SyncStep.recvObjs` |
 | `realize` | `node`, `opId` | `SyncStep.realize` |

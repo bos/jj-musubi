@@ -294,8 +294,8 @@ inductive Action
   | learn (node : Nat) (headKind : HeadKind) (seq head : Nat)
   | fetchOps (node : Nat) (ops : List Nat)
   | fetchObjs (node : Nat) (objs : List Nat)
-  | recvOps (node : Nat) (ops : List Nat)
-  | recvObjs (node : Nat) (objs : List Nat)
+  | stageOps (node : Nat) (ops : List Nat) (kept : Nat)
+  | stageObjs (node : Nat) (objs : List Nat) (kept : Nat)
   | realize (node opId : Nat)
   | advance (node : Nat)
   | uploadOps (node : Nat) (ops : List Nat)
@@ -314,6 +314,7 @@ inductive Action
   | casIdem (node expected new : Nat)
   | casAccept (node expected new : Nat)
   | casReject (node expected new : Nat)
+  | hubPushFailed (node : Nat) (ops objs : List Nat) (expected new keptOps keptObjs : Nat)
   | hubPushIdem (node : Nat) (ops objs : List Nat) (expected new : Nat)
   | hubPushAccept (node : Nat) (ops objs : List Nat) (expected new : Nat)
   | hubPushReject (node : Nat) (ops objs : List Nat) (expected new : Nat)
@@ -327,6 +328,12 @@ inductive Action
   an `RStep`. -/
   | hubRegress (seq : Nat)
   deriving Repr
+
+/-- Ordinary receipt always stages the entire message. Failed imports supply the
+number retained in the adapter's order, which the network projects to a set. -/
+def Action.recvOps (n : Nat) (S : List Nat) := Action.stageOps n S S.length
+
+def Action.recvObjs (n : Nat) (S : List Nat) := Action.stageObjs n S S.length
 
 /-- Whether an action is the hub going back, which only the extended system allows. -/
 def Action.goesBack : Action → Bool
@@ -385,16 +392,18 @@ def execCore (N : Nat) (es : EState) : Action → Except String EState
   | .fetchObjs n S =>
     req (decide (n < N)) (fun _ => s!"fetchObjs: node {n} out of range") fun _ =>
     .ok (es.send (.getObjs n S))
-  | .recvOps n S =>
-    req (decide (n < N)) (fun _ => s!"recvOps: node {n} out of range") fun _ =>
-    req (es.inNet (.ops n S)) (fun _ => s!"recvOps: ops reply {showL S} for node {n} not in net")
+  | .stageOps n S k =>
+    req (decide (n < N)) (fun _ => s!"stageOps: node {n} out of range") fun _ =>
+    req (es.inNet (.ops n S)) (fun _ => s!"stageOps: ops reply {showL S} for node {n} not in net")
       fun _ =>
-    .ok (es.setNode n { es.nodeOf n with sops := union (es.nodeOf n).sops S })
-  | .recvObjs n S =>
-    req (decide (n < N)) (fun _ => s!"recvObjs: node {n} out of range") fun _ =>
+    req (decide (k ≤ S.length)) (fun _ => "stageOps: prefix exceeds reply") fun _ =>
+    .ok (es.setNode n { es.nodeOf n with sops := union (es.nodeOf n).sops (S.take k) })
+  | .stageObjs n S k =>
+    req (decide (n < N)) (fun _ => s!"stageObjs: node {n} out of range") fun _ =>
     req (es.inNet (.objs n S))
-      (fun _ => s!"recvObjs: objs reply {showL S} for node {n} not in net") fun _ =>
-    .ok (es.setNode n { es.nodeOf n with sobj := union (es.nodeOf n).sobj S })
+      (fun _ => s!"stageObjs: objs reply {showL S} for node {n} not in net") fun _ =>
+    req (decide (k ≤ S.length)) (fun _ => "stageObjs: prefix exceeds reply") fun _ =>
+    .ok (es.setNode n { es.nodeOf n with sobj := union (es.nodeOf n).sobj (S.take k) })
   | .realize n x =>
     req (decide (n < N)) (fun _ => s!"realize: node {n} out of range") fun _ =>
     req ((es.nodeOf n).sops.contains x) (fun _ => s!"realize: op {x} not staged on node {n}")
@@ -495,6 +504,15 @@ def execCore (N : Nat) (es : EState) : Action → Except String EState
     req (!(decide (es.hub.head = e) && ancB es.parF e d && es.closedB d))
       (fun _ => s!"casReject: cas({e}, {d}) is acceptable") fun _ =>
     .ok (es.send (.head n .rejected es.hub.seq es.hub.head))
+  -- The fake uses standalone views, so a successful operation import stores them all.
+  | .hubPushFailed n S O e d i j =>
+    req (es.inNet (.push n S O e d))
+      (fun _ => s!"hubPushFailed: push({e}, {d}) from node {n} not in net") fun _ =>
+    req (decide (i ≤ S.length ∧ j ≤ O.length))
+      (fun _ => "hubPushFailed: prefix exceeds upload") fun _ =>
+    req (decide (j = 0 ∨ i = S.length))
+      (fun _ => "hubPushFailed: objects stored before operations") fun _ =>
+    .ok (es.hubStore (S.take i) (O.take j))
   | .hubPushIdem n S O e d =>
     req (es.inNet (.push n S O e d))
       (fun _ => s!"hubPushIdem: push({e}, {d}) from node {n} not in net") fun _ =>

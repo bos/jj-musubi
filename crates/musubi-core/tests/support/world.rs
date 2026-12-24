@@ -58,8 +58,6 @@ pub struct World {
     /// Every message ever sent. Any can be delivered again, so this is the model's `net`.
     net: Vec<InFlight>,
     oracle: Option<Oracle>,
-    /// Reused by the next case after a storage prefix leaves the oracle's abstraction.
-    retired_oracle: Option<Oracle>,
     oracle_state: Value,
     faults: SharedFaults,
     pub trace: Vec<Value>,
@@ -151,7 +149,6 @@ impl World {
             net: vec![],
             univ,
             oracle,
-            retired_oracle: None,
             oracle_state: Value::Null,
             faults,
             trace: vec![],
@@ -482,7 +479,13 @@ impl World {
                 let (outcome, handled) = match push.answer(&mut self.hub) {
                     Ok(result) => result,
                     Err(error) => {
-                        self.storage_failed(Some(node), before, error, vec![]);
+                        let action = {
+                            let faults = self.faults.borrow();
+                            json!({"kind": "hubPushFailed", "node": node,
+                                "ops": ops, "objs": objects, "expected": expected, "new": new,
+                                "keptOps": faults.kept_ops, "keptObjs": faults.kept_objs})
+                        };
+                        self.storage_failed(Some(node), before, error, vec![action]);
                         return;
                     }
                 };
@@ -525,8 +528,7 @@ impl World {
     /// Sends `reply`, and the notifications of a head the hub `publish`es, with the model
     /// `action` the hub took.
     fn reply_and_act(&mut self, node: usize, reply: Rep, action: Value, publish: Option<Head<Op>>) {
-        // A storage error must never be reported as a successful publication. Check the
-        // actual adapter, even when a prior partial import retired this case's oracle.
+        // A storage error must never be reported as a successful publication.
         match &reply {
             Reply::Head { seq, head, .. } | Reply::Fetched { seq, head, .. } => {
                 assert_eq!(
@@ -710,7 +712,7 @@ impl World {
     }
 
     pub fn take_oracle(&mut self) -> Option<Oracle> {
-        self.oracle.take().or_else(|| self.retired_oracle.take())
+        self.oracle.take()
     }
 
     pub fn has_oracle(&self) -> bool {
@@ -776,6 +778,14 @@ impl World {
         (
             self.hub.ops.iter().copied().collect(),
             self.hub.objs.iter().copied().collect(),
+        )
+    }
+
+    pub fn staged(&self, node: usize) -> (Vec<Op>, Vec<Obj>) {
+        let repo = &self.repos[node];
+        (
+            repo.sops.keys().copied().collect(),
+            repo.sobj.iter().copied().collect(),
         )
     }
 

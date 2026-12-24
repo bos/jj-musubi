@@ -181,12 +181,12 @@ theorem inv_learn {s : State} (hI : Inv N s) {n : Nat} {k : HeadKind} {sq h : Na
     (hm : s.net (.head n k sq h)) : Inv N (s.learn n sq h) :=
   inv_setNode hI { hI.nodeOK n with known := hI.msgs _ hm }
 
-theorem inv_recvOps {s : State} (hI : Inv N s) {n : Nat} {S : OSet}
-    (hm : s.net (.ops n S)) : Inv N (s.recvOps n S) := by
+theorem inv_recvOps {s : State} (hI : Inv N s) {n : Nat} {S T : OSet}
+    (hm : s.net (.ops n S)) (part : ∀ x, T x → S x) : Inv N (s.recvOps n T) := by
   refine inv_setNode hI { hI.nodeOK n with staged := ?_ }
   rintro x (hx | hx)
   · exact hI.staged n x hx
-  · exact hI.msgs _ hm x hx
+  · exact hI.msgs _ hm x (part x hx)
 
 theorem inv_recvObjs {s : State} (hI : Inv N s) {n : Nat} {S : OSet} :
     Inv N (s.recvObjs n S) :=
@@ -486,8 +486,8 @@ theorem inv_syncStep {s s' : State} (hI : Inv N s) (h : SyncStep N s s') : Inv N
   | learnUnfiltered n k sq h hn hm => exact inv_learn hI hm
   | fetchOps n S hn hS => exact hI.send (fun x hx => (hS x hx).trans (hI.knownAnc n))
   | fetchObjs n S hn => exact hI.send trivial
-  | recvOps n S hn hm => exact inv_recvOps hI hm
-  | recvObjs n S hn hm => exact inv_recvObjs hI
+  | stageOps n S T hn hm part => exact inv_recvOps hI hm part
+  | stageObjs => exact inv_recvObjs hI
   | realize n x hn hx hp ho => exact inv_realize hI hx hp
   | advance n hn hk hna => exact inv_advance hI hk hna
   | uploadOps n S hn hS => exact hI.send trivial
@@ -513,6 +513,7 @@ theorem inv_syncStep {s s' : State} (hI : Inv N s) (h : SyncStep N s s') : Inv N
   | casIdem n e d hm hh => exact hI.send (MsgOK_headNow hI n _)
   | casAccept n e d hm hne he ha hc => exact inv_casAccept hI (hI.msgs _ hm) hne he ha hc
   | casReject n e d hm hne hrej => exact hI.send (MsgOK_headNow hI n _)
+  | hubPushFailed => exact inv_hubStore hI
   | hubPushIdem n S O e d hm hh =>
     exact (inv_hubStore hI).send (MsgOK_headNow (inv_hubStore hI) n _)
   | hubPushAccept n S O e d hm hne he ha hc =>

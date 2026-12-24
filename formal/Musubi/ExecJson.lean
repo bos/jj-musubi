@@ -64,6 +64,8 @@ def decodeAction (j : Json) : Except String Action := do
       (← getNat j "seq") (← getNat j "head")
   | "fetchOps" => return .fetchOps (← node) (← getNats j "ops")
   | "fetchObjs" => return .fetchObjs (← node) (← getNats j "objs")
+  | "stageOps" => return .stageOps (← node) (← getNats j "ops") (← getNat j "kept")
+  | "stageObjs" => return .stageObjs (← node) (← getNats j "objs") (← getNat j "kept")
   | "recvOps" => return .recvOps (← node) (← getNats j "ops")
   | "recvObjs" => return .recvObjs (← node) (← getNats j "objs")
   | "realize" => return .realize (← node) (← getNat j "opId")
@@ -86,6 +88,9 @@ def decodeAction (j : Json) : Except String Action := do
   | "casIdem" => return .casIdem (← node) (← getNat j "expected") (← getNat j "new")
   | "casAccept" => return .casAccept (← node) (← getNat j "expected") (← getNat j "new")
   | "casReject" => return .casReject (← node) (← getNat j "expected") (← getNat j "new")
+  | "hubPushFailed" =>
+    let (n, S, O, e, d) ← getPush j
+    return .hubPushFailed n S O e d (← getNat j "keptOps") (← getNat j "keptObjs")
   | "hubPushIdem" => push .hubPushIdem
   | "hubPushAccept" => push .hubPushAccept
   | "hubPushReject" => push .hubPushReject

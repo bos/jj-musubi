@@ -241,10 +241,12 @@ inductive SyncStep (N : Nat) : State → State → Prop
       SyncStep N s (s.send (.getOps n S))
   | fetchObjs (s : State) (n : Nat) (S : OSet) (hn : n < N) :
       SyncStep N s (s.send (.getObjs n S))
-  | recvOps (s : State) (n : Nat) (S : OSet) (hn : n < N) (hm : s.net (.ops n S)) :
-      SyncStep N s (s.recvOps n S)
-  | recvObjs (s : State) (n : Nat) (S : OSet) (hn : n < N) (hm : s.net (.objs n S)) :
-      SyncStep N s (s.recvObjs n S)
+  /-- Staging can fail partway through a complete reply. Only entries of that reply may
+  remain. Sets forget import order, so every retained prefix is covered. -/
+  | stageOps (s : State) (n : Nat) (S T : OSet) (hn : n < N) (hm : s.net (.ops n S))
+      (part : ∀ x, T x → S x) : SyncStep N s (s.recvOps n T)
+  | stageObjs (s : State) (n : Nat) (S T : OSet) (hn : n < N) (hm : s.net (.objs n S))
+      (part : ∀ x, T x → S x) : SyncStep N s (s.recvObjs n T)
   | realize (s : State) (n x : Nat) (hn : n < N) (hx : (s.node n).sops x)
       (hp : ∀ p ∈ s.U.par x, (s.node n).lops p)
       (ho : ∀ o ∈ s.U.objs x, (s.node n).lobj o ∨ (s.node n).sobj o) :
@@ -297,6 +299,11 @@ inductive SyncStep (N : Nat) : State → State → Prop
   | casReject (s : State) (n e d : Nat) (hm : s.net (.cas n e d)) (hne : s.hub.head ≠ d)
       (hrej : ¬ (s.hub.head = e ∧ Anc s.U.par e d ∧ ClosedAt s d)) :
       SyncStep N s (s.send (.head n .rejected s.hub.seq s.hub.head))
+  /-- A failed push can leave imported data, without a reply or head change. The
+  adapter can start storing objects after a delta import skips operations. -/
+  | hubPushFailed (s : State) (n : Nat) (S O : OSet) (e d : Nat) (T P : OSet)
+      (hm : s.net (.push n S O e d)) (ops : ∀ x, T x → S x) (objs : ∀ x, P x → O x)
+      : SyncStep N s (s.hubStore T P)
   /-- A `push` stores its operations and objects, then is answered as a `Cas`: here `new` is
   the head already. -/
   | hubPushIdem (s : State) (n : Nat) (S O : OSet) (e d : Nat) (hm : s.net (.push n S O e d))
@@ -331,6 +338,15 @@ inductive SyncStep (N : Nat) : State → State → Prop
       (hJ : ∀ o, J o → s.hub.objs o)
       (hc : ∀ y, Anc s.U.par y s.hub.head → O y ∧ ∀ o ∈ s.U.objs y, J o) :
       SyncStep N s { s with hub := { s.hub with ops := O, objs := J } }
+
+/-- Successful receipt stages the entire reply. -/
+theorem SyncStep.recvOps {N : Nat} (s : State) (n : Nat) (S : OSet) (hn : n < N)
+    (hm : s.net (.ops n S)) : SyncStep N s (s.recvOps n S) :=
+  .stageOps s n S S hn hm (fun _ hx => hx)
+
+theorem SyncStep.recvObjs {N : Nat} (s : State) (n : Nat) (S : OSet) (hn : n < N)
+    (hm : s.net (.objs n S)) : SyncStep N s (s.recvObjs n S) :=
+  .stageObjs s n S S hn hm (fun _ hx => hx)
 
 /-- One step of the full asynchronous system with `N` nodes. -/
 def Step (N : Nat) (s s' : State) : Prop := EnvStep N s s' ∨ SyncStep N s s'

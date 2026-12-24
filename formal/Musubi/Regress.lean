@@ -293,12 +293,12 @@ theorem invC_syncStep {s s' : State} (hI : InvC N s) (h : SyncStep N s s') : Inv
     exact invC_setNode hI { hI.nodeInv n with knownLt := hI.msgs _ hm }
   | fetchOps n S hn hS => exact hI.send trivial
   | fetchObjs n S hn => exact hI.send trivial
-  | recvOps n S hn hm =>
+  | stageOps n S T hn hm part =>
     refine invC_setNode hI { hI.nodeInv n with stagedLt := ?_ }
     rintro x (hx | hx)
     · exact hI.stagedLt n x hx
-    · exact (hI.msgs _ hm : MsgR s (.ops n S)) x hx
-  | recvObjs n S hn hm => exact invC_setNode hI { hI.nodeInv n with }
+    · exact (hI.msgs _ hm : MsgR s (.ops n S)) x (part x hx)
+  | stageObjs n => exact invC_setNode hI { hI.nodeInv n with }
   | realize n x hn hx hp ho => exact invC_realize hI hx hp
   | advance n hn hk hna => exact invC_advance hI hk hna
   | uploadOps n S hn hS => exact hI.send (fun x hx => hI.lLt n x (hS x hx))
@@ -322,6 +322,8 @@ theorem invC_syncStep {s s' : State} (hI : InvC N s) (h : SyncStep N s s') : Inv
   | casAccept n e d hm hne he ha hc =>
     exact invC_accept hI (hI.msgs _ hm : MsgR s (.cas n e d)) hc
   | casReject n e d hm hne hrej => exact hI.send hI.headLt
+  | hubPushFailed n S O e d T P hm ops =>
+    exact invC_hubStore hI (fun x hx => (hI.msgs _ hm : MsgR s (.push n S O e d)).1 x (ops x hx))
   | hubPushIdem n S O e d hm hh =>
     have hI' := invC_hubStore (O := O) hI (hI.msgs _ hm : MsgR s (.push n S O e d)).1
     exact hI'.send hI'.headLt

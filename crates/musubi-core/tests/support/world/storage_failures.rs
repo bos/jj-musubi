@@ -65,21 +65,11 @@ impl World {
         let mut faults = self.faults.borrow_mut();
         faults.observe(&error);
         actions.extend(faults.effects.iter().cloned());
-        let outside = faults.outside_model;
         drop(faults);
         self.trace
             .push(json!({"marker": "storageError", "call": error.call,
-            "timing": format!("{:?}", error.timing), "node": node, "outsideModel": outside}));
-        if outside {
-            // A merged Push has no model step for storing just its operations, or only
-            // some bundle entries. Do not add fictitious messages to make it fit. Continue
-            // checking safety/retention/convergence, but retire this case's oracle.
-            if let Some(oracle) = self.oracle.take() {
-                self.retired_oracle = Some(oracle);
-            }
-        } else {
-            self.act_all(actions);
-        }
+            "timing": format!("{:?}", error.timing), "node": node}));
+        self.act_all(actions);
         if let Some(node) = node
             && let Some((op, parents, _)) = self.repos[node].last_merge.clone()
             && error.call == "node.merge_heads"

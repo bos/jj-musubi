@@ -171,11 +171,11 @@ adapters meet those conditions.
 | `PutOps`/`PutObjects`/`Stored` | `Msg.putOps n S`, `Msg.putObjs n S`, `Msg.stored` |
 | `GetOps`/`Ops`, `GetObjects`/`Objects` | `Msg.getOps`, `Msg.ops`, `Msg.getObjs`, `Msg.objs` |
 | `Cas(expected, new)` | `Msg.cas n e d`; hub steps `casIdem`, `casAccept`, `casReject` |
-| `Push(operations, objects, expected, new)` | `Msg.push n S O e d`; node step `pushAll`; hub steps `hubPushIdem`, `hubPushAccept`, `hubPushReject`, `hubPushIncomplete`, each storing `S` and `O` first (`State.hubStore`) |
+| `Push(operations, objects, expected, new)` | `Msg.push n S O e d`; node step `pushAll`; hub steps `hubPushIdem`, `hubPushAccept`, `hubPushReject`, `hubPushIncomplete`, each storing `S` and `O` first (`State.hubStore`), or `hubPushFailed` for a partial import |
 | `Fetch(base, haves)`/`Fetched` | `Msg.fetch n b H`; node step `fetchAll`; hub step `hubFetch`, which sends `head n head seq head`, `ops n (sinceOps b)` and `objs n (sinceObjs b H)` |
 | `UserOp(p)` | `EnvStep.userOp` → `State.userOp` |
 | `Merge` | `EnvStep.merge` → `State.mergeOp` |
-| `Learn`, `Fetch`, `Realize`, `Advance`, `Upload`, `Push` | `SyncStep.learn`, `.fetchOps`/`.fetchObjs`/`.recvOps`/`.recvObjs`, `.realize`, `.advance`, `.uploadOps`/`.uploadObjs`, `.push` |
+| `Learn`, `Fetch`, `Realize`, `Advance`, `Upload`, `Push` | `SyncStep.learn`, `.fetchOps`/`.fetchObjs`/`.stageOps`/`.stageObjs`, `.realize`, `.advance`, `.uploadOps`/`.uploadObjs`, `.push` |
 | Message loss, duplication, delay, reordering | `s.net` holds every message ever sent; any message in it may be handled any number of times, or never. |
 | Node crash, hub crash | `crashNode`, `crashHub`, plus the relaxations `loseKnown`, `loseVolatile` and `hubForget` ([Modeling choices](#modeling-choices)) |
 | Policy (reliable, atomic exchanges) | `PStep`: `learn`, `realize`, `advance`, `merge`, `pushAccept`, `pushIdem`, `pushReject` |
@@ -792,6 +792,13 @@ check that.
   sets, as [protocol.md](../docs/internals/protocol.md) specifies at this level. `Chunks.lean`
   justifies this: a finished blob is exactly the sent bytes, so a payload arrives whole or not at
   all.
+  After delivery, an import can fail partway through. `stageOps`, `stageObjs` and `hubPushFailed`
+  let the store retain a subset of the payload. A failed push publishes no head, sends no reply
+  and can leave objects even when a view delta lacked its base. The executable fake uses
+  standalone views and checks that all operations arrived before any objects.
+  Pushes that get a reply store the full payload in this model. The
+  [Kani check](../docs/internals/bounded-verification.md#missing-delta-base-and-competing-pushes)
+  covers a missing delta base followed by successful object import and a reply.
 - **The ancestry check** uses the global `parents`. It matters only once the closure check
   has passed, when every operation in `closure(new)` is stored, so it agrees with a check
   over the hub's stored operations.

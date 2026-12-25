@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::path::PathBuf;
 
+use jj_cli::template_builder::ValueProperty;
 use jj_cli::template_value::OpaqueTemplateValue;
 use jj_cli::templater::TemplatePropertyExt as _;
 use jj_cli::templater::TemplateRenderer;
@@ -97,29 +98,31 @@ impl<'ui> Lister<'ui> {
 fn language(settings: &UserSettings, cwd: &Path) -> Language {
     let mut language = Language::new(settings, cwd);
     language.add_keyword("hub", |line| {
-        Ok(line.map(|line| line.hub).into_dyn_wrapped())
+        Ok(ValueProperty::new(line.map(|line| line.hub)))
     });
     language.add_keyword("reached", |line| {
-        Ok(line.map(|line| line.reached).into_dyn_wrapped())
+        Ok(ValueProperty::new(line.map(|line| line.reached)))
     });
     language.add_keyword("hive", |line| {
-        Ok(line.map(|line| line.hive).into_dyn_wrapped())
+        Ok(ValueProperty::new(line.map(|line| line.hive)))
     });
-    language.add_keyword("id", |line| Ok(line.map(|line| line.id).into_dyn_wrapped()));
+    language.add_keyword("id", |line| {
+        Ok(ValueProperty::new(line.map(|line| line.id)))
+    });
     language.add_keyword("machines", |line| {
-        Ok(line.map(|line| line.machines).into_dyn_wrapped())
+        Ok(ValueProperty::new(line.map(|line| line.machines)))
     });
     language.add_keyword("path", |line| {
-        Ok(line.map(|line| line.path).into_dyn_wrapped())
+        Ok(ValueProperty::new(line.map(|line| line.path)))
     });
     language.add_keyword("machine", |line| {
-        Ok(line.map(|line| line.machine).into_dyn_wrapped())
+        Ok(ValueProperty::new(line.map(|line| line.machine)))
     });
     language.add_keyword("status", |line| {
-        Ok(line.map(|line| line.status).into_dyn_wrapped())
+        Ok(ValueProperty::new(line.map(|line| line.status)))
     });
     language.add_keyword("problem", |line| {
-        Ok(line.map(|line| line.problem).into_dyn_wrapped())
+        Ok(ValueProperty::new(line.map(|line| line.problem)))
     });
     language
 }

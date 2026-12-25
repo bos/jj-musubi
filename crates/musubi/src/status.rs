@@ -13,6 +13,7 @@ use std::time::Duration;
 use std::time::SystemTime;
 
 use jj_cli::formatter::FormatterExt as _;
+use jj_cli::template_builder::ValueProperty;
 use jj_cli::template_value::OpaqueTemplateValue;
 use jj_cli::template_value::TemplateValue;
 use jj_cli::templater::TemplatePropertyExt as _;
@@ -748,7 +749,7 @@ fn language(settings: &UserSettings, cwd: &Path) -> Language {
 /// Adds keyword `name`, whose value is `value` of the report.
 fn keyword<O: TemplateValue>(language: &mut Language, name: &'static str, value: fn(&Report) -> O) {
     language.add_keyword(name, move |report| {
-        Ok(report.map(move |report| value(&report)).into_dyn_wrapped())
+        Ok(ValueProperty::new(report.map(move |report| value(&report))))
     });
 }
 

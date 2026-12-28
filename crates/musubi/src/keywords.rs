@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use jj_cli::template_builder;
+use jj_cli::template_builder::EvalContext;
 use jj_cli::template_builder::TemplateLanguage;
 use jj_cli::template_builder::TemplateSymbolTable;
 use jj_cli::template_builder::ValueProperty;
@@ -43,7 +44,9 @@ impl<C: OpaqueTemplateValue + serde::Serialize> KeywordLanguage<C> {
     /// Adds keyword `name`, which `build` turns from the context into a value.
     pub fn add_keyword<F>(&mut self, name: &'static str, build: F)
     where
-        F: Fn(BoxedTemplateProperty<'static, C>) -> TemplateParseResult<ValueProperty<'static>>
+        F: Fn(
+                BoxedTemplateProperty<'static, EvalContext, C>,
+            ) -> TemplateParseResult<ValueProperty<'static>>
             + 'static,
     {
         self.symbol_table.register_methods::<C>().insert(
